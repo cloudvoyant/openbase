@@ -94,4 +94,44 @@ func TestGCPBucket(t *testing.T) {
 			assertBucketAbsent(t, bucketName)
 		})
 	})
+
+	t.Run("given a seeded dev gcp.Bucket", func(t *testing.T) {
+		// Arrange.
+		h.Pulumi(t, nil, "up", "--stack", "dev", "--yes", "--non-interactive", "--skip-preview")
+		devBucket := h.Output(t, "dev", "bucketName")
+		seedGCSObject(t, devBucket, "seed.txt", "seeded-from-dev")
+		h.InitStack(t, "preview-pr-1")
+
+		t.Run("when creating preview-pr-1 with BranchFrom=dev, then it eagerly copies dev objects, isolates preview writes, and preserves preview edits across updates", func(t *testing.T) {
+			// Act.
+			h.Pulumi(t, nil, "up", "--stack", "preview-pr-1", "--yes", "--non-interactive", "--skip-preview")
+			previewBucket := h.Output(t, "preview-pr-1", "bucketName")
+			inherited, okInherited := readGCSObject(t, previewBucket, "seed.txt")
+			seedGCSObject(t, previewBucket, "preview-only.txt", "only-in-preview")
+			seedGCSObject(t, previewBucket, "seed.txt", "preview-override")
+			h.Pulumi(t, []string{"OPENBASE_TEST_REVISION=v2"}, "up", "--stack", "preview-pr-1", "--yes", "--non-interactive", "--skip-preview")
+			afterUpdate, okAfter := readGCSObject(t, previewBucket, "seed.txt")
+			devSeedAfter, okDevSeed := readGCSObject(t, devBucket, "seed.txt")
+			_, okDevDelta := readGCSObject(t, devBucket, "preview-only.txt")
+
+			// Assert.
+			require.NotEqual(t, devBucket, previewBucket)
+			require.True(t, okInherited)
+			require.Equal(t, "seeded-from-dev", inherited)
+			require.True(t, okAfter)
+			require.Equal(t, "preview-override", afterUpdate)
+			require.True(t, okDevSeed)
+			require.Equal(t, "seeded-from-dev", devSeedAfter)
+			require.False(t, okDevDelta)
+
+			// Cleanup preview and verify dev stays intact.
+			h.Pulumi(t, nil, "destroy", "--stack", "preview-pr-1", "--yes", "--non-interactive", "--skip-preview")
+			assertBucketAbsent(t, previewBucket)
+			devStill, okStill := readGCSObject(t, devBucket, "seed.txt")
+			require.True(t, okStill)
+			require.Equal(t, "seeded-from-dev", devStill)
+		})
+
+		h.Pulumi(t, nil, "destroy", "--stack", "dev", "--yes", "--non-interactive", "--skip-preview")
+	})
 }

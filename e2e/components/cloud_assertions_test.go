@@ -1,10 +1,15 @@
 package e2e_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"net/http"
 	"net/url"
@@ -18,9 +23,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/stretchr/testify/require"
 
-	"github.com/cloudvoyant/openbase/libs/components/gcp/overlayfs"
 	"github.com/cloudvoyant/openbase/libs/components/kinde"
-	"github.com/cloudvoyant/openbase/libs/components/vercel"
 	"github.com/cloudvoyant/openbase/libs/goutils"
 	"github.com/cloudvoyant/openbase/libs/testutils"
 )
@@ -37,13 +40,16 @@ type gcsBucketMetadata struct {
 	} `json:"soft_delete_policy"`
 }
 
-type overlayFSReport struct {
-	FallbackSource   string `json:"fallbackSource"`
-	FallbackContent  string `json:"fallbackContent"`
-	OverrideSource   string `json:"overrideSource"`
-	OverrideContent  string `json:"overrideContent"`
-	DevSeedAfter     string `json:"devSeedAfter"`
-	DeltaAbsentInDev bool   `json:"deltaAbsentInDev"`
+type imageCDNProbeReport struct {
+	URL            string `json:"url"`
+	Status         int    `json:"status"`
+	ContentType    string `json:"contentType"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	VercelCache    string `json:"vercelCache"`
+	CacheControl   string `json:"cacheControl"`
+	OriginalWidth  int    `json:"originalWidth"`
+	OriginalHeight int    `json:"originalHeight"`
 }
 
 func assertContains(t *testing.T, haystack, needle string) {
@@ -105,16 +111,18 @@ func seedGCSObject(t *testing.T, bucketName, key, content string) {
 		t.Fatalf("storage.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
-	store, err := overlayfs.NewStore(client, bucketName, "")
-	if err != nil {
-		t.Fatal(err)
+	wc := client.Bucket(bucketName).Object(key).NewWriter(ctx)
+	wc.ContentType = "text/plain"
+	if _, err := wc.Write([]byte(content)); err != nil {
+		_ = wc.Close()
+		t.Fatalf("seed bucket %s/%s: %v", bucketName, key, err)
 	}
-	if err := store.Write(ctx, key, []byte(content), "text/plain"); err != nil {
-		t.Fatalf("seed bucket %s: %v", bucketName, err)
+	if err := wc.Close(); err != nil {
+		t.Fatalf("close seed bucket %s/%s: %v", bucketName, key, err)
 	}
 }
 
-func exerciseOverlayFS(t *testing.T, devBucket, previewBucket, previewFallback string) overlayFSReport {
+func readGCSObject(t *testing.T, bucketName, key string) (string, bool) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -123,46 +131,39 @@ func exerciseOverlayFS(t *testing.T, devBucket, previewBucket, previewFallback s
 		t.Fatalf("storage.NewClient: %v", err)
 	}
 	defer func() { _ = client.Close() }()
-	devStore, err := overlayfs.NewStore(client, devBucket, "")
-	if err != nil {
-		t.Fatal(err)
+	rc, err := client.Bucket(bucketName).Object(key).NewReader(ctx)
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return "", false
 	}
-	previewStore, err := overlayfs.NewStore(client, previewBucket, previewFallback)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read bucket %s/%s: %v", bucketName, key, err)
 	}
-	return runOverlayOperations(t, ctx, devStore, previewStore)
+	defer func() { _ = rc.Close() }()
+	raw, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatalf("read body %s/%s: %v", bucketName, key, err)
+	}
+	return string(raw), true
 }
 
-func runOverlayOperations(t *testing.T, ctx context.Context, devStore, previewStore *overlayfs.Store) overlayFSReport {
-	t.Helper()
-	seedBytes, src, err := previewStore.Read(ctx, "seed.txt")
+func generateTestPNG(width, height int, c color.RGBA) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for y := range height {
+		for x := range width {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	_ = png.Encode(&buf, img)
+	return buf.Bytes()
+}
+
+func decodeImageDims(data []byte) (int, int, string, error) {
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
-		t.Fatalf("overlay fallback read: %v", err)
+		return 0, 0, "", err
 	}
-	if err := previewStore.Write(ctx, "overlay-delta.txt", []byte("only-preview"), "text/plain"); err != nil {
-		t.Fatalf("preview write delta: %v", err)
-	}
-	if err := previewStore.Write(ctx, "seed.txt", []byte("preview-override"), "text/plain"); err != nil {
-		t.Fatalf("preview override seed: %v", err)
-	}
-	overBytes, overSrc, err := previewStore.Read(ctx, "seed.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	devSeedAfter, _, err := devStore.Read(ctx, "seed.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _, deltaErr := devStore.Read(ctx, "overlay-delta.txt")
-	return overlayFSReport{
-		FallbackSource:   src,
-		FallbackContent:  string(seedBytes),
-		OverrideSource:   overSrc,
-		OverrideContent:  string(overBytes),
-		DevSeedAfter:     string(devSeedAfter),
-		DeltaAbsentInDev: errors.Is(deltaErr, storage.ErrObjectNotExist),
-	}
+	return cfg.Width, cfg.Height, format, nil
 }
 
 func assertCloudRunServicesAbsent(t *testing.T, gcpProject string, names ...string) {
@@ -433,48 +434,6 @@ func detectVercelTeam(t *testing.T) (string, string) {
 	return id, slug
 }
 
-func fetchProjectBlobRWToken(t *testing.T, teamID, projectID string) string {
-	t.Helper()
-	raw := vercelGET(t, fmt.Sprintf("https://api.vercel.com/v10/projects/%s/env?teamId=%s&decrypt=true", projectID, teamID), http.StatusOK)
-	var list struct {
-		Envs []struct {
-			ID     string   `json:"id"`
-			Key    string   `json:"key"`
-			Value  string   `json:"value"`
-			Target []string `json:"target"`
-		} `json:"envs"`
-	}
-	if err := json.Unmarshal(raw, &list); err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range list.Envs {
-		if tok := resolveDevBlobEnvEntry(t, teamID, projectID, ev.ID, ev.Key, ev.Value, ev.Target); tok != "" {
-			return tok
-		}
-	}
-	t.Fatalf("BLOB_READ_WRITE_TOKEN not found on project %s", projectID)
-	return ""
-}
-
-func resolveDevBlobEnvEntry(t *testing.T, teamID, projectID, id, key, val string, targets []string) string {
-	t.Helper()
-	if key != "BLOB_READ_WRITE_TOKEN" || !slices.Contains(targets, "development") {
-		return ""
-	}
-	if strings.HasPrefix(val, "vercel_blob_rw_") {
-		return val
-	}
-	single := vercelGET(t, fmt.Sprintf("https://api.vercel.com/v9/projects/%s/env/%s?teamId=%s", projectID, id, teamID), http.StatusOK)
-	var detail struct {
-		Value string `json:"value"`
-	}
-	_ = json.Unmarshal(single, &detail)
-	if strings.HasPrefix(detail.Value, "vercel_blob_rw_") {
-		return detail.Value
-	}
-	return ""
-}
-
 func inspectStageBlobEnvVars(t *testing.T, teamID, projectID, stageEnvID string) (bool, bool) {
 	t.Helper()
 	raw := vercelGET(t, fmt.Sprintf("https://api.vercel.com/v10/projects/%s/env?teamId=%s", projectID, teamID), http.StatusOK)
@@ -496,27 +455,85 @@ func inspectStageBlobEnvVars(t *testing.T, teamID, projectID, stageEnvID string)
 	return hasToken, hasBase
 }
 
-func exerciseBlobOverlayClient(t *testing.T, baseURL, rwToken, devPrefix, previewPrefix, previewFallback string) (string, string, bool) {
+func putVercelBlobRaw(t *testing.T, rwToken, key string, data []byte, contentType string) string {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	devClient, err := vercel.NewBlobOverlayClient(baseURL, rwToken, devPrefix, "")
+	req, err := http.NewRequest(http.MethodPut, "https://blob.vercel-storage.com/"+strings.TrimLeft(key, "/"), bytes.NewReader(data))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+rwToken)
+	req.Header.Set("x-api-version", "7")
+	req.Header.Set("x-add-random-suffix", "0")
+	req.Header.Set("x-allow-overwrite", "1")
+	if contentType != "" {
+		req.Header.Set("x-content-type", contentType)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	require.Less(t, resp.StatusCode, 300, "vercel blob put %s failed: %s", key, string(raw))
+	var parsed struct {
+		URL string `json:"url"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &parsed))
+	return parsed.URL
+}
+
+func getVercelBlobRaw(t *testing.T, baseURL, rwToken, key string) ([]byte, int) {
+	t.Helper()
+	target := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(key, "/")
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	require.NoError(t, err)
+	if rwToken != "" {
+		req.Header.Set("Authorization", "Bearer "+rwToken)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	return raw, resp.StatusCode
+}
+
+func purgeVercelStoreBlobs(rwToken string) {
+	if strings.TrimSpace(rwToken) == "" {
+		return
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, "https://blob.vercel-storage.com?limit=1000", nil)
 	if err != nil {
-		t.Fatal(err)
+		return
 	}
-	previewClient, err := vercel.NewBlobOverlayClient(baseURL, rwToken, previewPrefix, previewFallback)
+	req.Header.Set("Authorization", "Bearer "+rwToken)
+	req.Header.Set("x-api-version", "7")
+	resp, err := client.Do(req)
 	if err != nil {
-		t.Fatal(err)
+		return
 	}
-	seedBytes, src, err := previewClient.Get(ctx, "seed.txt")
+	raw, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	var list struct {
+		Blobs []struct {
+			URL string `json:"url"`
+		} `json:"blobs"`
+	}
+	if json.Unmarshal(raw, &list) != nil || len(list.Blobs) == 0 {
+		return
+	}
+	urls := make([]string, 0, len(list.Blobs))
+	for _, b := range list.Blobs {
+		urls = append(urls, b.URL)
+	}
+	payload, _ := json.Marshal(map[string][]string{"urls": urls})
+	delReq, err := http.NewRequest(http.MethodPost, "https://blob.vercel-storage.com/delete", bytes.NewReader(payload))
 	if err != nil {
-		t.Fatalf("preview fallback read: %v", err)
+		return
 	}
-	if _, err := previewClient.Put(ctx, "client-delta.txt", []byte("only-in-preview"), "text/plain"); err != nil {
-		t.Fatal(err)
+	delReq.Header.Set("Authorization", "Bearer "+rwToken)
+	delReq.Header.Set("x-api-version", "7")
+	delReq.Header.Set("Content-Type", "application/json")
+	delResp, err := client.Do(delReq)
+	if err == nil {
+		_ = delResp.Body.Close()
 	}
-	_, _, deltaErr := devClient.Get(ctx, "client-delta.txt")
-	return src, string(seedBytes), errors.Is(deltaErr, vercel.ErrBlobNotFound)
 }
 
 func probeUnauthenticatedPreview(t *testing.T, targetURL string) (int, string) {

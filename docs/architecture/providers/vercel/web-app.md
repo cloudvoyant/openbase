@@ -67,12 +67,14 @@ web, err := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
 	Project: vercel.LookupProject(shared, "web"),
 	Links:   []core.Resource{api, blobs},
 	Brokers: []core.IdentityBroker{fed},
+	CDN: &vercel.CDNConfig{
+		EnableImageOptimization: true,
+		CacheControl:            "public, s-maxage=3600",
+	},
 	Env: map[string]pulumi.StringInput{
 		"GCP_SERVICE_ACCOUNT_EMAIL":      fed.ServiceAccountEmail,
 		"GCP_WORKLOAD_IDENTITY_PROVIDER": fed.ProviderAudience,
 		"API_URL":                        api.URL,
-		"BLOB_BASE_URL":                  blobs.BlobBaseURL,
-		"BLOB_PREFIX":                    pulumi.String(blobs.BlobPrefix),
 	},
 	Secrets: map[string]pulumi.StringInput{
 		"DATABASE_URL":        db.DatabaseURL,
@@ -99,7 +101,11 @@ When `EnableDevEnvironment` is `false` (default on Pro), `dev` and `preview-<slu
 
 ### Parallel preview isolation
 
-Per-branch secrets (such as `DATABASE_URL` for `preview-pr-20`) pass through `DeploymentArgs.Environment` instead of shared `preview`-target `ProjectEnvironmentVariable`s so concurrent pull requests never overwrite each other.
+Per-branch secrets (such as `DATABASE_URL` and per-env `BLOB_READ_WRITE_TOKEN` for `preview-pr-20`) pass through `DeploymentArgs.Environment` instead of shared `preview`-target `ProjectEnvironmentVariable`s so concurrent pull requests never overwrite each other.
+
+### Vercel CDN & Image Optimization (`CDNConfig`)
+
+When `WebAppArgs.CDN` enables `EnableImageOptimization` or `CacheControl`, `NewWebApp` stages `SourceDir` into a temporary directory and merges `images` (`sizes`, `formats`, `minimumCacheTTL`, `remotePatterns` auto-allowing `*.public.blob.vercel-storage.com` when a `vercel.BlobStore` is linked) and `headers` into `vercel.json` without mutating the repository working tree. Apps can serve resized images directly via `/_vercel/image?url=<blobUrl>&w=<width>&q=75` with zero client-side OpenBase SDKs.
 
 ## References
 

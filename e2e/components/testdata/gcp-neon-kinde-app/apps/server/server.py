@@ -133,30 +133,30 @@ def ensure_notes_schema():
     )
 
 
-def gcs_put(bucket, key, data_bytes):
+def gcs_put(bucket, key, data_bytes, content_type="application/octet-stream"):
     tok = gcp_access_token()
     quoted = urllib.parse.quote(key.lstrip("/"), safe="")
     url = f"https://storage.googleapis.com/upload/storage/v1/b/{bucket}/o?uploadType=media&name={quoted}"
     req = urllib.request.Request(
         url,
         data=data_bytes,
-        headers={"Authorization": f"Bearer {tok}", "Content-Type": "text/plain; charset=utf-8"},
+        headers={"Authorization": f"Bearer {tok}", "Content-Type": content_type},
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=15) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def gcs_get(bucket, key):
+def gcs_get_raw(bucket, key):
     tok = gcp_access_token()
     quoted = urllib.parse.quote(key.lstrip("/"), safe="")
     url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{quoted}?alt=media"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"}, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return 200, resp.read().decode("utf-8")
+            return 200, resp.read(), (resp.headers.get("Content-Type") or "application/octet-stream")
     except urllib.error.HTTPError as err:
-        return err.code, ""
+        return err.code, b"", ""
 
 
 class AppHandler(http.server.BaseHTTPRequestHandler):
@@ -328,21 +328,25 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
 
     def handle_storage_get(self, qs):
         key = ((qs.get("key") or ["greeting.txt"])[0]).lstrip("/")
+        raw_mode = ((qs.get("raw") or ["0"])[0]) == "1"
         primary = os.environ.get("STORAGE_BUCKET", "")
-        fallback = os.environ.get("STORAGE_FALLBACK_BUCKET", "")
-        code, content = gcs_get(primary, key)
+        code, data, content_type = gcs_get_raw(primary, key)
         if code == 200:
-            return self.send_json(200, {"ok": True, "sourceBucket": primary, "key": key, "content": content})
-        if code == 404 and fallback:
-            fcode, fcontent = gcs_get(fallback, key)
-            if fcode == 200:
-                return self.send_json(200, {"ok": True, "sourceBucket": fallback, "key": key, "content": fcontent})
-        self.send_json(404, {"ok": False, "error": "object not found", "bucket": primary, "fallbackBucket": fallback})
+            if raw_mode:
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            return self.send_json(200, {"ok": True, "sourceBucket": primary, "key": key, "content": data.decode("utf-8", errors="replace")})
+        self.send_json(404, {"ok": False, "error": "object not found", "bucket": primary})
 
     def handle_storage_post(self, qs):
         key = ((qs.get("key") or ["greeting.txt"])[0]).lstrip("/")
         primary = os.environ.get("STORAGE_BUCKET", "")
-        meta_obj = gcs_put(primary, key, self.read_body())
+        ct = self.headers.get("Content-Type") or "text/plain; charset=utf-8"
+        meta_obj = gcs_put(primary, key, self.read_body(), ct)
         self.send_json(200, {"ok": True, "bucket": primary, "key": key, "name": meta_obj.get("name", key)})
 
     def handle_health(self, session):
@@ -372,7 +376,6 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
                 "storage": {
                     "kind": "gcp-gcs",
                     "bucket": os.environ.get("STORAGE_BUCKET", ""),
-                    "fallbackBucket": os.environ.get("STORAGE_FALLBACK_BUCKET", ""),
                 },
             },
         )
@@ -403,7 +406,7 @@ class AppHandler(http.server.BaseHTTPRequestHandler):
   <div class="card"><h2>Neon PostgreSQL Branch Notes</h2><ul>{items}</ul>
     <form method="POST" action="/api/notes"><input name="body" placeholder="Write a note to this Neon branch..." required style="width:70%;padding:6px"> <button type="submit" style="padding:6px 12px">Add Note</button></form>
   </div>
-  <div class="card"><h2>GCS Bucket Overlay</h2><p>Primary bucket: <code>{html.escape(os.environ.get('STORAGE_BUCKET', ''))}</code> | Fallback: <code>{html.escape(os.environ.get('STORAGE_FALLBACK_BUCKET') or '(none)')}</code> | <a href="/api/health">JSON /api/health</a></p></div>
+  <div class="card"><h2>GCS Bucket Storage</h2><p>Bucket: <code>{html.escape(os.environ.get('STORAGE_BUCKET', ''))}</code> | <a href="/api/health">JSON /api/health</a></p></div>
 </body></html>""".encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")

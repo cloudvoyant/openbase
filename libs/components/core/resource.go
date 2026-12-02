@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -251,6 +252,11 @@ func ChildOptions(parent pulumi.Resource, meta ResourceMeta, extra ...pulumi.Res
 		opts = append(opts, pulumi.Protect(true))
 	}
 	return append(opts, extra...)
+}
+
+// SupportsResourceHooks reports whether the current Pulumi runtime has a live resource monitor supporting RegisterResourceHook (false under pulumi.WithMocks).
+func SupportsResourceHooks() bool {
+	return strings.TrimSpace(os.Getenv("PULUMI_MONITOR")) != ""
 }
 
 // CustomStatelessArgs configures an escape-hatch StatelessResource component wrapping custom Pulumi resources.

@@ -2,20 +2,21 @@
 
 ## Overview
 
-`vercel.BlobStore` (`core.StatefulResource`) provisions or attaches Vercel Blob storage across `dev`, `stage`, `prod`, and `preview-<slug>` stacks. Together with `vercel.BlobOverlayClient`, it isolates each environment under `<env>/` key prefixes and gives preview branches zero-copy fallback reads from `<branchFrom>/`.
+`vercel.BlobStore` (`core.StatefulResource`) provisions a dedicated, isolated Vercel Blob store for each environment (`dev`, `stage`, `prod`, and `preview-<slug>`). It resolves each store's `BLOB_READ_WRITE_TOKEN`, wires it to the matching Vercel target, and eagerly seeds `preview-<slug>` stores from `BranchFrom` (`dev`) once on creation — so applications in any language use stock `@vercel/blob` with zero OpenBase runtime SDKs or key-prefix conventions.
 
 ## Requirement
 
 ### Functional
 
-- Attach shared or dedicated Vercel Blob stores to `dev`, `stage`, `prod`, and `preview-<slug>` environments.
-- Deliver store base URLs and read-write tokens to built-in and custom Vercel environments alike.
-- Isolate object keys by environment prefix and fall back to parent environment objects when preview keys do not exist.
+- Provision a dedicated Vercel Blob store and project connection per environment (`dev`, `stage`, `prod`, `preview-<slug>`).
+- Resolve and deliver `BLOB_READ_WRITE_TOKEN` and `BLOB_BASE_URL` automatically to built-in, custom (`dev`/`stage`), and preview deployments.
+- Eagerly seed `preview-<slug>` stores from their `BranchFrom` parent store once on creation.
 
 ### Non-Functional
 
-- Guarantee that preview writes and deletes never overwrite or remove objects in the parent environment prefix.
-- Keep `BLOB_READ_WRITE_TOKEN` encrypted across stack state and consumer workloads.
+- Enforce storage isolation at the infrastructure boundary (separate `store_*` per environment) rather than app-side key prefixes.
+- Keep `BLOB_READ_WRITE_TOKEN` encrypted as a Pulumi secret across stack outputs and Vercel environment variables.
+- Bound seeding by configurable `SeedMaxObjects` and `SeedMaxBytes` limits and never overwrite preview edits on subsequent `pulumi up` runs.
 
 ## Design
 
@@ -23,58 +24,48 @@
 
 ```mermaid
 flowchart LR
-    App["WebApp / BlobOverlayClient"] -->|"Write / Delete"| PfxPri["Store Prefix: preview-pr-42/*"]
-    App -->|"Read 1st"| PfxPri
-    App -->|"Read 2nd on 404"| PfxFall["Store Prefix: dev/*"]
-    PfxPri --> Store[("Shared Vercel BlobStore")]
-    PfxFall --> Store
+    subgraph Dev["dev stack"]
+        DevApp["App (stock @vercel/blob)"] -->|"BLOB_READ_WRITE_TOKEN"| DevStore[("Dedicated dev store_*")]
+    end
+    subgraph Preview["preview-pr-42 stack (BranchFrom: dev)"]
+        Hook["AfterCreate Hook\n(Blob copy)"] -.->|"Copy once on create"| PrevStore[("Dedicated preview store_*")]
+        DevStore -.->|"List & read"| Hook
+        PrevApp["App (stock @vercel/blob)"] -->|"BLOB_READ_WRITE_TOKEN"| PrevStore
+    end
 ```
 
-- `vercel.BlobStore` derives `https://<slug>.public.blob.vercel-storage.com` from `store_<Slug>`, syncs custom-environment variables, and populates `LinkDescriptor`.
-- `vercel.BlobOverlayClient` wraps Vercel Blob HTTP PUT, GET, HEAD, and DELETE calls with prefix routing in Go runtimes.
-
-### Data and Control Flow
-
-```mermaid
-sequenceDiagram
-    participant Handler as "App Handler"
-    participant Client as "BlobOverlayClient"
-    participant Blob as "Vercel Blob API"
-
-    Handler->>Client: 1. Get(ctx, "docs/spec.pdf")
-    Client->>Blob: 2. GET /preview-pr-42/docs/spec.pdf
-    Blob-->>Client: 3. 404 Not Found
-    Client->>Blob: 4. GET /dev/docs/spec.pdf
-    Blob-->>Handler: 5. 200 OK (bytes)
-    Handler->>Client: 6. Put(ctx, "docs/spec.pdf", updatedBytes)
-    Client->>Blob: 7. PUT /preview-pr-42/docs/spec.pdf
-```
-
-`BlobOverlayClient.Get` checks `<PrimaryPrefix><key>` first and falls back to `<FallbackPrefix><key>` on `404`. `Put` and `Delete` write only under `<PrimaryPrefix>`.
+- `vercel.BlobStore` creates a dedicated `vercel.BlobStore` resource (`store_<Slug>`) and a `vercel.BlobProjectConnection` using `EnvVarPrefix: "BLOB"` on `prod` and a unique `OB_<ENV>_<NAME>_BLOB` prefix on non-prod stacks so connections never collide on the same Vercel project.
+- During `pulumi up`, `BlobStore` performs a read-only Vercel REST lookup (`fetchVercelBlobToken`) to export `BlobReadWriteToken` as a Pulumi secret, propagates `BLOB_BASE_URL` and `BLOB_READ_WRITE_TOKEN` to `dev`/`stage` custom environments, and publishes them on `LinkDescriptor` so linked `vercel.WebApp` deployments receive them automatically.
+- On `preview-<slug>` stacks (`BranchFrom: "dev"`), an `AfterCreate` Resource Hook copies blobs from the parent store into the preview store preserving pathnames and `Content-Type` (`x-add-random-suffix: 0`, `x-allow-overwrite: 1`).
 
 ### Interfaces and Contracts
 
 ```go
 blobs, err := vercel.NewBlobStore(ctx, "uploads", &vercel.BlobStoreArgs{
-	Project:            vercel.LookupProject(shared, "web"),
-	BlobReadWriteToken: rwToken,
+	Project: vercel.LookupProject(shared, "web"),
 })
 
-client := vercel.NewBlobOverlayClient(baseURL, token, "preview-pr-20/", "dev/")
+web, err := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
+	Project:   vercel.LookupProject(shared, "web"),
+	SourceDir: "../../apps/web",
+	Links:     []core.Resource{blobs}, // auto-wires BLOB_BASE_URL & BLOB_READ_WRITE_TOKEN
+	CDN: &vercel.CDNConfig{
+		EnableImageOptimization: true,
+	},
+})
 ```
 
-| Output Field | Type | Example (`preview-pr-20`, `BranchFrom: "dev"`) |
+| Output Field | Type | Description |
 | :--- | :--- | :--- |
-| `StoreID` | `pulumi.StringOutput` | `store_AbcXyz` |
-| `BlobBaseURL` | `pulumi.StringOutput` | `https://abcxyz.public.blob.vercel-storage.com` |
-| `BlobPrefix` | `string` | `preview-pr-20/` |
-| `BlobFallbackPrefix` | `string` | `dev/` |
+| `StoreID` | `pulumi.StringOutput` | Per-environment `store_<Slug>` identifier |
+| `BlobBaseURL` | `pulumi.StringOutput` | `https://<slug>.public.blob.vercel-storage.com` |
+| `BlobReadWriteToken` | `pulumi.StringOutput` (secret) | Store-scoped `vercel_blob_rw_*` token |
 
 ## Implementation
 
-### Custom environment token sync
+### Co-located unexported helpers
 
-Vercel's `BlobProjectConnection` injects `BLOB_READ_WRITE_TOKEN` only into built-in `development`, `preview`, and `production` targets. When `BlobStore` runs on `stage` (or `dev` with `EnableDevEnvironment: true`), `syncCustomEnvBlobVars` creates explicit `ProjectEnvironmentVariable` bindings targeting `CustomEnvironmentIds`.
+`libs/components/vercel/blob_seed.go` holds the unexported, Pulumi-free Vercel REST helpers (`fetchVercelBlobToken`, `seedVercelBlobStore`, `purgeVercelBlobStore`) so they cannot be misused as a runtime SDK while remaining ready to wrap in native Custom Resources for a future `pulumi-go-provider`.
 
 ### Base URL derivation
 

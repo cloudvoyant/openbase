@@ -1,7 +1,10 @@
 package vercel_test
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -91,7 +94,7 @@ func TestVercelWebApp(t *testing.T) {
 			}
 		})
 
-		t.Run("when linking BlobStore into a dev WebApp with explicit env vars, then it skips duplicate BLOB_READ_WRITE_TOKEN ProjectEnvironmentVariable while keeping caller env keys", func(t *testing.T) {
+		t.Run("when linking BlobStore into a dev WebApp, then it auto-wires BLOB_BASE_URL and skips duplicate BLOB_READ_WRITE_TOKEN ProjectEnvironmentVariable", func(t *testing.T) {
 			// Arrange.
 			mocks := newVercelMocks()
 
@@ -112,21 +115,16 @@ func TestVercelWebApp(t *testing.T) {
 				_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
 					Project: vProj,
 					Links:   []core.Resource{blobs},
-					Env: map[string]pulumi.StringInput{
-						"BLOB_BASE_URL": blobs.BlobBaseURL,
-						"BLOB_PREFIX":   pulumi.String(blobs.BlobPrefix),
-					},
-					Secrets: map[string]pulumi.StringInput{
-						"BLOB_READ_WRITE_TOKEN": pulumi.String("vercel_blob_rw_tok"),
-					},
 				})
 				return err
 			}, pulumi.WithMocks("storefront", "dev", mocks))
 
-			// Assert (OB_ENVIRONMENT auto-injected + BLOB_BASE_URL + BLOB_PREFIX; duplicate BLOB_READ_WRITE_TOKEN skipped).
+			// Assert (OB_ENVIRONMENT + auto-injected BLOB_BASE_URL; duplicate BLOB_READ_WRITE_TOKEN skipped).
 			requireVercelNoErr(t, err)
-			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 3)
+			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 2)
 		})
+
+		t.Run("when WebApp configures CDNConfig with a linked BlobStore, then staging merges images and headers into vercel.json without mutating SourceDir", runWebAppCDNStagingSpec)
 
 		t.Run("when deploying preview with BaseDomain and ExtraDomains, then it binds {project}-{previewId}.{baseDomain} and extra aliases without registering Production ProjectDomains", func(t *testing.T) {
 			// Arrange.
@@ -181,4 +179,69 @@ func TestVercelWebApp(t *testing.T) {
 			mocks.assertCount(t, "vercel:index/alias:Alias", 1)
 		})
 	})
+}
+
+// Private helpers ------------------------------------------------------------
+
+func runWebAppCDNStagingSpec(t *testing.T) {
+	// Arrange.
+	srcDir := t.TempDir()
+	origCfg := `{"rewrites":[{"source":"/","destination":"/api/app"}]}`
+	if err := os.WriteFile(filepath.Join(srcDir, "vercel.json"), []byte(origCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mocks := newVercelMocks()
+
+	// Act.
+	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+		blobs, err := vercel.NewBlobStore(ctx, "uploads", &vercel.BlobStoreArgs{
+			VercelProjectID:    pulumi.String("prj_123"),
+			BlobReadWriteToken: pulumi.String("vercel_blob_rw_tok"),
+		})
+		if err != nil {
+			return err
+		}
+		_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
+			VercelProjectID: pulumi.String("prj_123"),
+			SourceDir:       srcDir,
+			Links:           []core.Resource{blobs},
+			CDN: &vercel.CDNConfig{
+				EnableImageOptimization: true,
+				CacheControl:            "public, s-maxage=3600",
+			},
+		})
+		return err
+	}, pulumi.WithMocks("storefront", "dev", mocks))
+
+	// Assert.
+	requireVercelNoErr(t, err)
+	assertStagedVercelJSON(t, srcDir, mocks.lastDirPath, origCfg)
+}
+
+func assertStagedVercelJSON(t *testing.T, srcDir, stagedPath, origCfg string) {
+	t.Helper()
+	if stagedPath == "" || stagedPath == srcDir {
+		t.Fatalf("expected distinct staged dir, got %q", stagedPath)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(stagedPath) })
+	rawStaged, err := os.ReadFile(filepath.Join(stagedPath, "vercel.json"))
+	requireVercelNoErr(t, err)
+	var parsed map[string]any
+	requireVercelNoErr(t, json.Unmarshal(rawStaged, &parsed))
+	if _, ok := parsed["rewrites"]; !ok {
+		t.Fatal("expected existing rewrites to be preserved in staged vercel.json")
+	}
+	imgs, ok := parsed["images"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected images object in staged vercel.json, got %s", string(rawStaged))
+	}
+	if patterns, _ := imgs["remotePatterns"].([]any); len(patterns) == 0 {
+		t.Fatalf("expected remotePatterns for linked BlobStore, got %s", string(rawStaged))
+	}
+	if _, ok := parsed["headers"]; !ok {
+		t.Fatalf("expected CDN headers in staged vercel.json, got %s", string(rawStaged))
+	}
+	rawOrig, err := os.ReadFile(filepath.Join(srcDir, "vercel.json"))
+	requireVercelNoErr(t, err)
+	assertVercelEq(t, "source vercel.json unchanged", string(rawOrig), origCfg)
 }

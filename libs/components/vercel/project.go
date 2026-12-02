@@ -23,7 +23,7 @@ type ProjectInput interface {
 	vercelProjectValues() vercelProjectData
 }
 
-// ProjectArgs configures an application's Vercel Project, CustomEnvironments, ProtectionBypass, Domains, and shared BlobStore in Premise's infra/shared stack.
+// ProjectArgs configures an application's Vercel Project, CustomEnvironments, ProtectionBypass, and Domains in Premise's infra/shared stack.
 type ProjectArgs struct {
 	ProjectName           string
 	Repo                  string
@@ -46,9 +46,6 @@ type ProjectArgs struct {
 	ExtraDevDomains       []string
 	ExtraStageDomains     []string
 	ExtraProdDomains      []string
-	EnableBlobStore       bool
-	BlobAccess            string
-	BlobRegion            string
 	ProtectionBypassToken string
 	PreviewEnv            map[string]pulumi.StringInput
 	PreviewSecrets        map[string]pulumi.StringInput
@@ -67,8 +64,6 @@ type Project struct {
 	ProdProjectDomain        *vercelprov.ProjectDomain
 	StageProjectDomain       *vercelprov.ProjectDomain
 	ExtraProjectDomains      []*vercelprov.ProjectDomain
-	BlobStore                *vercelprov.BlobStore
-	BlobConnection           *vercelprov.BlobProjectConnection
 	PreviewEnvVariables      []*vercelprov.ProjectEnvironmentVariable
 	ProjectID                pulumi.StringOutput
 	VercelProjectName        pulumi.StringOutput
@@ -81,8 +76,6 @@ type Project struct {
 	DevDomainName            pulumi.StringOutput
 	ProdDomainName           pulumi.StringOutput
 	StageDomainName          pulumi.StringOutput
-	BlobStoreID              pulumi.StringOutput
-	BlobBaseURL              pulumi.StringOutput
 }
 
 // ProjectRef provides typed cross-stack access to a shared vercel.Project exported in infra/shared.
@@ -95,8 +88,6 @@ type ProjectRef struct {
 	DevCustomEnvironmentID   pulumi.StringOutput
 	StageCustomEnvironmentID pulumi.StringOutput
 	ProtectionBypassSecret   pulumi.StringOutput
-	BlobStoreID              pulumi.StringOutput
-	BlobBaseURL              pulumi.StringOutput
 }
 
 // NewProject provisions cross-environment Vercel project assets on the shared stack.
@@ -140,8 +131,6 @@ func LookupProject(shared *core.ScopeRef, name string) *ProjectRef {
 		DevCustomEnvironmentID:   shared.ManifestAttr("vercel-project", alias, "devCustomEnvironmentId"),
 		StageCustomEnvironmentID: shared.ManifestAttr("vercel-project", alias, "stageCustomEnvironmentId"),
 		ProtectionBypassSecret:   pulumi.ToSecret(shared.ManifestAttr("vercel-project", alias, "protectionBypassSecret")).(pulumi.StringOutput),
-		BlobStoreID:              shared.ManifestAttr("vercel-project", alias, "blobStoreId"),
-		BlobBaseURL:              shared.ManifestAttr("vercel-project", alias, "blobBaseUrl"),
 	}
 }
 
@@ -155,7 +144,6 @@ type vercelProjectData struct {
 	baseDomain               pulumi.StringOutput
 	devCustomEnvironmentID   pulumi.StringOutput
 	stageCustomEnvironmentID pulumi.StringOutput
-	blobStoreID              pulumi.StringOutput
 	hasDevCustomEnv          bool
 }
 
@@ -177,9 +165,6 @@ func (p *Project) vercelProjectValues() vercelProjectData {
 	if p.StageEnvironment != nil {
 		out.stageCustomEnvironmentID = p.StageCustomEnvironmentID
 	}
-	if p.BlobStore != nil {
-		out.blobStoreID = p.BlobStoreID
-	}
 	return out
 }
 
@@ -195,7 +180,6 @@ func (r *ProjectRef) vercelProjectValues() vercelProjectData {
 		baseDomain:               r.BaseDomain,
 		devCustomEnvironmentID:   r.DevCustomEnvironmentID,
 		stageCustomEnvironmentID: r.StageCustomEnvironmentID,
-		blobStoreID:              r.BlobStoreID,
 	}
 }
 
@@ -249,10 +233,7 @@ func provisionVercelProjectChildren(
 	if err := createProjectDomains(ctx, name, meta.Project, vProjName, spec, plat, proj, res); err != nil {
 		return err
 	}
-	if err := createAutomationBypass(ctx, name, spec, plat.teamID, proj, res); err != nil {
-		return err
-	}
-	return createOptionalProjectBlob(ctx, name, meta, spec, plat.teamID, proj, res)
+	return createAutomationBypass(ctx, name, spec, plat.teamID, proj, res)
 }
 
 func seedOptionalPreviewEnvVars(
@@ -539,45 +520,6 @@ func createAutomationBypass(
 	return nil
 }
 
-func createOptionalProjectBlob(
-	ctx *pulumi.Context,
-	name string,
-	meta core.ResourceMeta,
-	spec ProjectArgs,
-	teamID pulumi.StringOutput,
-	proj *vercelprov.Project,
-	res *Project,
-) error {
-	if !spec.EnableBlobStore {
-		res.BlobStoreID = pulumi.String("").ToStringOutput()
-		res.BlobBaseURL = pulumi.String("").ToStringOutput()
-		return nil
-	}
-	store, err := vercelprov.NewBlobStore(ctx, name+"-blob", &vercelprov.BlobStoreArgs{
-		Name:   pulumi.String(core.BoundedName(meta.Project+"-blob", 52)),
-		Access: pulumi.String(defaultVercelStr(spec.BlobAccess, "public")),
-		Region: pulumi.String(defaultVercelStr(spec.BlobRegion, "iad1")),
-		TeamId: nonEmptyStringPtrOutput(teamID),
-	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	conn, err := vercelprov.NewBlobProjectConnection(ctx, name+"-blob-conn", &vercelprov.BlobProjectConnectionArgs{
-		BlobStoreId:  store.ID(),
-		ProjectId:    proj.ID(),
-		TeamId:       nonEmptyStringPtrOutput(teamID),
-		Environments: pulumi.ToStringArray([]string{"development", "preview", "production"}),
-	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	res.BlobStore = store
-	res.BlobConnection = conn
-	res.BlobStoreID = store.ID().ToStringOutput()
-	res.BlobBaseURL = DeriveBlobBaseURL(store.ID())
-	return nil
-}
-
 func buildVercelProjectLink(meta core.ResourceMeta, res *Project) core.LinkDescriptor {
 	return core.LinkDescriptor{
 		Name: meta.Name,
@@ -595,8 +537,6 @@ func buildVercelProjectLink(meta core.ResourceMeta, res *Project) core.LinkDescr
 			"devDomainName":            res.DevDomainName,
 			"prodDomainName":           res.ProdDomainName,
 			"stageDomainName":          res.StageDomainName,
-			"blobStoreId":              res.BlobStoreID,
-			"blobBaseUrl":              res.BlobBaseURL,
 		},
 		StackExports: map[string]pulumi.Input{
 			"vercelProjectId":          res.ProjectID,
@@ -609,8 +549,6 @@ func buildVercelProjectLink(meta core.ResourceMeta, res *Project) core.LinkDescr
 			"devDomainName":            res.DevDomainName,
 			"prodDomainName":           res.ProdDomainName,
 			"stageDomainName":          res.StageDomainName,
-			"blobStoreId":              res.BlobStoreID,
-			"blobBaseUrl":              res.BlobBaseURL,
 		},
 	}
 }
@@ -629,7 +567,5 @@ func registerVercelProjectOutputs(ctx *pulumi.Context, res *Project) error {
 		"devDomainName":            res.DevDomainName,
 		"prodDomainName":           res.ProdDomainName,
 		"stageDomainName":          res.StageDomainName,
-		"blobStoreId":              res.BlobStoreID,
-		"blobBaseUrl":              res.BlobBaseURL,
 	})
 }

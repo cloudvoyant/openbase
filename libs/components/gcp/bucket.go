@@ -1,7 +1,11 @@
 package gcp
 
 import (
+	"context"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/storage"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -27,34 +31,38 @@ type BucketCORSRule struct {
 
 // BucketArgs configures a Google Cloud Storage Bucket component.
 type BucketArgs struct {
-	ProjectName        string
-	Repo               string
-	Environment        string
-	Kind               string
-	BranchFrom         string
-	Backup             *bool
-	Links              []core.Resource
-	Account            AccountInput
-	GCPProject         pulumi.StringPtrInput
-	BucketNamespace    string
-	Location           string
-	StorageClass       string
-	FallbackBucketName pulumi.StringInput
-	BranchStackRef     string
-	CORS               []BucketCORSRule
-	ExtraLabels        map[string]string
-	ForceDestroy       *bool
+	ProjectName     string
+	Repo            string
+	Environment     string
+	Kind            string
+	BranchFrom      string
+	Backup          *bool
+	Links           []core.Resource
+	Account         AccountInput
+	GCPProject      pulumi.StringPtrInput
+	BucketNamespace string
+	Location        string
+	StorageClass    string
+	BranchStackRef  string
+	SeedSource      pulumi.StringInput
+	SeedDisabled    bool
+	SeedMaxObjects  int
+	SeedMaxBytes    int64
+	CORS            []BucketCORSRule
+	ExtraLabels     map[string]string
+	ForceDestroy    *bool
 }
 
-// Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and BranchFrom overlays.
+// Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and infra-level BranchFrom seeding.
 type Bucket struct {
 	pulumi.ResourceState
 	core.StatefulMeta
 
-	Bucket             *storage.Bucket
-	BucketName         pulumi.StringOutput
-	BucketURL          pulumi.StringOutput
-	FallbackBucketName pulumi.StringOutput
+	Bucket     *storage.Bucket
+	SeedHook   *pulumi.ResourceHook
+	SeedSource pulumi.StringOutput
+	BucketName pulumi.StringOutput
+	BucketURL  pulumi.StringOutput
 }
 
 // NewBucket provisions a Google Cloud Storage Bucket satisfying core.StatefulResource.
@@ -91,18 +99,19 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	if err != nil {
 		return nil, err
 	}
-	bkt, err := createGCSBucket(ctx, name, bucketName, meta, spec, res)
+	seedSource, seedHook, err := registerBucketSeedHook(ctx, name, bucketName, meta, spec)
 	if err != nil {
 		return nil, err
 	}
-	fallback, err := resolveFallbackBucket(ctx, name, meta, spec)
+	bkt, err := createGCSBucket(ctx, name, bucketName, meta, spec, seedHook, res)
 	if err != nil {
 		return nil, err
 	}
 	res.Bucket = bkt
+	res.SeedHook = seedHook
+	res.SeedSource = seedSource
 	res.BucketName = bkt.Name
 	res.BucketURL = bkt.Url
-	res.FallbackBucketName = fallback
 	res.PublishLink(ctx, buildBucketLink(name, meta, res))
 	return res, registerBucketOutputs(ctx, meta, res)
 }
@@ -111,11 +120,74 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 
 const sevenDaysSeconds = 604800
 
+func registerBucketSeedHook(
+	ctx *pulumi.Context,
+	name, dstBucket string,
+	meta core.ResourceMeta,
+	spec BucketArgs,
+) (pulumi.StringOutput, *pulumi.ResourceHook, error) {
+	if meta.BranchFrom == "" || spec.SeedDisabled {
+		return pulumi.String("").ToStringOutput(), nil, nil
+	}
+	srcOut, err := resolveSeedSourceBucket(ctx, name, meta, spec)
+	if err != nil {
+		return pulumi.StringOutput{}, nil, err
+	}
+	if !core.SupportsResourceHooks() {
+		return srcOut, nil, nil
+	}
+	ready := make(chan string, 1)
+	var once sync.Once
+	srcOut.ApplyT(func(v string) string {
+		once.Do(func() { ready <- strings.TrimSpace(v) })
+		return v
+	})
+	limits := gcsSeedLimits{
+		maxObjects: spec.SeedMaxObjects,
+		maxBytes:   spec.SeedMaxBytes,
+	}
+	hookName := fmt.Sprintf("%s-%s-seed", meta.CanonicalName, name)
+	hook, err := ctx.RegisterResourceHook(hookName, func(args *pulumi.ResourceHookArgs) error {
+		dst := dstBucket
+		if v, ok := args.NewOutputs["name"]; ok && v.IsString() && strings.TrimSpace(v.StringValue()) != "" {
+			dst = v.StringValue()
+		}
+		src := <-ready
+		if src == "" || src == dst {
+			return nil
+		}
+		_, seedErr := seedGCSBucket(context.Background(), src, dst, limits)
+		return seedErr
+	}, nil)
+	return srcOut, hook, err
+}
+
+func resolveSeedSourceBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs) (pulumi.StringOutput, error) {
+	if spec.SeedSource != nil {
+		return spec.SeedSource.ToStringOutput(), nil
+	}
+	if spec.BranchStackRef != "" {
+		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
+			Name: pulumi.String(spec.BranchStackRef),
+		})
+		if err != nil {
+			return pulumi.StringOutput{}, err
+		}
+		return ref.GetStringOutput(pulumi.String("bucketName")), nil
+	}
+	derived, err := core.BucketName(meta.Project, meta.BranchFrom, name, spec.BucketNamespace)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	return pulumi.String(derived).ToStringOutput(), nil
+}
+
 func createGCSBucket(
 	ctx *pulumi.Context,
 	name, bucketName string,
 	meta core.ResourceMeta,
 	spec BucketArgs,
+	seedHook *pulumi.ResourceHook,
 	parent pulumi.Resource,
 ) (*storage.Bucket, error) {
 	forceDestroy := !meta.Protected
@@ -139,7 +211,13 @@ func createGCSBucket(
 		Cors:                     buildBucketCORS(spec.CORS),
 		Labels:                   core.GCPLabels(meta, spec.ExtraLabels),
 	}
-	return storage.NewBucket(ctx, name+"-bkt", bktArgs, core.ChildOptions(parent, meta)...)
+	childOpts := core.ChildOptions(parent, meta)
+	if seedHook != nil {
+		childOpts = append(childOpts, pulumi.ResourceHooks(&pulumi.ResourceHookBinding{
+			AfterCreate: []*pulumi.ResourceHook{seedHook},
+		}))
+	}
+	return storage.NewBucket(ctx, name+"-bkt", bktArgs, childOpts...)
 }
 
 func buildBucketCORS(rules []BucketCORSRule) storage.BucketCorArray {
@@ -162,55 +240,30 @@ func buildBucketCORS(rules []BucketCORSRule) storage.BucketCorArray {
 	return out
 }
 
-func resolveFallbackBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs) (pulumi.StringOutput, error) {
-	if meta.BranchFrom == "" {
-		return pulumi.String("").ToStringOutput(), nil
-	}
-	if spec.FallbackBucketName != nil {
-		return spec.FallbackBucketName.ToStringOutput(), nil
-	}
-	if spec.BranchStackRef != "" {
-		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
-			Name: pulumi.String(spec.BranchStackRef),
-		})
-		if err != nil {
-			return pulumi.StringOutput{}, err
-		}
-		return ref.GetStringOutput(pulumi.String("bucketName")), nil
-	}
-	derived, err := core.BucketName(meta.Project, meta.BranchFrom, name, spec.BucketNamespace)
-	if err != nil {
-		return pulumi.StringOutput{}, err
-	}
-	return pulumi.String(derived).ToStringOutput(), nil
-}
-
 func buildBucketLink(name string, meta core.ResourceMeta, res *Bucket) core.LinkDescriptor {
 	return core.LinkDescriptor{
 		Name: meta.Name,
 		Kind: meta.Kind,
 		Attributes: map[string]pulumi.StringOutput{
-			"bucketName":         res.BucketName,
-			"bucketUrl":          res.BucketURL,
-			"fallbackBucketName": res.FallbackBucketName,
+			"bucketName": res.BucketName,
+			"bucketUrl":  res.BucketURL,
 		},
 		StackExports: map[string]pulumi.Input{
-			"bucketName":         res.BucketName,
-			"fallbackBucketName": res.FallbackBucketName,
+			"bucketName": res.BucketName,
 		},
 		GrantAccess: func(g core.LinkGrantContext) error {
-			return grantBucketAccess(name, meta, res, g)
+			return grantBucketAccess(name, res, g)
 		},
 	}
 }
 
-func grantBucketAccess(name string, meta core.ResourceMeta, res *Bucket, g core.LinkGrantContext) error {
+func grantBucketAccess(name string, res *Bucket, g core.LinkGrantContext) error {
 	member, ok := g.Principals["gcp"]
 	if !ok || !isOutputSet(member) {
 		return nil
 	}
 	consumerSlug := core.BoundedName(g.ConsumerName, 24)
-	return bindBucketMember(g.Ctx, name+"-"+consumerSlug+"-gcp", meta, res, member)
+	return bindBucketMember(g.Ctx, name+"-"+consumerSlug+"-gcp", res, member)
 }
 
 func grantRemoteBucketAccess(g core.LinkGrantContext, remote *core.RemoteResource) error {
@@ -234,7 +287,6 @@ func grantRemoteBucketAccess(g core.LinkGrantContext, remote *core.RemoteResourc
 func bindBucketMember(
 	ctx *pulumi.Context,
 	prefix string,
-	meta core.ResourceMeta,
 	res *Bucket,
 	member pulumi.StringInput,
 ) error {
@@ -243,27 +295,15 @@ func bindBucketMember(
 		Role:   pulumi.String("roles/storage.objectAdmin"),
 		Member: member,
 	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	if meta.BranchFrom == "" {
-		return nil
-	}
-	_, err = storage.NewBucketIAMMember(ctx, prefix+"-fallback-viewer", &storage.BucketIAMMemberArgs{
-		Bucket: res.FallbackBucketName,
-		Role:   pulumi.String("roles/storage.objectViewer"),
-		Member: member,
-	}, pulumi.Parent(res))
 	return err
 }
 
 func registerBucketOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Bucket) error {
 	return ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"canonicalName":      pulumi.String(meta.CanonicalName),
-		"bucketName":         res.BucketName,
-		"bucketUrl":          res.BucketURL,
-		"fallbackBucketName": res.FallbackBucketName,
-		"branchFrom":         pulumi.String(meta.BranchFrom.String()),
+		"canonicalName": pulumi.String(meta.CanonicalName),
+		"bucketName":    res.BucketName,
+		"bucketUrl":     res.BucketURL,
+		"branchFrom":    pulumi.String(meta.BranchFrom.String()),
 	})
 }
 
