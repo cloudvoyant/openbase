@@ -67,7 +67,7 @@ func runPreviewSeedBucketSpec(t *testing.T) {
 			Environment:     "preview-pr-42",
 			BranchFrom:      "dev",
 			BucketNamespace: "cv-openbase",
-			SeedSource:      pulumi.String("cv-openbase-storefront-dev-uploads"),
+			Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
 		})
 		if err != nil {
 			return err
@@ -135,7 +135,7 @@ func runSeedDisabledBucketSpec(t *testing.T) {
 			Environment:     "preview-pr-43",
 			BranchFrom:      "dev",
 			BucketNamespace: "cv-openbase",
-			SeedDisabled:    true,
+			Seed:            &core.SeedConfig{Disabled: true},
 		})
 		if err != nil {
 			return err

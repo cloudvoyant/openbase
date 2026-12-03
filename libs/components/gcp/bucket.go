@@ -44,13 +44,11 @@ type BucketArgs struct {
 	Location        string
 	StorageClass    string
 	BranchStackRef  string
-	SeedSource      pulumi.StringInput
-	SeedDisabled    bool
-	SeedMaxObjects  int
-	SeedMaxBytes    int64
-	CORS            []BucketCORSRule
-	ExtraLabels     map[string]string
-	ForceDestroy    *bool
+	// Seed optionally configures eager BranchFrom object seeding (disabled flag, source override, and object/byte caps).
+	Seed         *core.SeedConfig
+	CORS         []BucketCORSRule
+	ExtraLabels  map[string]string
+	ForceDestroy *bool
 }
 
 // Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and infra-level BranchFrom seeding.
@@ -120,20 +118,28 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 
 const sevenDaysSeconds = 604800
 
+func seedConfigValue(cfg *core.SeedConfig) core.SeedConfig {
+	if cfg == nil {
+		return core.SeedConfig{}
+	}
+	return *cfg
+}
+
 func registerBucketSeedHook(
 	ctx *pulumi.Context,
 	name, dstBucket string,
 	meta core.ResourceMeta,
 	spec BucketArgs,
 ) (pulumi.StringOutput, *pulumi.ResourceHook, error) {
-	if meta.BranchFrom == "" || spec.SeedDisabled {
+	seed := seedConfigValue(spec.Seed)
+	if meta.BranchFrom == "" || seed.Disabled {
 		return pulumi.String("").ToStringOutput(), nil, nil
 	}
-	srcOut, err := resolveSeedSourceBucket(ctx, name, meta, spec)
+	srcOut, err := resolveSeedSourceBucket(ctx, name, meta, spec, seed)
 	if err != nil {
 		return pulumi.StringOutput{}, nil, err
 	}
-	if !core.SupportsResourceHooks() {
+	if !core.HasLiveMonitor() {
 		return srcOut, nil, nil
 	}
 	ready := make(chan string, 1)
@@ -143,8 +149,8 @@ func registerBucketSeedHook(
 		return v
 	})
 	limits := gcsSeedLimits{
-		maxObjects: spec.SeedMaxObjects,
-		maxBytes:   spec.SeedMaxBytes,
+		maxObjects: seed.MaxObjects,
+		maxBytes:   seed.MaxBytes,
 	}
 	hookName := fmt.Sprintf("%s-%s-seed", meta.CanonicalName, name)
 	hook, err := ctx.RegisterResourceHook(hookName, func(args *pulumi.ResourceHookArgs) error {
@@ -162,9 +168,9 @@ func registerBucketSeedHook(
 	return srcOut, hook, err
 }
 
-func resolveSeedSourceBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs) (pulumi.StringOutput, error) {
-	if spec.SeedSource != nil {
-		return spec.SeedSource.ToStringOutput(), nil
+func resolveSeedSourceBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs, seed core.SeedConfig) (pulumi.StringOutput, error) {
+	if seed.Source != nil {
+		return seed.Source.ToStringOutput(), nil
 	}
 	if spec.BranchStackRef != "" {
 		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{

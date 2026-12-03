@@ -16,7 +16,7 @@
 
 - Enforce storage isolation at the infrastructure boundary (separate `store_*` per environment) rather than app-side key prefixes.
 - Keep `BLOB_READ_WRITE_TOKEN` encrypted as a Pulumi secret across stack outputs and Vercel environment variables.
-- Bound seeding by configurable `SeedMaxObjects` and `SeedMaxBytes` limits and never overwrite preview edits on subsequent `pulumi up` runs.
+- Bound seeding by configurable `Seed.MaxObjects` and `Seed.MaxBytes` limits and never overwrite preview edits on subsequent `pulumi up` runs.
 
 ## Design
 

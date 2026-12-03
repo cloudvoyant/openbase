@@ -5,6 +5,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/vercel"
 )
 
@@ -38,7 +39,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 					BranchFrom:         "dev",
 					VercelProjectID:    pulumi.String("prj_1"),
 					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
-					SeedSourceToken:    pulumi.String("vercel_blob_rw_dev"),
+					Seed:               &core.SeedConfig{Source: pulumi.String("vercel_blob_rw_dev")},
 				})
 				if err != nil {
 					return err
@@ -68,8 +69,10 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 					Environment:     "preview-pr-10",
 					BranchFrom:      "dev",
 					VercelProjectID: pulumi.String("prj_1"),
-					SeedDisabled:    true,
-					SeedSourceToken: pulumi.String("vercel_blob_rw_dev"),
+					Seed: &core.SeedConfig{
+						Disabled: true,
+						Source:   pulumi.String("vercel_blob_rw_dev"),
+					},
 				})
 				if err != nil {
 					return err

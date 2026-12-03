@@ -40,11 +40,8 @@ type BlobStoreArgs struct {
 	APIToken pulumi.StringInput
 	// BlobReadWriteToken optionally overrides automatic token resolution for this store.
 	BlobReadWriteToken pulumi.StringInput
-	// SeedSourceToken optionally overrides the source store's BLOB_READ_WRITE_TOKEN when BranchFrom is set.
-	SeedSourceToken pulumi.StringInput
-	SeedDisabled    bool
-	SeedMaxObjects  int
-	SeedMaxBytes    int64
+	// Seed optionally configures eager BranchFrom blob seeding (disabled flag, source token override, and object/byte caps).
+	Seed *core.SeedConfig
 }
 
 // BlobStore is the provisioned per-environment Vercel Blob store handle with isolated storage, resolved token, and BranchFrom seeding.
@@ -269,7 +266,7 @@ func resolveBlobTokenOutput(
 	if spec.BlobReadWriteToken != nil {
 		return pulumi.ToSecret(spec.BlobReadWriteToken.ToStringOutput()).(pulumi.StringOutput)
 	}
-	if ctx.DryRun() || conn == nil || !isOutSet(refs.projectID) || !core.SupportsResourceHooks() {
+	if ctx.DryRun() || conn == nil || !isOutSet(refs.projectID) || !core.HasLiveMonitor() {
 		return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput)
 	}
 	out := pulumi.All(conn.ID(), refs.projectID, refs.teamID, apiToken).ApplyTWithContext(
@@ -288,11 +285,15 @@ func resolveBlobTokenOutput(
 }
 
 func resolveBlobSeedSourceToken(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BlobStoreArgs) (pulumi.StringOutput, error) {
-	if meta.BranchFrom == "" || spec.SeedDisabled {
+	var seed core.SeedConfig
+	if spec.Seed != nil {
+		seed = *spec.Seed
+	}
+	if meta.BranchFrom == "" || seed.Disabled {
 		return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput), nil
 	}
-	if spec.SeedSourceToken != nil {
-		return pulumi.ToSecret(spec.SeedSourceToken.ToStringOutput()).(pulumi.StringOutput), nil
+	if seed.Source != nil {
+		return pulumi.ToSecret(seed.Source.ToStringOutput()).(pulumi.StringOutput), nil
 	}
 	if spec.BranchStackRef != "" {
 		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
@@ -316,7 +317,11 @@ func registerBlobSeedHook(
 	envKey string,
 	seedSrcTok pulumi.StringOutput,
 ) (*pulumi.ResourceHook, error) {
-	if meta.BranchFrom == "" || spec.SeedDisabled || !core.SupportsResourceHooks() || !isOutSet(refs.projectID) {
+	var seed core.SeedConfig
+	if spec.Seed != nil {
+		seed = *spec.Seed
+	}
+	if meta.BranchFrom == "" || seed.Disabled || !core.HasLiveMonitor() || !isOutSet(refs.projectID) {
 		return nil, nil
 	}
 	type seedInputs struct {
@@ -345,8 +350,8 @@ func registerBlobSeedHook(
 		return ""
 	})
 	limits := blobSeedLimits{
-		maxObjects: spec.SeedMaxObjects,
-		maxBytes:   spec.SeedMaxBytes,
+		maxObjects: seed.MaxObjects,
+		maxBytes:   seed.MaxBytes,
 	}
 	hookName := fmt.Sprintf("%s-%s-blob-seed", meta.CanonicalName, name)
 	return ctx.RegisterResourceHook(hookName, func(_ *pulumi.ResourceHookArgs) error {

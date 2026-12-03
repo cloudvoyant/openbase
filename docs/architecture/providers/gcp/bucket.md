@@ -44,8 +44,10 @@ flowchart LR
 uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
 	Account:         gcpAcc,
 	BucketNamespace: "cloudvoyant-openbase",
-	SeedMaxObjects:  500,          // optional cap (default 500)
-	SeedMaxBytes:    100 << 20,    // optional cap (default 100 MiB)
+	Seed: &core.SeedConfig{
+		MaxObjects: 500,       // optional cap (default 500)
+		MaxBytes:   100 << 20, // optional cap (default 100 MiB)
+	},
 })
 ```
 
@@ -58,7 +60,7 @@ uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
 
 ### Infra-level eager seeding
 
-`libs/components/gcp/bucket_seed.go` contains unexported, Pulumi-free GCS server-side copy helpers invoked by the bucket's `AfterCreate` hook. Seeding fails fast before copying if the source bucket exceeds `SeedMaxObjects` or `SeedMaxBytes`, and can be opted out via `SeedDisabled: true`. Subsequent `pulumi up` runs skip `AfterCreate`, preserving preview mutations.
+`libs/components/gcp/bucket_seed.go` contains unexported, Pulumi-free GCS server-side copy helpers invoked by the bucket's `AfterCreate` hook. Seeding fails fast before copying if the source bucket exceeds `Seed.MaxObjects` or `Seed.MaxBytes`, and can be opted out via `Seed: &core.SeedConfig{Disabled: true}`. Subsequent `pulumi up` runs skip `AfterCreate`, preserving preview mutations.
 
 ### Global bucket naming
 

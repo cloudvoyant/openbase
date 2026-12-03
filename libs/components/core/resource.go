@@ -254,8 +254,20 @@ func ChildOptions(parent pulumi.Resource, meta ResourceMeta, extra ...pulumi.Res
 	return append(opts, extra...)
 }
 
-// SupportsResourceHooks reports whether the current Pulumi runtime has a live resource monitor supporting RegisterResourceHook (false under pulumi.WithMocks).
-func SupportsResourceHooks() bool {
+// SeedConfig groups optional eager-seeding settings for stateful storage components with BranchFrom set.
+type SeedConfig struct {
+	// Disabled skips eager seeding from the BranchFrom parent resource on creation.
+	Disabled bool
+	// Source optionally overrides the parent bucket name (GCS) or parent store read-write token (Vercel Blob).
+	Source pulumi.StringInput
+	// MaxObjects caps the number of objects copied before failing fast (defaults to 500 when <= 0).
+	MaxObjects int
+	// MaxBytes caps total bytes copied before failing fast (defaults to 100 MiB when <= 0).
+	MaxBytes int64
+}
+
+// HasLiveMonitor reports whether the process is connected to a live Pulumi engine monitor (PULUMI_MONITOR is unset under pulumi.WithMocks, where RegisterResourceHook panics with "not implemented" in pulumi/sdk/v3).
+func HasLiveMonitor() bool {
 	return strings.TrimSpace(os.Getenv("PULUMI_MONITOR")) != ""
 }
 
