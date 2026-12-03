@@ -123,6 +123,12 @@ func TestGCPBucket(t *testing.T) {
 			require.True(t, okDevSeed)
 			require.Equal(t, "seeded-from-dev", devSeedAfter)
 			require.False(t, okDevDelta)
+			h.AssertLogEvent(t, "commands", "openbase.gcp.seed", "gcp.bucket.seed.completed")
+			h.LogEvent("INFO", "openbase.e2e.gcp", "e2e.gcp.bucket.seed.verified", map[string]any{
+				"dev_bucket":     devBucket,
+				"preview_bucket": previewBucket,
+			})
+			h.AssertLogEvent(t, "events", "openbase.e2e.gcp", "e2e.gcp.bucket.seed.verified")
 
 			// Cleanup preview and verify dev stays intact.
 			h.Pulumi(t, nil, "destroy", "--stack", "preview-pr-1", "--yes", "--non-interactive", "--skip-preview")

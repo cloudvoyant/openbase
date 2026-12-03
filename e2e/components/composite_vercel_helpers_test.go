@@ -497,6 +497,16 @@ func verifyVercelPreviewImageAndCDN(t *testing.T, h *LiveStackHarness, s vercelD
 	assertPNGUpload(t, "uploaded preview PNG", gotPrevStatus, prevW, prevH, 128)
 	assertVercelImageResized(t, "dev", devCDNReport, 64)
 	assertVercelImageResized(t, "preview-pr-11", previewCDNReport, 64)
+	h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.token.resolved")
+	h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.seed.completed")
+	h.AssertLogEvent(t, "commands", "openbase.vercel.cdn", "vercel.cdn.staged")
+	h.LogEvent("INFO", "openbase.e2e.vercel", "e2e.vercel.cdn.resize.verified", map[string]any{
+		"dev_resized":     fmt.Sprintf("%dx%d", devCDNReport.Width, devCDNReport.Height),
+		"preview_resized": fmt.Sprintf("%dx%d", previewCDNReport.Width, previewCDNReport.Height),
+		"dev_cache":       devCDNReport.VercelCache,
+		"preview_cache":   previewCDNReport.VercelCache,
+	})
+	h.AssertLogEvent(t, "events", "openbase.e2e.vercel", "e2e.vercel.cdn.resize.verified")
 }
 
 func assertVercelPreviewState(t *testing.T, previewNotes, devNotes, devDeltaStatus, devPrevImgStatus int) {

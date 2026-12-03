@@ -347,6 +347,12 @@ func verifyGCPPreviewImageAndIsolation(t *testing.T, h *LiveStackHarness, state 
 	if devPrevImgStatus != http.StatusNotFound {
 		t.Fatalf("expected preview PNG absent from dev (404), got %d", devPrevImgStatus)
 	}
+	h.AssertLogEvent(t, "commands", "openbase.gcp.seed", "gcp.bucket.seed.completed")
+	h.LogEvent("INFO", "openbase.e2e.gcp", "e2e.gcp.image.verified", map[string]any{
+		"seeded_png_dims":  fmt.Sprintf("%dx%d", seededW, seededH),
+		"preview_png_dims": fmt.Sprintf("%dx%d", prevW, prevH),
+	})
+	h.AssertLogEvent(t, "events", "openbase.e2e.gcp", "e2e.gcp.image.verified")
 }
 
 func assertPreviewGCPAppHealth(t *testing.T, health fullStackHealthResponse, dashboardHTML, devIssuer, devSecHash, previewBucket string) {

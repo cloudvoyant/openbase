@@ -201,6 +201,42 @@ func (h *LiveStackHarness) OnCleanupVerify(fn func(t *testing.T)) {
 	h.verifiers = append(h.verifiers, fn)
 }
 
+// LogEvent appends a secret-redacted JSONL record to events.log and a formatted entry to events.pretty.log.
+func (h *LiveStackHarness) LogEvent(level, logger, message string, fields map[string]any) {
+	rec := map[string]any{
+		"@timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"level":      strings.ToUpper(strings.TrimSpace(level)),
+		"logger":     logger,
+		"message":    message,
+	}
+	for k, v := range fields {
+		rec[k] = v
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	line := h.redact(string(raw)) + "\n"
+	h.appendDualLog("events.log", "events.pretty.log", line)
+}
+
+// AssertLogEvent verifies that a structured JSONL event (logger + message) was recorded in both <base>.log and <base>.pretty.log.
+func (h *LiveStackHarness) AssertLogEvent(t *testing.T, baseName, logger, message string) {
+	t.Helper()
+	rawPath := filepath.Join(h.OutputDir, baseName+".log")
+	prettyPath := filepath.Join(h.OutputDir, baseName+".pretty.log")
+	rawBytes, err := os.ReadFile(rawPath)
+	require.NoError(t, err, "read %s", rawPath)
+	prettyBytes, err := os.ReadFile(prettyPath)
+	require.NoError(t, err, "read %s", prettyPath)
+
+	rawText := string(rawBytes)
+	prettyText := string(prettyBytes)
+	require.Contains(t, rawText, `"logger":"`+logger+`"`, "expected logger %q in %s", logger, rawPath)
+	require.Contains(t, rawText, `"message":"`+message+`"`, "expected message %q in %s", message, rawPath)
+	require.Contains(t, prettyText, "["+logger+"] "+message, "expected pretty entry for [%s] %s in %s", logger, message, prettyPath)
+}
+
 // Private helpers ------------------------------------------------------------
 
 var ambientSecretEnvKeys = []string{
@@ -417,19 +453,28 @@ func (h *LiveStackHarness) redact(input string) string {
 
 func (h *LiveStackHarness) appendTranscript(testName string, args []string, exitCode int, output string) {
 	entry := fmt.Sprintf(
-		"=== [%s] $ pulumi %s (exit %d) ===\n%s\n",
+		"=== %s [%s] ===\n$ pulumi %s\nexit_code: %d\n%s\n\n",
+		time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
 		testName,
 		h.redact(strings.Join(args, " ")),
 		exitCode,
 		strings.TrimSpace(h.redact(output)),
 	)
-	logPath := filepath.Join(h.OutputDir, "commands.log")
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	h.appendDualLog("commands.log", "commands.pretty.log", entry)
+}
+
+func (h *LiveStackHarness) appendDualLog(rawFile, prettyFile, chunk string) {
+	appendLogFile(filepath.Join(h.OutputDir, rawFile), chunk)
+	appendLogFile(filepath.Join(h.OutputDir, prettyFile), FormatPrettyLogChunk(chunk))
+}
+
+func appendLogFile(path, content string) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return
 	}
 	defer func() { _ = f.Close() }()
-	_, _ = f.WriteString(entry)
+	_, _ = f.WriteString(content)
 }
 
 func hasArg(args []string, target string) bool {
@@ -446,6 +491,7 @@ func (h *LiveStackHarness) env(callEnv []string) []string {
 		"PULUMI_BACKEND_URL=" + h.BackendURL,
 		"PULUMI_CONFIG_PASSPHRASE=",
 		"PULUMI_SKIP_UPDATE_CHECK=true",
+		"OPENBASE_LOG_FORMAT=json",
 	}
 	base = append(base, h.extraEnv...)
 	return append(base, callEnv...)

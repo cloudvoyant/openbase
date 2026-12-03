@@ -143,7 +143,15 @@ func mergeStagedVercelJSON(stagedDir string, cdn *CDNConfig, includeBlobHost boo
 	if err != nil {
 		return fmt.Errorf("vercel: encode staged vercel.json: %w", err)
 	}
-	return os.WriteFile(cfgPath, append(encoded, '\n'), 0o600)
+	if err := os.WriteFile(cfgPath, append(encoded, '\n'), 0o600); err != nil {
+		return err
+	}
+	core.LogEvent("DEBUG", "openbase.vercel.cdn", "vercel.cdn.staged", map[string]any{
+		"image_optimization": cdn.EnableImageOptimization,
+		"include_blob_host":  includeBlobHost,
+		"cache_source":       defaultVercelStr(cdn.CacheSource, defaultCDNCacheSource),
+	})
+	return nil
 }
 
 func buildMergedImagesConfig(existing any, cdn *CDNConfig, includeBlobHost bool) map[string]any {

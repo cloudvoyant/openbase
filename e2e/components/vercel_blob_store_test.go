@@ -84,6 +84,13 @@ func TestVercelBlobStore(t *testing.T) {
 				require.Equal(t, http.StatusOK, devSeedStatus)
 				require.Equal(t, "vercel-seeded-from-dev", string(devSeedAfter))
 				require.Equal(t, http.StatusNotFound, devDeltaStatus)
+				h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.token.resolved")
+				h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.seed.completed")
+				h.LogEvent("INFO", "openbase.e2e.vercel", "e2e.vercel.blob.seed.verified", map[string]any{
+					"dev_store_id":     devStoreID,
+					"preview_store_id": prevStoreID,
+				})
+				h.AssertLogEvent(t, "events", "openbase.e2e.vercel", "e2e.vercel.blob.seed.verified")
 			})
 
 			t.Run("when destroying preview-pr-1, then only the preview store is removed while dev stays intact", func(t *testing.T) {

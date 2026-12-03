@@ -9,6 +9,8 @@ import (
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
+
+	"github.com/cloudvoyant/openbase/libs/components/core"
 )
 
 // Private helpers ------------------------------------------------------------
@@ -107,6 +109,12 @@ func seedGCSBucketWithBackend(
 		return gcsSeedResult{}, nil
 	}
 	lim := limits.normalized()
+	core.LogEvent("DEBUG", "openbase.gcp.seed", "gcp.bucket.seed.started", map[string]any{
+		"src_bucket":  src,
+		"dst_bucket":  dst,
+		"max_objects": lim.maxObjects,
+		"max_bytes":   lim.maxBytes,
+	})
 	objs, err := backend.listObjects(ctx, src)
 	if err != nil {
 		return gcsSeedResult{}, err
@@ -122,11 +130,23 @@ func seedGCSBucketWithBackend(
 		return gcsSeedResult{}, fmt.Errorf("gcp: seed source %s has %d bytes, exceeding SeedMaxBytes (%d)", src, totalBytes, lim.maxBytes)
 	}
 	if len(objs) == 0 {
+		core.LogEvent("INFO", "openbase.gcp.seed", "gcp.bucket.seed.completed", map[string]any{
+			"src_bucket":     src,
+			"dst_bucket":     dst,
+			"copied_objects": 0,
+			"copied_bytes":   0,
+		})
 		return gcsSeedResult{}, nil
 	}
 	if err := runGCSCopyPool(ctx, backend, src, dst, objs); err != nil {
 		return gcsSeedResult{}, err
 	}
+	core.LogEvent("INFO", "openbase.gcp.seed", "gcp.bucket.seed.completed", map[string]any{
+		"src_bucket":     src,
+		"dst_bucket":     dst,
+		"copied_objects": len(objs),
+		"copied_bytes":   totalBytes,
+	})
 	return gcsSeedResult{copiedObjects: len(objs), copiedBytes: totalBytes}, nil
 }
 
