@@ -22,7 +22,6 @@ func deployVercelNeonKindeEnv(ctx *pulumi.Context) error {
 	teamID := envOrDefault("VERCEL_TEAM_ID", "OPENBASE_TEST_VERCEL_TEAM_ID", "")
 	teamSlug := envOrDefault("VERCEL_TEAM_SLUG", "OPENBASE_TEST_VERCEL_TEAM_SLUG", "cloudvoyant")
 	baseDomain := os.Getenv("OPENBASE_BASE_DOMAIN")
-	blobRW := envOrDefault("BLOB_READ_WRITE_TOKEN", "OPENBASE_TEST_BLOB_RW_TOKEN", "")
 
 	tier, err := core.ParseEnvironment(ctx.Stack())
 	if err != nil {
@@ -32,14 +31,14 @@ func deployVercelNeonKindeEnv(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
-	return registerVercelEnvResources(ctx, shared, tier, appProject, vProjName, teamID, teamSlug, baseDomain, blobRW)
+	return registerVercelEnvResources(ctx, shared, tier, appProject, vProjName, teamID, teamSlug, baseDomain)
 }
 
 func registerVercelEnvResources(
 	ctx *pulumi.Context,
 	shared *core.ScopeRef,
 	tier core.Environment,
-	appProject, vProjName, teamID, teamSlug, baseDomain, blobRW string,
+	appProject, vProjName, teamID, teamSlug, baseDomain string,
 ) error {
 	vProj := vercel.LookupProject(shared, "vercel")
 	db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
@@ -51,10 +50,10 @@ func registerVercelEnvResources(
 		return err
 	}
 	uploads, err := vercel.NewBlobStore(ctx, "uploads", &vercel.BlobStoreArgs{
-		ProjectName:        appProject,
-		Project:            vProj,
-		TeamID:             teamID,
-		BlobReadWriteToken: optionalString(blobRW),
+		ProjectName: appProject,
+		Project:     vProj,
+		TeamID:      teamID,
+		APIToken:    optionalString(envOrDefault("VERCEL_API_TOKEN", "VERCEL_TOKEN", "")),
 	})
 	if err != nil {
 		return err
@@ -74,9 +73,6 @@ func registerVercelEnvResources(
 		"DIRECT_URL":          db.DirectURL,
 		"KINDE_CLIENT_SECRET": auth.ClientSecret,
 	}
-	if blobRW != "" {
-		appSecrets["BLOB_READ_WRITE_TOKEN"] = pulumi.String(blobRW)
-	}
 	_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
 		ProjectName:       appProject,
 		Project:           vProj,
@@ -87,11 +83,13 @@ func registerVercelEnvResources(
 		APIToken:          optionalString(envOrDefault("VERCEL_API_TOKEN", "VERCEL_TOKEN", "")),
 		SourceDir:         "../../apps/web",
 		Links:             []core.Resource{uploads},
+		CDN: &vercel.CDNConfig{
+			EnableImageOptimization: true,
+			ImageSizes:              []int{64, 640, 828, 1200, 1920},
+			CacheControl:            "public, s-maxage=3600",
+		},
 		Env: map[string]pulumi.StringInput{
 			"OPENBASE_ENVIRONMENT":           pulumi.String(tier.String()),
-			"BLOB_BASE_URL":                  uploads.BlobBaseURL,
-			"BLOB_PREFIX":                    pulumi.String(uploads.BlobPrefix),
-			"BLOB_FALLBACK_PREFIX":           pulumi.String(uploads.BlobFallbackPrefix),
 			"KINDE_ISSUER_URL":               auth.IssuerURL,
 			"KINDE_CLIENT_ID":                auth.ClientID,
 			"KINDE_SITE_URL":                 auth.SiteURL,

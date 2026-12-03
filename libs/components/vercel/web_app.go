@@ -50,6 +50,8 @@ type WebAppArgs struct {
 	ExtraDomains             []string
 	// APIToken optionally supplies the Vercel API token for direct REST calls (such as HTTP-01 cert issuance); falls back to Pulumi vercel:apiToken config.
 	APIToken pulumi.StringInput
+	// CDN optionally configures Vercel Edge Network caching and /_vercel/image optimization via staged vercel.json merging.
+	CDN      *CDNConfig
 	Revision string
 }
 
@@ -252,7 +254,30 @@ func resolveWebAppLinks(
 	for k, v := range spec.Secrets {
 		vars.secrets[k] = pulumi.ToSecret(v.ToStringOutput()).(pulumi.StringOutput)
 	}
+	injectLinkedBlobEnvVars(spec.Links, &vars)
 	return vars, nil
+}
+
+func injectLinkedBlobEnvVars(links []core.Resource, vars *webAppEnvVars) {
+	for _, link := range links {
+		if link == nil {
+			continue
+		}
+		desc := link.Link()
+		if desc.Kind != "vercel-blob" {
+			continue
+		}
+		if _, exists := vars.plain["BLOB_BASE_URL"]; !exists {
+			if base, ok := desc.Attributes["blobBaseUrl"]; ok && isOutSet(base) {
+				vars.plain["BLOB_BASE_URL"] = base
+			}
+		}
+		if _, exists := vars.secrets["BLOB_READ_WRITE_TOKEN"]; !exists {
+			if tok, ok := desc.Attributes["blobReadWriteToken"]; ok && isOutSet(tok) {
+				vars.secrets["BLOB_READ_WRITE_TOKEN"] = pulumi.ToSecret(tok).(pulumi.StringOutput)
+			}
+		}
+	}
 }
 
 func createScopedProjectEnvVars(
@@ -446,7 +471,14 @@ func createOptionalDeploymentAndAliases(
 		res.DeploymentID = pulumi.String("").ToStringOutput()
 		return nil
 	}
-	dirInfo, err := vercelprov.GetProjectDirectory(ctx, &vercelprov.GetProjectDirectoryArgs{Path: spec.SourceDir})
+	deployDir, err := stageWebAppSourceDir(spec.SourceDir, spec.CDN, spec.Links)
+	if err != nil {
+		return err
+	}
+	if deployDir != spec.SourceDir {
+		spec.PathPrefix = deployDir
+	}
+	dirInfo, err := vercelprov.GetProjectDirectory(ctx, &vercelprov.GetProjectDirectoryArgs{Path: deployDir})
 	if err != nil {
 		return err
 	}

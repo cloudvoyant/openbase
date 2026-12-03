@@ -108,9 +108,8 @@ func deployHybridPreview(
 		Project:     gcp.LookupProject(shared, "gcp"),
 		Links:       []core.Resource{uploads, sharedAssets},
 		Env: map[string]pulumi.StringInput{
-			"STORAGE_BUCKET":          uploads.BucketName,
-			"STORAGE_FALLBACK_BUCKET": uploads.FallbackBucketName,
-			"SHARED_ASSETS_BUCKET":    sharedAssets.Attr("bucketName"),
+			"STORAGE_BUCKET":       uploads.BucketName,
+			"SHARED_ASSETS_BUCKET": sharedAssets.Attr("bucketName"),
 			"RAW_SECRET_VERSION":      rawSecretVer.Name,
 		},
 		Image:      pulumi.String("mirror.gcr.io/library/python:3.12-slim"),
@@ -161,7 +160,6 @@ func deployHybridFrontend(
 			"GCP_WORKLOAD_IDENTITY_PROVIDER": fed.ProviderAudience,
 			"ORDERS_URL":                     orders.URL,
 			"STORAGE_BUCKET":                 uploads.BucketName,
-			"STORAGE_FALLBACK_BUCKET":        uploads.FallbackBucketName,
 			"SHARED_ASSETS_BUCKET":           sharedAssets.Attr("bucketName"),
 		},
 	})

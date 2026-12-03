@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -103,34 +104,14 @@ func runGCPNeonKindeComposite(t *testing.T) {
 				h.WriteJSONArtifact(t, "preview-health.json", health)
 
 				// Assert.
-				assertPreviewGCPAppHealth(t, health, dashboardHTML, state.devIssuer, fmt.Sprintf("%x", sha256.Sum256([]byte(state.devClientSec))), state.devBucket)
+				assertPreviewGCPAppHealth(t, health, dashboardHTML, state.devIssuer, fmt.Sprintf("%x", sha256.Sum256([]byte(state.devClientSec))), state.previewBucket)
 				if signedCode != http.StatusOK || signedBody != "signed-v4-ok" {
 					t.Fatalf("expected keyless v4 signed URL 200 'signed-v4-ok', got %d %q", signedCode, signedBody)
 				}
 			})
 
-			t.Run("when mutating notes and objects on preview-pr-12 and overlayfs.Store, then it reads dev state and isolates preview writes", func(t *testing.T) {
-				// Arrange / Act.
-				seedRead := getAppStorage(t, state.previewURL, "", "seed.txt")
-				postAppNote(t, state.previewURL, "", "only-in-gcp-preview")
-				postAppStorage(t, state.previewURL, "", "delta.txt", "preview-only-gcs")
-				previewAfter := waitForAppHealth(t, state.previewURL, "")
-				devAfter := waitForAppHealth(t, state.devURL, "")
-				devDeltaStatus := getAppStorageStatus(t, state.devURL, "", "delta.txt")
-				ofsReport := exerciseOverlayFS(t, state.devBucket, state.previewBucket, state.devBucket)
-				h.WriteJSONArtifact(t, "isolation-report.json", map[string]any{
-					"fallbackRead":   seedRead,
-					"overlayClient":  ofsReport,
-					"previewNotes":   previewAfter.DB.NoteCount,
-					"devNotes":       devAfter.DB.NoteCount,
-					"devDeltaStatus": devDeltaStatus,
-				})
-
-				// Assert.
-				assertAppStorageAndDBIsolation(t, seedRead.SourceBucket, state.devBucket, seedRead.Content, "gcs-object-from-dev", previewAfter.DB.NoteCount, devAfter.DB.NoteCount, devDeltaStatus)
-				if !ofsReport.DeltaAbsentInDev || ofsReport.DevSeedAfter != "gcs-object-from-dev" {
-					t.Fatalf("expected overlayfs.Store to preserve dev bucket, got %+v", ofsReport)
-				}
+			t.Run("when uploading PNG images and mutating notes on preview-pr-12, then preview inherits seeded dev assets and isolates writes without overlayfs", func(t *testing.T) {
+				verifyGCPPreviewImageAndIsolation(t, h, state)
 			})
 
 			t.Run("when logging in and out via Kinde OIDC in headless Chrome, then both Cloud Run URLs complete end-to-end authentication", func(t *testing.T) {
@@ -214,6 +195,7 @@ func deployAllGCPAppStacks(t *testing.T, h *LiveStackHarness) gcpDeployedAppStat
 	_ = waitForAppHealth(t, s.devURL, "")
 	postAppNote(t, s.devURL, "", "seeded-in-gcp-dev")
 	postAppStorage(t, s.devURL, "", "seed.txt", "gcs-object-from-dev")
+	postAppImage(t, s.devURL, "", "images/dev-hero.png", generateTestPNG(128, 128, color.RGBA{R: 50, G: 110, B: 220, A: 255}))
 
 	h.Pulumi(t, nil, "up", "--stack", "prod", "--yes", "--non-interactive", "--skip-preview")
 	s.prodURL = h.Output(t, "prod", "regionalUrl")
@@ -325,7 +307,55 @@ func tryFetchSignedURL(endpoint string) (string, string) {
 	return parsed.SignedURL, ""
 }
 
-func assertPreviewGCPAppHealth(t *testing.T, health fullStackHealthResponse, dashboardHTML, devIssuer, devSecHash, devBucket string) {
+func verifyGCPPreviewImageAndIsolation(t *testing.T, h *LiveStackHarness, state gcpDeployedAppState) {
+	t.Helper()
+	// Arrange / Act.
+	seedRead := getAppStorage(t, state.previewURL, "", "seed.txt")
+	seededPNG, seededPNGStatus := getAppRawStorage(t, state.previewURL, "", "images/dev-hero.png")
+	seededW, seededH, seededFmt, err := decodeImageDims(seededPNG)
+	if err != nil {
+		t.Fatalf("decode seeded preview PNG: %v", err)
+	}
+	postAppImage(t, state.previewURL, "", "images/preview-hero.png", generateTestPNG(96, 96, color.RGBA{R: 30, G: 180, B: 90, A: 255}))
+	gotPrevPNG, gotPrevStatus := getAppRawStorage(t, state.previewURL, "", "images/preview-hero.png")
+	prevW, prevH, _, err := decodeImageDims(gotPrevPNG)
+	if err != nil {
+		t.Fatalf("decode uploaded preview PNG: %v", err)
+	}
+	postAppNote(t, state.previewURL, "", "only-in-gcp-preview")
+	postAppStorage(t, state.previewURL, "", "delta.txt", "preview-only-gcs")
+	previewAfter := waitForAppHealth(t, state.previewURL, "")
+	devAfter := waitForAppHealth(t, state.devURL, "")
+	devDeltaStatus := getAppStorageStatus(t, state.devURL, "", "delta.txt")
+	devPrevImgStatus := getAppStorageStatus(t, state.devURL, "", "images/preview-hero.png")
+	h.WriteJSONArtifact(t, "image-upload-report.json", map[string]any{
+		"seededText":        seedRead,
+		"seededPNGStatus":   seededPNGStatus,
+		"seededPNGDims":     fmt.Sprintf("%dx%d (%s)", seededW, seededH, seededFmt),
+		"previewPNGStatus":  gotPrevStatus,
+		"previewPNGDims":    fmt.Sprintf("%dx%d", prevW, prevH),
+		"previewNotes":      previewAfter.DB.NoteCount,
+		"devNotes":          devAfter.DB.NoteCount,
+		"devDeltaStatus":    devDeltaStatus,
+		"devPreviewImgCode": devPrevImgStatus,
+	})
+
+	// Assert.
+	assertAppStorageAndDBIsolation(t, seedRead.SourceBucket, state.previewBucket, seedRead.Content, "gcs-object-from-dev", previewAfter.DB.NoteCount, devAfter.DB.NoteCount, devDeltaStatus)
+	assertPNGUpload(t, "seeded GCP preview PNG", seededPNGStatus, seededW, seededH, 128)
+	assertPNGUpload(t, "uploaded GCP preview PNG", gotPrevStatus, prevW, prevH, 96)
+	if devPrevImgStatus != http.StatusNotFound {
+		t.Fatalf("expected preview PNG absent from dev (404), got %d", devPrevImgStatus)
+	}
+	h.AssertLogEvent(t, "commands", "openbase.gcp.seed", "gcp.bucket.seed.completed")
+	h.LogEvent("INFO", "openbase.e2e.gcp", "e2e.gcp.image.verified", map[string]any{
+		"seeded_png_dims":  fmt.Sprintf("%dx%d", seededW, seededH),
+		"preview_png_dims": fmt.Sprintf("%dx%d", prevW, prevH),
+	})
+	h.AssertLogEvent(t, "events", "openbase.e2e.gcp", "e2e.gcp.image.verified")
+}
+
+func assertPreviewGCPAppHealth(t *testing.T, health fullStackHealthResponse, dashboardHTML, devIssuer, devSecHash, previewBucket string) {
 	t.Helper()
 	assertContains(t, dashboardHTML, "Sign in with Kinde OIDC")
 	assertContains(t, dashboardHTML, "seeded-in-gcp-dev")
@@ -333,7 +363,7 @@ func assertPreviewGCPAppHealth(t *testing.T, health fullStackHealthResponse, das
 	assertEqualStr(t, "environment", health.Environment, "preview-pr-12")
 	assertEqualStr(t, "auth issuer", health.Auth.Issuer, devIssuer)
 	assertEqualStr(t, "auth secret sha256", health.Auth.SecretSha256, devSecHash)
-	assertEqualStr(t, "gcs fallback bucket", health.Storage.FallbackBucket, devBucket)
+	assertEqualStr(t, "gcs preview bucket", health.Storage.Bucket, previewBucket)
 	if !health.DB.Connected || !health.DB.Pooled || health.DB.NoteCount != 1 {
 		t.Fatalf("expected connected pooled Neon DB with 1 inherited note, got %+v", health.DB)
 	}

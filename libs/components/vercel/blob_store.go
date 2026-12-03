@@ -1,7 +1,11 @@
 package vercel
 
 import (
+	"context"
+	"fmt"
 	"reflect"
+	"strings"
+	"sync"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	vercelprov "github.com/pulumiverse/pulumi-vercel/sdk/v5/go/vercel"
@@ -13,17 +17,17 @@ import (
 
 var _ core.StatefulResource = (*BlobStore)(nil)
 
-// BlobStoreArgs configures a Vercel BlobStore component with custom-env token propagation and prefix overlays.
+// BlobStoreArgs configures a per-environment Vercel BlobStore component with automatic token resolution and infra-level BranchFrom seeding.
 type BlobStoreArgs struct {
 	ProjectName              string
 	Repo                     string
 	Environment              string
 	Kind                     string
 	BranchFrom               string
+	BranchStackRef           string
 	Backup                   *bool
 	Links                    []core.Resource
 	Project                  ProjectInput
-	StoreID                  pulumi.StringInput
 	VercelProjectID          pulumi.StringInput
 	TeamID                   string
 	Access                   string
@@ -32,27 +36,33 @@ type BlobStoreArgs struct {
 	SkipStageEnvironment     bool
 	DevCustomEnvironmentID   pulumi.StringInput
 	StageCustomEnvironmentID pulumi.StringInput
-	BlobReadWriteToken       pulumi.StringInput
+	// APIToken optionally supplies the Vercel API token for resolving BLOB_READ_WRITE_TOKEN; falls back to vercel:apiToken or VERCEL_API_TOKEN.
+	APIToken pulumi.StringInput
+	// BlobReadWriteToken optionally overrides automatic token resolution for this store.
+	BlobReadWriteToken pulumi.StringInput
+	// Seed optionally configures eager BranchFrom blob seeding (disabled flag, source token override, and object/byte caps).
+	Seed *core.SeedConfig
 }
 
-// BlobStore is the provisioned Vercel Blob store handle with tier-scoped BLOB_PREFIX and BLOB_FALLBACK_PREFIX.
+// BlobStore is the provisioned per-environment Vercel Blob store handle with isolated storage, resolved token, and BranchFrom seeding.
 type BlobStore struct {
 	pulumi.ResourceState
 	core.StatefulMeta
 
 	Store              *vercelprov.BlobStore
 	Connection         *vercelprov.BlobProjectConnection
+	SeedHook           *pulumi.ResourceHook
 	DevTokenEnvVar     *vercelprov.ProjectEnvironmentVariable
 	DevBaseURLEnvVar   *vercelprov.ProjectEnvironmentVariable
 	StageTokenEnvVar   *vercelprov.ProjectEnvironmentVariable
 	StageBaseURLEnvVar *vercelprov.ProjectEnvironmentVariable
 	StoreID            pulumi.StringOutput
 	BlobBaseURL        pulumi.StringOutput
-	BlobPrefix         string
-	BlobFallbackPrefix string
+	BlobReadWriteToken pulumi.StringOutput
+	SeedSourceToken    pulumi.StringOutput
 }
 
-// NewBlobStore provisions or attaches a Vercel BlobStore satisfying core.StatefulResource.
+// NewBlobStore provisions a dedicated per-environment Vercel BlobStore satisfying core.StatefulResource.
 func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ...pulumi.ResourceOption) (*BlobStore, error) {
 	if args == nil {
 		args = &BlobStoreArgs{}
@@ -75,18 +85,19 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 	if err != nil {
 		return nil, err
 	}
+	spec.BranchStackRef = core.DefaultBranchStackRef(ctx, meta.Project, meta.BranchFrom.String(), spec.BranchStackRef)
 	if err := provisionBlobStore(ctx, name, meta, spec, res); err != nil {
 		return nil, err
 	}
-	res.PublishLink(ctx, buildBlobStoreLink(meta, res))
+	res.PublishLink(ctx, buildBlobLink(meta, res))
 	return res, registerBlobOutputs(ctx, meta, res)
 }
 
 // Private helpers ------------------------------------------------------------
 
 type resolvedBlobRefs struct {
-	storeID    pulumi.StringOutput
 	projectID  pulumi.StringOutput
+	teamID     pulumi.StringOutput
 	devEnvID   pulumi.StringOutput
 	stageEnvID pulumi.StringOutput
 }
@@ -99,15 +110,39 @@ func provisionBlobStore(
 	res *BlobStore,
 ) error {
 	refs := resolveBlobRefs(spec)
-	res.BlobPrefix = meta.Environment.String() + "/"
-	if meta.BranchFrom != "" {
-		res.BlobFallbackPrefix = meta.BranchFrom.String() + "/"
-	}
-	if err := ensureUnderlyingBlobStore(ctx, name, meta, spec, &refs, res); err != nil {
+	apiToken := resolveVercelAPIToken(ctx, spec.APIToken)
+
+	seedSrcTok, err := resolveBlobSeedSourceToken(ctx, name, meta, spec)
+	if err != nil {
 		return err
 	}
-	res.StoreID = refs.storeID
-	res.BlobBaseURL = DeriveBlobBaseURL(refs.storeID)
+	res.SeedSourceToken = seedSrcTok
+
+	envPrefix := blobConnectionEnvVarPrefix(meta.Environment, name)
+	envKey := envPrefix + "_READ_WRITE_TOKEN"
+
+	store, err := createDedicatedBlobStore(ctx, name, meta, spec, refs, res)
+	if err != nil {
+		return err
+	}
+	res.Store = store
+	res.StoreID = store.ID().ToStringOutput()
+	res.BlobBaseURL = DeriveBlobBaseURL(store.ID())
+
+	seedHook, err := registerBlobSeedHook(ctx, name, meta, spec, refs, apiToken, envKey, seedSrcTok)
+	if err != nil {
+		return err
+	}
+	res.SeedHook = seedHook
+
+	conn, err := connectBlobStoreToProject(ctx, name, meta, spec, refs, store, envPrefix, seedHook, res)
+	if err != nil {
+		return err
+	}
+	res.Connection = conn
+
+	res.BlobReadWriteToken = resolveBlobTokenOutput(ctx, spec, refs, apiToken, conn, envKey)
+
 	if err := propagateDevBlobEnv(ctx, name, meta, spec, refs, res); err != nil {
 		return err
 	}
@@ -116,11 +151,11 @@ func provisionBlobStore(
 
 func resolveBlobRefs(spec BlobStoreArgs) resolvedBlobRefs {
 	var refs resolvedBlobRefs
-	if spec.StoreID != nil {
-		refs.storeID = spec.StoreID.ToStringOutput()
-	}
 	if spec.VercelProjectID != nil {
 		refs.projectID = spec.VercelProjectID.ToStringOutput()
+	}
+	if tid := strings.TrimSpace(spec.TeamID); tid != "" {
+		refs.teamID = pulumi.String(tid).ToStringOutput()
 	}
 	if spec.DevCustomEnvironmentID != nil {
 		refs.devEnvID = spec.DevCustomEnvironmentID.ToStringOutput()
@@ -128,65 +163,213 @@ func resolveBlobRefs(spec BlobStoreArgs) resolvedBlobRefs {
 	if spec.StageCustomEnvironmentID != nil {
 		refs.stageEnvID = spec.StageCustomEnvironmentID.ToStringOutput()
 	}
-	applyVercelProjectBlobInput(&refs, spec.Project)
+	applyProjectBlobRefs(&refs, spec.Project)
+	if !isOutSet(refs.teamID) {
+		refs.teamID = pulumi.String("").ToStringOutput()
+	}
 	return refs
 }
 
-func applyVercelProjectBlobInput(refs *resolvedBlobRefs, proj ProjectInput) {
+func applyProjectBlobRefs(refs *resolvedBlobRefs, proj ProjectInput) {
 	if proj == nil {
 		return
 	}
 	pv := proj.vercelProjectValues()
-	if !isOutSet(refs.storeID) && isOutSet(pv.blobStoreID) {
-		refs.storeID = pv.blobStoreID
-	}
-	if !isOutSet(refs.projectID) && isOutSet(pv.projectID) {
-		refs.projectID = pv.projectID
-	}
-	if !isOutSet(refs.devEnvID) && isOutSet(pv.devCustomEnvironmentID) {
-		refs.devEnvID = pv.devCustomEnvironmentID
-	}
-	if !isOutSet(refs.stageEnvID) && isOutSet(pv.stageCustomEnvironmentID) {
-		refs.stageEnvID = pv.stageCustomEnvironmentID
+	fillIfUnset(&refs.projectID, pv.projectID)
+	fillIfUnset(&refs.teamID, pv.teamID)
+	fillIfUnset(&refs.devEnvID, pv.devCustomEnvironmentID)
+	fillIfUnset(&refs.stageEnvID, pv.stageCustomEnvironmentID)
+}
+
+func fillIfUnset(dst *pulumi.StringOutput, src pulumi.StringOutput) {
+	if !isOutSet(*dst) && isOutSet(src) {
+		*dst = src
 	}
 }
 
-func ensureUnderlyingBlobStore(
+func blobConnectionEnvVarPrefix(env core.Environment, name string) string {
+	if env == core.EnvProd {
+		return "BLOB"
+	}
+	raw := fmt.Sprintf("OB_%s_%s_BLOB", env.String(), name)
+	var b strings.Builder
+	for _, r := range strings.ToUpper(raw) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+func blobConnectionEnvironments(env core.Environment) []string {
+	if env == core.EnvProd {
+		return []string{"production"}
+	}
+	return []string{"development"}
+}
+
+func createDedicatedBlobStore(
 	ctx *pulumi.Context,
 	name string,
 	meta core.ResourceMeta,
 	spec BlobStoreArgs,
-	refs *resolvedBlobRefs,
+	refs resolvedBlobRefs,
 	res *BlobStore,
-) error {
-	if isOutSet(refs.storeID) {
-		return nil
-	}
-	store, err := vercelprov.NewBlobStore(ctx, name+"-store", &vercelprov.BlobStoreArgs{
+) (*vercelprov.BlobStore, error) {
+	return vercelprov.NewBlobStore(ctx, name+"-store", &vercelprov.BlobStoreArgs{
 		Name:   pulumi.String(core.BoundedName(meta.CanonicalName, 52)),
 		Access: pulumi.String(defaultVercelStr(spec.Access, "public")),
 		Region: pulumi.String(defaultVercelStr(spec.Region, "iad1")),
-		TeamId: optionalVercelStr(spec.TeamID),
+		TeamId: nonEmptyStringPtrOutput(refs.teamID),
 	}, core.ChildOptions(res, meta)...)
-	if err != nil {
-		return err
-	}
-	res.Store = store
-	refs.storeID = store.ID().ToStringOutput()
+}
+
+func connectBlobStoreToProject(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	spec BlobStoreArgs,
+	refs resolvedBlobRefs,
+	store *vercelprov.BlobStore,
+	envPrefix string,
+	seedHook *pulumi.ResourceHook,
+	res *BlobStore,
+) (*vercelprov.BlobProjectConnection, error) {
 	if !isOutSet(refs.projectID) {
-		return nil
+		return nil, nil
 	}
-	conn, err := vercelprov.NewBlobProjectConnection(ctx, name+"-conn", &vercelprov.BlobProjectConnectionArgs{
+	opts := []pulumi.ResourceOption{pulumi.Parent(res)}
+	if seedHook != nil {
+		opts = append(opts, pulumi.ResourceHooks(&pulumi.ResourceHookBinding{
+			AfterCreate: []*pulumi.ResourceHook{seedHook},
+		}))
+	}
+	return vercelprov.NewBlobProjectConnection(ctx, name+"-conn", &vercelprov.BlobProjectConnectionArgs{
 		BlobStoreId:  store.ID(),
 		ProjectId:    refs.projectID,
-		TeamId:       optionalVercelStr(spec.TeamID),
-		Environments: pulumi.ToStringArray([]string{"development", "preview", "production"}),
-	}, pulumi.Parent(res))
-	if err != nil {
-		return err
+		TeamId:       nonEmptyStringPtrOutput(refs.teamID),
+		EnvVarPrefix: pulumi.String(envPrefix),
+		Environments: pulumi.ToStringArray(blobConnectionEnvironments(meta.Environment)),
+	}, opts...)
+}
+
+func resolveBlobTokenOutput(
+	ctx *pulumi.Context,
+	spec BlobStoreArgs,
+	refs resolvedBlobRefs,
+	apiToken pulumi.StringOutput,
+	conn *vercelprov.BlobProjectConnection,
+	envKey string,
+) pulumi.StringOutput {
+	if spec.BlobReadWriteToken != nil {
+		return pulumi.ToSecret(spec.BlobReadWriteToken.ToStringOutput()).(pulumi.StringOutput)
 	}
-	res.Connection = conn
-	return nil
+	if ctx.DryRun() || conn == nil || !isOutSet(refs.projectID) || !core.HasLiveMonitor() {
+		return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput)
+	}
+	out := pulumi.All(conn.ID(), refs.projectID, refs.teamID, apiToken).ApplyTWithContext(
+		context.Background(),
+		func(goCtx context.Context, vs []any) (string, error) {
+			projID := strings.TrimSpace(vs[1].(string))
+			teamID := strings.TrimSpace(vs[2].(string))
+			tok := strings.TrimSpace(vs[3].(string))
+			if projID == "" || tok == "" {
+				return "", nil
+			}
+			return fetchVercelBlobToken(goCtx, "", tok, teamID, projID, envKey)
+		},
+	).(pulumi.StringOutput)
+	return pulumi.ToSecret(out).(pulumi.StringOutput)
+}
+
+func resolveBlobSeedSourceToken(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BlobStoreArgs) (pulumi.StringOutput, error) {
+	var seed core.SeedConfig
+	if spec.Seed != nil {
+		seed = *spec.Seed
+	}
+	if meta.BranchFrom == "" || seed.Disabled {
+		return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput), nil
+	}
+	if seed.Source != nil {
+		return pulumi.ToSecret(seed.Source.ToStringOutput()).(pulumi.StringOutput), nil
+	}
+	if spec.BranchStackRef != "" {
+		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
+			Name: pulumi.String(spec.BranchStackRef),
+		})
+		if err != nil {
+			return pulumi.StringOutput{}, err
+		}
+		return pulumi.ToSecret(ref.GetStringOutput(pulumi.String("blobReadWriteToken"))).(pulumi.StringOutput), nil
+	}
+	return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput), nil
+}
+
+func registerBlobSeedHook(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	spec BlobStoreArgs,
+	refs resolvedBlobRefs,
+	apiToken pulumi.StringOutput,
+	envKey string,
+	seedSrcTok pulumi.StringOutput,
+) (*pulumi.ResourceHook, error) {
+	var seed core.SeedConfig
+	if spec.Seed != nil {
+		seed = *spec.Seed
+	}
+	if meta.BranchFrom == "" || seed.Disabled || !core.HasLiveMonitor() || !isOutSet(refs.projectID) {
+		return nil, nil
+	}
+	type seedInputs struct {
+		srcTok   string
+		projID   string
+		teamID   string
+		apiTok   string
+		explicit string
+	}
+	explicitOut := pulumi.String("").ToStringOutput()
+	if spec.BlobReadWriteToken != nil {
+		explicitOut = spec.BlobReadWriteToken.ToStringOutput()
+	}
+	ready := make(chan seedInputs, 1)
+	var once sync.Once
+	pulumi.All(seedSrcTok, refs.projectID, refs.teamID, apiToken, explicitOut).ApplyT(func(vs []any) string {
+		once.Do(func() {
+			ready <- seedInputs{
+				srcTok:   strings.TrimSpace(vs[0].(string)),
+				projID:   strings.TrimSpace(vs[1].(string)),
+				teamID:   strings.TrimSpace(vs[2].(string)),
+				apiTok:   strings.TrimSpace(vs[3].(string)),
+				explicit: strings.TrimSpace(vs[4].(string)),
+			}
+		})
+		return ""
+	})
+	limits := blobSeedLimits{
+		maxObjects: seed.MaxObjects,
+		maxBytes:   seed.MaxBytes,
+	}
+	hookName := fmt.Sprintf("%s-%s-blob-seed", meta.CanonicalName, name)
+	return ctx.RegisterResourceHook(hookName, func(_ *pulumi.ResourceHookArgs) error {
+		in := <-ready
+		if in.srcTok == "" {
+			return nil
+		}
+		dstTok := in.explicit
+		if dstTok == "" {
+			var err error
+			dstTok, err = fetchVercelBlobToken(context.Background(), "", in.apiTok, in.teamID, in.projID, envKey)
+			if err != nil {
+				return err
+			}
+		}
+		_, err := seedVercelBlobStore(context.Background(), "", in.srcTok, dstTok, limits)
+		return err
+	}, nil)
 }
 
 func propagateDevBlobEnv(
@@ -201,7 +384,7 @@ func propagateDevBlobEnv(
 	if meta.Environment != core.EnvDev || !hasDevCustom || !isOutSet(refs.projectID) || !isOutSet(refs.devEnvID) {
 		return nil
 	}
-	baseVar, tokVar, err := createCustomEnvBlobVars(ctx, name+"-dev", refs.projectID, refs.devEnvID, spec, res)
+	baseVar, tokVar, err := createCustomEnvBlobVars(ctx, name+"-dev", refs.projectID, refs.devEnvID, refs.teamID, res)
 	if err != nil {
 		return err
 	}
@@ -221,7 +404,7 @@ func propagateStageBlobEnv(
 	if meta.Environment != core.EnvStage || spec.SkipStageEnvironment || !isOutSet(refs.projectID) || !isOutSet(refs.stageEnvID) {
 		return nil
 	}
-	baseVar, tokVar, err := createCustomEnvBlobVars(ctx, name+"-stage", refs.projectID, refs.stageEnvID, spec, res)
+	baseVar, tokVar, err := createCustomEnvBlobVars(ctx, name+"-stage", refs.projectID, refs.stageEnvID, refs.teamID, res)
 	if err != nil {
 		return err
 	}
@@ -233,46 +416,45 @@ func propagateStageBlobEnv(
 func createCustomEnvBlobVars(
 	ctx *pulumi.Context,
 	prefix string,
-	projectID, customEnvID pulumi.StringOutput,
-	spec BlobStoreArgs,
+	projectID, customEnvID, teamID pulumi.StringOutput,
 	res *BlobStore,
 ) (*vercelprov.ProjectEnvironmentVariable, *vercelprov.ProjectEnvironmentVariable, error) {
 	baseVar, err := vercelprov.NewProjectEnvironmentVariable(ctx, prefix+"-base-url", &vercelprov.ProjectEnvironmentVariableArgs{
 		ProjectId:            projectID,
-		TeamId:               optionalVercelStr(spec.TeamID),
+		TeamId:               nonEmptyStringPtrOutput(teamID),
 		CustomEnvironmentIds: pulumi.StringArray{customEnvID},
 		Key:                  pulumi.String("BLOB_BASE_URL"),
 		Value:                res.BlobBaseURL,
 		Sensitive:            pulumi.Bool(false),
 	}, pulumi.Parent(res))
-	if err != nil || spec.BlobReadWriteToken == nil {
+	if err != nil {
 		return baseVar, nil, err
 	}
 	tokVar, err := vercelprov.NewProjectEnvironmentVariable(ctx, prefix+"-rw-token", &vercelprov.ProjectEnvironmentVariableArgs{
 		ProjectId:            projectID,
-		TeamId:               optionalVercelStr(spec.TeamID),
+		TeamId:               nonEmptyStringPtrOutput(teamID),
 		CustomEnvironmentIds: pulumi.StringArray{customEnvID},
 		Key:                  pulumi.String("BLOB_READ_WRITE_TOKEN"),
-		Value:                pulumi.ToSecret(spec.BlobReadWriteToken.ToStringOutput()).(pulumi.StringOutput),
+		Value:                res.BlobReadWriteToken,
 		Sensitive:            pulumi.Bool(true),
 	}, pulumi.Parent(res))
 	return baseVar, tokVar, err
 }
 
-func buildBlobStoreLink(meta core.ResourceMeta, res *BlobStore) core.LinkDescriptor {
+func buildBlobLink(meta core.ResourceMeta, res *BlobStore) core.LinkDescriptor {
 	return core.LinkDescriptor{
 		Name: meta.Name,
 		Kind: meta.Kind,
 		Attributes: map[string]pulumi.StringOutput{
 			"storeId":            res.StoreID,
+			"blobStoreId":        res.StoreID,
 			"blobBaseUrl":        res.BlobBaseURL,
-			"blobPrefix":         pulumi.String(res.BlobPrefix).ToStringOutput(),
-			"blobFallbackPrefix": pulumi.String(res.BlobFallbackPrefix).ToStringOutput(),
+			"blobReadWriteToken": res.BlobReadWriteToken,
 		},
 		StackExports: map[string]pulumi.Input{
+			"blobStoreId":        res.StoreID,
 			"blobBaseUrl":        res.BlobBaseURL,
-			"blobPrefix":         pulumi.String(res.BlobPrefix),
-			"blobFallbackPrefix": pulumi.String(res.BlobFallbackPrefix),
+			"blobReadWriteToken": res.BlobReadWriteToken,
 		},
 	}
 }
@@ -281,9 +463,9 @@ func registerBlobOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *BlobS
 	return ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"canonicalName":      pulumi.String(meta.CanonicalName),
 		"storeId":            res.StoreID,
+		"blobStoreId":        res.StoreID,
 		"blobBaseUrl":        res.BlobBaseURL,
-		"blobPrefix":         pulumi.String(res.BlobPrefix),
-		"blobFallbackPrefix": pulumi.String(res.BlobFallbackPrefix),
+		"blobReadWriteToken": res.BlobReadWriteToken,
 		"branchFrom":         pulumi.String(meta.BranchFrom.String()),
 	})
 }

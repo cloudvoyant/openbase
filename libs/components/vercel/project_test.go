@@ -15,11 +15,10 @@ import (
 
 func TestVercelProjectAndAccount(t *testing.T) {
 	t.Run("given separate vercel.Account (platform stack) and vercel.Project (shared stack) specs", func(t *testing.T) {
-		t.Run("when Account runs on platform and Project runs on shared with EnableBlobStore, then Project inherits team/baseDomain via LookupAccount and creates Project, CustomEnvironment, ProjectDomains, Bypass, and BlobStore", func(t *testing.T) {
+		t.Run("when Account runs on platform and Project runs on shared, then Project inherits team/baseDomain via LookupAccount and creates Project, CustomEnvironment, ProjectDomains, and Bypass", func(t *testing.T) {
 			// Arrange.
 			platMocks := newVercelMocks()
 			sharedMocks := newVercelMocks()
-			baseURLCh := make(chan string, 1)
 
 			// Act.
 			errPlat := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -36,15 +35,10 @@ func TestVercelProjectAndAccount(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				proj, err := vercel.NewProject(ctx, "vercel", &vercel.ProjectArgs{
-					Account:         vercel.LookupAccount(plat, "vercel"),
-					EnableBlobStore: true,
+				_, err = vercel.NewProject(ctx, "vercel", &vercel.ProjectArgs{
+					Account: vercel.LookupAccount(plat, "vercel"),
 				})
-				if err != nil {
-					return err
-				}
-				proj.BlobBaseURL.ApplyT(func(v string) string { baseURLCh <- v; return v })
-				return nil
+				return err
 			}, pulumi.WithMocks("storefront-shared", "shared", sharedMocks))
 
 			// Assert.
@@ -54,9 +48,8 @@ func TestVercelProjectAndAccount(t *testing.T) {
 			sharedMocks.assertCount(t, "vercel:index/customEnvironment:CustomEnvironment", 1)
 			sharedMocks.assertCount(t, "vercel:index/projectDomain:ProjectDomain", 2)
 			sharedMocks.assertCount(t, "vercel:index/projectProtectionBypass:ProjectProtectionBypass", 1)
-			sharedMocks.assertCount(t, "vercel:index/blobStore:BlobStore", 1)
-			sharedMocks.assertCount(t, "vercel:index/blobProjectConnection:BlobProjectConnection", 1)
-			assertVercelEq(t, "derived BLOB_BASE_URL", <-baseURLCh, "https://abcxyz.public.blob.vercel-storage.com")
+			sharedMocks.assertCount(t, "vercel:index/blobStore:BlobStore", 0)
+			sharedMocks.assertCount(t, "vercel:index/blobProjectConnection:BlobProjectConnection", 0)
 		})
 
 		t.Run("when BaseDomain, EnableDevEnvironment, and ExtraProdDomains are set, then it creates dev and staging CustomEnvironments and attaches all tier domains", func(t *testing.T) {
@@ -115,8 +108,9 @@ func TestVercelProjectAndAccount(t *testing.T) {
 // Private helpers ------------------------------------------------------------
 
 type vercelMocks struct {
-	mu     sync.Mutex
-	counts map[string]int
+	mu          sync.Mutex
+	counts      map[string]int
+	lastDirPath string
 }
 
 func newVercelMocks() *vercelMocks {
@@ -155,8 +149,13 @@ func (m *vercelMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.P
 	return id, outs, nil
 }
 
-func (*vercelMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+func (m *vercelMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	if a.Token == "vercel:index/getProjectDirectory:getProjectDirectory" {
+		m.mu.Lock()
+		if p, ok := a.Args["path"]; ok && p.IsString() {
+			m.lastDirPath = p.StringValue()
+		}
+		m.mu.Unlock()
 		return resource.PropertyMap{
 			"path": a.Args["path"],
 			"id":   resource.NewStringProperty("dir_1"),

@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -45,6 +46,11 @@ func resolveVercelAPIToken(ctx *pulumi.Context, explicit pulumi.StringInput) pul
 	cfg := config.New(ctx, "vercel")
 	if cfg.Get("apiToken") != "" {
 		return cfg.RequireSecret("apiToken")
+	}
+	for _, envName := range []string{"VERCEL_API_TOKEN", "VERCEL_TOKEN"} {
+		if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+			return pulumi.ToSecret(pulumi.String(v)).(pulumi.StringOutput)
+		}
 	}
 	return pulumi.String("").ToStringOutput()
 }

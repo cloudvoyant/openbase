@@ -177,54 +177,56 @@ async function handleNotes(req, res) {
   res.end(JSON.stringify({ ok: true, environment: env, notes }));
 }
 
+async function readBodyBuffer(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(Buffer.from(chunk));
+  return Buffer.concat(chunks);
+}
+
 async function handleStorage(req, res, urlObj) {
   const key = (urlObj.searchParams.get("key") || "greeting.txt").replace(/^\/+/, "");
+  const rawMode = urlObj.searchParams.get("raw") === "1";
   const baseUrl = (process.env.BLOB_BASE_URL || "").replace(/\/+$/, "");
-  const primary = process.env.BLOB_PREFIX || "";
-  const fallback = process.env.BLOB_FALLBACK_PREFIX || "";
   const rwToken = process.env.BLOB_READ_WRITE_TOKEN || "";
 
   if (req.method === "POST") {
-    const body = await readBody(req);
-    const putResp = await fetch(`https://blob.vercel-storage.com/${primary}${key}`, {
+    const body = await readBodyBuffer(req);
+    const contentType = req.headers["content-type"] || "application/octet-stream";
+    const putResp = await fetch(`https://blob.vercel-storage.com/${key}`, {
       method: "PUT",
       headers: {
         Authorization: `Bearer ${rwToken}`,
         "x-api-version": "7",
         "x-add-random-suffix": "0",
         "x-allow-overwrite": "1",
-        "x-content-type": "text/plain",
+        "x-content-type": contentType,
       },
       body,
     });
     const putJson = await putResp.json();
     res.statusCode = putResp.ok ? 200 : 500;
     res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ ok: putResp.ok, prefix: primary, key, blob: putJson }));
+    res.end(JSON.stringify({ ok: putResp.ok, key, url: putJson.url || `${baseUrl}/${key}`, blob: putJson }));
     return;
   }
 
-  const fetchKey = async (pfx) => {
-    const headers = rwToken ? { Authorization: `Bearer ${rwToken}` } : {};
-    return fetch(`${baseUrl}/${pfx}${key}`, { headers });
-  };
-  let r = await fetchKey(primary);
+  const headers = rwToken ? { Authorization: `Bearer ${rwToken}` } : {};
+  const targetUrl = `${baseUrl}/${key}`;
+  const r = await fetch(targetUrl, { headers });
   if (r.ok) {
-    res.setHeader("Content-Type", "application/json");
-    res.end(JSON.stringify({ ok: true, sourcePrefix: primary, key, content: await r.text() }));
-    return;
-  }
-  if (r.status === 404 && fallback) {
-    r = await fetchKey(fallback);
-    if (r.ok) {
-      res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ ok: true, sourcePrefix: fallback, key, content: await r.text() }));
+    if (rawMode) {
+      const buf = Buffer.from(await r.arrayBuffer());
+      res.setHeader("Content-Type", r.headers.get("content-type") || "application/octet-stream");
+      res.end(buf);
       return;
     }
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ ok: true, key, url: targetUrl, content: await r.text() }));
+    return;
   }
   res.statusCode = 404;
   res.setHeader("Content-Type", "application/json");
-  res.end(JSON.stringify({ ok: false, error: "blob not found", primary, fallback }));
+  res.end(JSON.stringify({ ok: false, error: "blob not found", key, baseUrl }));
 }
 
 async function handleHealth(req, res, session) {
@@ -257,8 +259,6 @@ async function handleHealth(req, res, session) {
       storage: {
         kind: "vercel-blob",
         baseUrl: process.env.BLOB_BASE_URL || "",
-        prefix: process.env.BLOB_PREFIX || "",
-        fallbackPrefix: process.env.BLOB_FALLBACK_PREFIX || "",
       },
     }),
   );
@@ -287,7 +287,7 @@ async function handleDashboard(req, res, session) {
   <div class="card"><h2>Neon PostgreSQL Branch Notes</h2><ul>${items || "<li>No notes yet</li>"}</ul>
     <form method="POST" action="/api/notes"><input name="body" placeholder="Write a note to this Neon branch..." required style="width:70%;padding:6px"> <button type="submit" style="padding:6px 12px">Add Note</button></form>
   </div>
-  <div class="card"><h2>Vercel Blob Overlay</h2><p>Primary prefix: <code>${process.env.BLOB_PREFIX || ""}</code> | Fallback: <code>${process.env.BLOB_FALLBACK_PREFIX || "(none)"}</code> | <a href="/api/health">JSON /api/health</a></p></div>
+  <div class="card"><h2>Vercel Blob Storage</h2><p>Store base URL: <code>${process.env.BLOB_BASE_URL || ""}</code> | <a href="/api/health">JSON /api/health</a></p></div>
 </body></html>`);
 }
 
