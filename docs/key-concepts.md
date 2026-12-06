@@ -71,5 +71,6 @@ A **Link** (`core.Links`) declares that one resource (a consumer, such as `gcp.C
 ## Next steps
 
 - [Getting Started](./getting-started.md) — Create your first OpenBase project with Pulumi.
-- [User Guide](./user-guide.md) — See full production-ready examples across GCP, Vercel, Neon, and Kinde.
+- [User Guide](./user-guide/index.md) — See task-oriented guides across GCP, Vercel, Neon, Kinde, secrets, and testing.
 - [Architecture Overview](./architecture/index.md) — Dive into the internal implementation contracts and provider modules.
+- [Roadmap](./roadmap.md) — Explore upcoming multi-language, Kubernetes, and platform catalog milestones.

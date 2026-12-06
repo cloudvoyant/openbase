@@ -104,7 +104,7 @@ Every non-account component satisfies `core.Resource` (`StatelessResource` or `S
 
 ## References
 
-- [User Guide](../user-guide.md)
+- [User Guide](../user-guide/index.md)
 - [Cross-Stack Lookups and Manifests](./scopes.md)
 - [Core Resources and Account Contracts](./resources.md)
 - [GCP Provider](./providers/gcp/index.md)

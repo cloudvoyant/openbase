@@ -57,5 +57,6 @@ Beyond its current set of Go Pulumi components, OpenBase is being built toward:
 
 - [Getting Started](./getting-started.md) — Create an OpenBase project from scratch and deploy it with Pulumi.
 - [Key Concepts](./key-concepts.md) — Learn the core terminology: providers, stateless vs. stateful resources, environments, lookups, and links.
-- [User Guide](./user-guide.md) — Walk through complete `infra/platform`, `infra/shared`, and `infra/env` Go programs.
+- [User Guide](./user-guide/index.md) — Task-oriented guides for projects, shared backends, custom resources, secrets, and testing.
 - [Architecture Overview](./architecture/index.md) — Explore the three-tier component design, lookup manifests, and resource contracts.
+- [Roadmap](./roadmap.md) — See what is coming next: multi-language SDKs, cross-cloud inventory, Kubernetes, agent skills, and internal UI plugins.

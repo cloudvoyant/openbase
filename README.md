@@ -32,7 +32,7 @@ go get github.com/cloudvoyant/openbase/libs/components@latest
 2. **Shared (`infra/shared/main.go`)** — Runs once per application repository on stack `shared`, reading account outputs via `openbase.LookupPlatform` to provision shared projects (`<pkg>.NewProject`).
 3. **Environment (`infra/env/main.go`)** — Runs per stack (`dev`, `stage`, `prod`, `preview-<slug>`), reading project outputs via `openbase.LookupShared` to deploy compute, storage, databases, and OIDC bindings.
 
-Read the [Introduction](docs/introduction.md) and [User Guide](docs/user-guide.md) for the full design and complete program examples.
+Read the [Introduction](docs/introduction.md), [Getting Started](docs/getting-started.md), and [User Guide](docs/user-guide/index.md) for the full design and complete program examples.
 
 ## Packages
 
@@ -76,6 +76,7 @@ For live cloud end-to-end suites against dedicated OpenBase sandboxes (`mise run
 - [Introduction](docs/introduction.md)
 - [Getting started](docs/getting-started.md)
 - [Key concepts](docs/key-concepts.md)
-- [User guide](docs/user-guide.md)
+- [User guide](docs/user-guide/index.md)
 - [Software architecture](docs/architecture/index.md)
+- [Roadmap](docs/roadmap.md)
 - [End-to-end test suite](e2e/README.md)
