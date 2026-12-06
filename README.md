@@ -40,17 +40,11 @@ Read the [Introduction](docs/introduction.md), [Getting Started](docs/getting-st
 
 ## Packages
 
-| Import Path | Purpose | Key Constructors |
-| :--- | :--- | :--- |
-| `libs/components` | Cross-stack lookups and environment rules | `LookupPlatform`, `LookupShared`, `SupportedEnvironments` |
-| `libs/components/core` | Account/resource contracts, tags, domains, `Links`, `IdentityBroker` | `AccountResource`, `StatelessResource`, `StatefulResource`, `ResolveLinks` |
-| `libs/components/gcp` | GCP accounts, Artifact Registry, Cloud Run v2, Load Balancers, GCS buckets | `NewAccount`, `NewProject`, `NewCloudLoadBalancer`, `NewCloudRunService`, `NewBucket` |
-| `libs/components/vercel` | Vercel team accounts, projects, WebApp deployments, BlobStore | `NewAccount`, `NewProject`, `NewWebApp`, `NewBlobStore` |
-| `libs/components/neon` | Neon org accounts, PostgreSQL clusters, copy-on-write branched databases | `NewAccount`, `NewProject`, `NewDatabase` |
-| `libs/components/kinde` | Kinde Business accounts, paired OIDC apps, per-env tier routing | `NewAccount`, `NewProject`, `NewOidcApp` |
-| `libs/components/synthetic` | Offline deterministic doubles for fast unit tests | `NewService`, `NewStorage` |
-| `libs/goutils` | General Go helpers and provider HTTP clients | `RunCommand`, `DestroyPulumiStackWithRetry` |
-| `libs/testutils` | Fixture materialization and live sandbox credential checks | `CopyFixtureTo`, `RequireGCP`, `RequireNeon`, `RequireKinde`, `RequireVercel` |
+| Package | Purpose |
+| :--- | :--- |
+| `libs/components` | Core Pulumi component library (`core`, `gcp`, `vercel`, `neon`, `kinde`, `synthetic`) and cross-stack lookups (`LookupPlatform`, `LookupShared`) |
+| `libs/goutils` | General Go helpers (`RunCommand`, Pulumi retry destroy) and provider HTTP clients |
+| `libs/testutils` | Test fixture materialization and live sandbox credential checks |
 
 All import paths are rooted under `github.com/cloudvoyant/openbase/`.
 
