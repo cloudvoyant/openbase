@@ -7,7 +7,7 @@
     height="18.5"
     rx="3.25"
     transform="rotate(45 12 12)"
-    fill="#5D7EFF"
+    fill="oklch(0.68 0.27 270)"
   />
 
   <!-- Ouroboros loop with open-dot snake head (matching Difflab's open-dot motif) -->
@@ -22,7 +22,7 @@
     cx="13.85"
     cy="7.55"
     r="1.75"
-    fill="#5D7EFF"
+    fill="oklch(0.68 0.27 270)"
     stroke="#FFFFFF"
     stroke-width="1.5"
   />
