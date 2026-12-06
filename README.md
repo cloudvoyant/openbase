@@ -5,9 +5,18 @@
 [![CI](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml/badge.svg)](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml)
 [![Docs](https://img.shields.io/badge/docs-cloudvoyant.github.io-blue)](https://cloudvoyant.github.io/openbase/)
 
-OpenBase is a Go Pulumi component library for provisioning stateless and stateful cloud infrastructure across Google Cloud Platform, Vercel, Neon, and Kinde. Every component follows the standard Pulumi Go constructor signature `New<Resource>(ctx, name, &<Resource>Args{...}, opts...)` across Premise's three root programs (`infra/platform`, `infra/shared`, and `infra/env`).
+OpenBase is a Go Pulumi component library for multi-provider Infrastructure as Code (GCP, Vercel, Neon, and Kinde). It enforces strict interfaces that separate stateless and stateful resources, requires every resource to be branching-friendly for standard and preview environments (`dev`, `stage`, `prod`, `preview-<slug>`), and gives every stateful resource a well-defined lifecycle.
+
+Long term, OpenBase aims to expand provider coverage and serve as a flexible, code-first platform engineering toolkit supporting custom resource abstractions and internal UIs for platform and service teams.
 
 Learn more at our docs: [cloudvoyant.github.io/openbase](https://cloudvoyant.github.io/openbase/).
+
+## Why OpenBase
+
+- **Strict stateless vs. stateful interfaces** — Explicit `AccountResource`, `StatelessResource`, and `StatefulResource` contracts instead of ad-hoc IaC wiring.
+- **Branchable by default** — Every component supports `dev`, `stage`, `prod`, and ephemeral `preview-<slug>` environments out of the box.
+- **Safe stateful lifecycles** — Deletion protection on `prod` and `stage`, deterministic branching (`prod → stage`, `dev → preview-<slug>`), and clean teardown on preview close.
+- **Unified multi-provider abstractions** — Consistent conventions for services, storage, databases, and identity across GCP, Vercel, Neon, and Kinde.
 
 ## Getting started
 
@@ -23,7 +32,7 @@ go get github.com/cloudvoyant/openbase/libs/components@latest
 2. **Shared (`infra/shared/main.go`)** — Runs once per application repository on stack `shared`, reading account outputs via `openbase.LookupPlatform` to provision shared projects (`<pkg>.NewProject`).
 3. **Environment (`infra/env/main.go`)** — Runs per stack (`dev`, `stage`, `prod`, `preview-<slug>`), reading project outputs via `openbase.LookupShared` to deploy compute, storage, databases, and OIDC bindings.
 
-See the [User Guide](docs/user-guide.md) for complete program examples.
+Read the [Introduction](docs/introduction.md) and [User Guide](docs/user-guide.md) for the full design and complete program examples.
 
 ## Packages
 
@@ -64,6 +73,7 @@ For live cloud end-to-end suites against dedicated OpenBase sandboxes (`mise run
 ## Documentation
 
 - [Live documentation site](https://cloudvoyant.github.io/openbase/)
+- [Introduction](docs/introduction.md)
 - [User guide](docs/user-guide.md)
 - [Software architecture](docs/architecture/index.md)
 - [Cross-stack lookups and manifests](docs/architecture/scopes.md)

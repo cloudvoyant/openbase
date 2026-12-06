@@ -1,13 +1,13 @@
 title: OpenBase
-description: Go Pulumi component library for GCP, Vercel, Neon, and Kinde
+description: Code-first multi-provider IaC with strict stateless/stateful interfaces and branchable preview environments
 docs: docs
 mode: book
 theme: helical-ui
 repo: https://github.com/cloudvoyant/openbase
 home:
-  tagline: Go Pulumi component library for GCP, Vercel, Neon, and Kinde
+  tagline: Branching-friendly, multi-provider Pulumi Go components with strict stateless and stateful lifecycles
   actions:
+    - text: Introduction
+      link: /introduction
     - text: User guide
       link: /user-guide
-    - text: Architecture
-      link: /architecture
