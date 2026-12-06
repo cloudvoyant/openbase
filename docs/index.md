@@ -23,4 +23,5 @@ go get github.com/cloudvoyant/openbase/libs/components@latest
 - [User Guide](/user-guide) — Step-by-step `infra/platform`, `infra/shared`, and `infra/env` Go examples.
 - [Architecture Overview](/architecture) — Three-tier stack topology, cross-stack lookups, and core contracts.
 - [Providers](/architecture/providers) — GCP, Vercel, Neon, and Kinde component references.
+- [API Reference](/api) — Full Go constructor signatures, `*Args` prop tables, and outputs for every package.
 - [Roadmap](/roadmap) — Multi-language SDKs, cross-cloud inventory, Kubernetes/Helm, agent skills, and internal resource UI plugins.

@@ -1,0 +1,191 @@
+---
+title: GCP
+order: 2
+---
+
+# GCP API Reference
+
+```go
+import "github.com/cloudvoyant/openbase/libs/components/gcp"
+```
+
+---
+
+## `NewAccount` / `LookupAccount`
+
+```go
+func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pulumi.ResourceOption) (*Account, error)
+func LookupAccount(plat *core.ScopeRef, name string) *AccountRef
+```
+
+Provisions account-level GCP prerequisites in `infra/platform`: required APIs, Workload Identity Pool, linked OIDC providers, KMS KeyRing, and optional wildcard HTTPS Load Balancer.
+
+### `AccountArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Org` | `string` | No | Organization slug used in naming and labels. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Target GCP project ID (falls back to Pulumi `gcp:project` config). |
+| `GCPProjectNumber` | `string` | No | Numeric GCP project number (auto-resolved when omitted). |
+| `Location` | `string` | No | Default GCP region (for example `"us-central1"`). |
+| `PoolSuffix` | `string` | No | Optional suffix appended to the Workload Identity Pool ID. |
+| `Links` | `[]core.OIDCProviderSource` | No | External OIDC issuers (such as `vercel.Account` or `core.GitHubActionsOIDC`) registered on the WIF pool. |
+| `BaseDomain` | `string` | No | Base wildcard domain for Cloud Run / Load Balancer routing (e.g., `"gcp.acme.io"`). |
+| `EnableLoadBalancer` | `bool` | No | Provisions an account-level wildcard `CloudLoadBalancer` when `true`. |
+| `Services` | `[]string` | No | Overrides the default set of enabled GCP APIs. |
+| `SkipKeyRing` | `bool` | No | Skips KMS KeyRing creation when `true`. |
+| `ImportWorkloadIdentityPoolID` | `string` | No | Existing WIF pool ID to import instead of creating new. |
+| `ImportKeyRingID` | `string` | No | Existing KMS KeyRing ID to import. |
+| `ExtraLabels` | `map[string]string` | No | Additional GCP resource labels merged with `openbase.io/*` labels. |
+
+### `Account` Outputs
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `GCPProject` | `pulumi.StringOutput` | Resolved GCP project ID. |
+| `GCPProjectNumber` | `pulumi.StringOutput` | Resolved GCP project number. |
+| `BaseDomain` | `pulumi.StringOutput` | Normalized base domain. |
+| `Location` | `pulumi.StringOutput` | Default region. |
+| `WorkloadIdentityPoolName` | `pulumi.StringOutput` | Full WIF pool resource name. |
+| `OIDCProviderNames` | `map[string]pulumi.StringOutput` | Registered OIDC provider resource names keyed by issuer ID. |
+| `KeyRingID` | `pulumi.StringOutput` | Provisioned KMS KeyRing ID. |
+| `LoadBalancer` | `*CloudLoadBalancer` | Optional account-level wildcard Load Balancer. |
+
+---
+
+## `NewProject` / `LookupProject`
+
+```go
+func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pulumi.ResourceOption) (*Project, error)
+func LookupProject(shared *core.ScopeRef, name string) *ProjectRef
+```
+
+Provisions a repository's shared Docker Artifact Registry repository in `infra/shared`.
+
+### `ProjectArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ProjectName` | `string` | No | Overrides `ctx.Project()` in canonical naming. |
+| `Repo` | `string` | No | Source repository slug for tags. |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
+| `Location` | `string` | No | Artifact Registry region override. |
+| `BaseDomain` | `string` | No | Base domain override inherited by environment services. |
+| `ImportRepositoryID` | `string` | No | Existing Artifact Registry repository ID to import. |
+| `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
+
+### `Project` Outputs
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `RepositoryID` | `pulumi.StringOutput` | Artifact Registry repository ID. |
+| `RepositoryURL` | `pulumi.StringOutput` | Full Docker registry URL (`<location>-docker.pkg.dev/<project>/<repo>`). |
+| `BaseDomain` | `pulumi.StringOutput` | Propagated base domain. |
+
+---
+
+## `NewCloudRunService`
+
+```go
+func NewCloudRunService(ctx *pulumi.Context, name string, args *CloudRunServiceArgs, opts ...pulumi.ResourceOption) (*CloudRunService, error)
+```
+
+Provisions a per-environment Cloud Run v2 service with a dedicated service account, Secret Manager secret mounts, Artifact Registry pull IAM, visibility controls, and optional custom domain mappings.
+
+### `CloudRunServiceArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
+| `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
+| `Visibility` | `string` | No | `VisibilityPublic` (`"public"`), `VisibilityInternal` (`"internal"`), or `VisibilityWorker` (`"worker"`). |
+| `Ingress` | `string` | No | Explicit Cloud Run ingress override. |
+| `Port` | `int` | No | Container listening port (defaults to `8080`). |
+| `MinInstances` / `MaxInstances` | `*int` | No | Autoscaling instance bounds. |
+| `Command` / `ContainerArgs` | `[]string` | No | Container entrypoint and argument overrides. |
+| `Links` | `[]core.Resource` | No | Linked producers (e.g., `gcp.Bucket`, internal `CloudRunService`) granted via `ResolveLinks`. |
+| `Env` | `map[string]pulumi.StringInput` | No | Plain-text runtime environment variables. |
+| `Secrets` | `map[string]pulumi.StringInput` | No | Secret values stored in GCP Secret Manager and mounted via `SecretKeyRef`. |
+| `AllowedMembers` | `[]pulumi.StringInput` | No | Additional IAM members granted `roles/run.invoker`. |
+| `BaseDomain` / `Domain` / `Domains` | `string` / `[]string` | No | Custom domain routing configuration. |
+| `StartupProbe` / `LivenessProbe` | `*ProbeConfig` | No | HTTP/TCP container health probe settings. |
+| `Revision` | `string` | No | Revision label exported as `OB_REVISION`. |
+| `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
+
+### `CloudRunService` Outputs
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `URL` | `pulumi.StringOutput` | Primary service URL (custom domain if configured, otherwise Cloud Run URI). |
+| `RegionalURL` | `pulumi.StringOutput` | Deterministic regional Cloud Run URL. |
+| `CustomURL` | `pulumi.StringOutput` | Mapped custom domain URL when configured. |
+| `URLs` | `pulumi.StringArrayOutput` | All reachable URLs for this service. |
+| `ServiceAccountEmail` | `pulumi.StringOutput` | Dedicated service account email. |
+
+---
+
+## `NewBucket`
+
+```go
+func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulumi.ResourceOption) (*Bucket, error)
+```
+
+Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware deletion protection (`prod`/`stage`) and eager server-side `BranchFrom` object seeding.
+
+### `BucketArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
+| `Environment` | `string` | No | Overrides `ctx.Stack()`. |
+| `BranchFrom` | `string` | No | Parent environment stack to seed objects from (`"prod"` on `stage`, `"dev"` on `preview-*`). |
+| `BranchStackRef` | `string` | No | Explicit parent `StackReference` override. |
+| `Seed` | `*core.SeedConfig` | No | Controls eager seeding (`Disabled`, `Source`, `MaxObjects`, `MaxBytes`). |
+| `Backup` | `*bool` | No | Overrides tier-default deletion protection. |
+| `ForceDestroy` | `*bool` | No | Overrides bucket `ForceDestroy` behavior (true on `preview-*`, false on `prod`/`stage`). |
+| `Location` | `string` | No | GCS bucket location (e.g., `"US"` or `"us-central1"`). |
+| `StorageClass` | `string` | No | GCS storage class (defaults to `"STANDARD"`). |
+| `BucketNamespace` | `string` | No | Optional global uniqueness namespace prefix. |
+| `CORS` | `[]BucketCORSRule` | No | Bucket CORS rules. |
+| `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
+
+### `Bucket` Outputs
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `BucketName` | `pulumi.StringOutput` | Globally unique GCS bucket name. |
+| `BucketURL` | `pulumi.StringOutput` | GCS bucket URL (`gs://<bucket>`). |
+| `SeedSource` | `pulumi.StringOutput` | Parent bucket name seeded from (empty when not branched). |
+
+---
+
+## `NewCloudLoadBalancer`
+
+```go
+func NewCloudLoadBalancer(ctx *pulumi.Context, name string, args *CloudLoadBalancerArgs, opts ...pulumi.ResourceOption) (*CloudLoadBalancer, error)
+```
+
+| Field (`CloudLoadBalancerArgs`) | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `BaseDomain` | `string` | Yes | Wildcard domain routed via Serverless NEG URL mask (`*.{BaseDomain}`). |
+| `Environment` | `string` | No | Overrides `ctx.Stack()`. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
+| `Location` | `string` | No | Serverless NEG region. |
+| `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
+
+Outputs: `IPAddress`, `DnsAuthRecordName`, `DnsAuthRecordData`, `URLMask`.
+
+---
+
+## `WIFBroker` & `NewFederatedIdentity`
+
+```go
+func NewFederatedIdentity(ctx *pulumi.Context, name string, args *FederatedIdentityArgs, opts ...pulumi.ResourceOption) (*FederatedIdentity, error)
+```
+
+Both implement `core.IdentityBroker` to broker external OIDC workloads (such as `vercel.WebApp`) into short-lived federated GCP service accounts without static JSON keys. Use `gcp.WIFBroker{Account: gcp.LookupAccount(plat, "gcp")}` (or `gcpAcc.WIFBroker()`) inside `vercel.WebAppArgs.Brokers`.

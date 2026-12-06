@@ -82,5 +82,6 @@ For live cloud end-to-end suites against dedicated OpenBase sandboxes (`mise run
 - [Key concepts](docs/key-concepts.md)
 - [User guide](docs/user-guide/index.md)
 - [Software architecture](docs/architecture/index.md)
+- [API reference](docs/api/index.md)
 - [Roadmap](docs/roadmap.md)
 - [End-to-end test suite](e2e/README.md)
