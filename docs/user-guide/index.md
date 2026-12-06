@@ -5,10 +5,12 @@ order: 4
 
 # User Guide
 
-Task-oriented guides for setting up OpenBase across teams, wiring multi-cloud infrastructure, extending the library with custom resources, managing secrets, and testing components offline and live.
+Task-oriented guides for configuring providers, setting up OpenBase across teams, wiring cross-stack component lookups, extending the library with custom resources, managing secrets, and testing components offline and live.
 
 - [Creating New Projects](./creating-projects.md) — Wire a full multi-cloud project across `infra/platform`, `infra/shared`, and `infra/env` (GCP, Vercel, Neon, Kinde, and cross-cloud WIF).
-- [Setting Up an Org Shared Backend](./org-shared-backend.md) — Configure a shared Pulumi state backend, stack naming, and cross-repository `LookupPlatform` / `LookupShared` references.
+- [Configuring Providers](./configuring-providers.md) — Expected environment variables, Pulumi config keys, and auth setup for GCP, Vercel, Neon, and Kinde.
+- [Setting Up an Org Shared Backend](./org-shared-backend.md) — Configure a shared Pulumi state backend, stack naming, and team access control.
+- [Component Lookups](./component-lookups.md) — Use `LookupPlatform`, `LookupShared`, `<pkg>.LookupAccount`, `<pkg>.LookupProject`, and `shared.Resource(...)`.
 - [Defining Stateless Resources](./stateless-resources.md) — Use built-in stateless components and wrap custom compute/routing resources with `core.NewCustomStateless`.
 - [Defining Stateful Resources](./stateful-resources.md) — Configure `BranchFrom`, deletion protection, seeding, and custom data stores with `core.NewCustomStateful`.
 - [Managing Secrets](./secrets.md) — Wire explicit `Secrets` maps, GCP Secret Manager mounts, Vercel encrypted env vars, and zero-static-key OIDC/WIF federation.

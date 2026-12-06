@@ -1,6 +1,6 @@
 ---
 title: Defining Stateless Resources
-order: 3
+order: 5
 ---
 
 # Defining Stateless Resources

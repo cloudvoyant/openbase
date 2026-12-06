@@ -1,6 +1,6 @@
 ---
 title: Defining Stateful Resources
-order: 4
+order: 6
 ---
 
 # Defining Stateful Resources

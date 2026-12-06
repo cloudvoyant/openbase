@@ -23,11 +23,11 @@ go mod init github.com/acme/storefront
 go get github.com/cloudvoyant/openbase/libs/components@latest
 ```
 
-Add a `Pulumi.yaml` in each directory (`infra/platform`, `infra/shared`, and `infra/env`) with `runtime: go`:
+Add a `Pulumi.yaml` in each directory (`infra/platform`, `infra/shared`, and `infra/env`) with `runtime: go` and standard names (`platform`, `storefront-shared`, and `storefront`):
 
 ```yaml
-# infra/platform/Pulumi.yaml (use name: storefront-shared and storefront-env for the others)
-name: acme-platform
+# infra/platform/Pulumi.yaml
+name: platform
 runtime: go
 ```
 
@@ -102,7 +102,6 @@ func main() {
 ```sh
 cd infra/shared
 pulumi stack init shared
-pulumi config set openbase:platformStack acme/acme-platform/platform
 pulumi up
 ```
 
@@ -145,7 +144,6 @@ Deploy `dev`:
 ```sh
 cd infra/env
 pulumi stack init dev
-pulumi config set openbase:sharedStack acme/storefront-shared/shared
 pulumi up
 ```
 
@@ -153,7 +151,6 @@ Spin up an isolated pull-request preview environment from the exact same program
 
 ```sh
 pulumi stack init preview-pr-42
-pulumi config set openbase:sharedStack acme/storefront-shared/shared
 pulumi up
 
 # When the PR closes:

@@ -1,6 +1,6 @@
 ---
 title: Setting Up an Org Shared Backend
-order: 2
+order: 3
 ---
 
 # Setting Up an Org Shared Backend
@@ -14,7 +14,7 @@ Two common options:
 - **Google Cloud Storage (self-hosted):** Create a versioned, uniform-access GCS bucket (for example, `gs://acme-pulumi-state`) and a GCP KMS CryptoKey for stack secrets encryption.
 - **Pulumi Cloud (managed):** Use your organization's Pulumi Cloud account (`https://app.pulumi.com/<org>`).
 
-Log in with the Pulumi CLI:
+Log in with the Pulumi CLI (or set `PULUMI_BACKEND_URL`):
 
 ```sh
 # Self-hosted GCS backend
@@ -24,26 +24,17 @@ pulumi login gs://acme-pulumi-state
 pulumi login
 ```
 
-## 2. Configure stack references
+## 2. Follow standard Pulumi project and stack names
 
-OpenBase reads stack reference coordinates from Pulumi stack config keys:
+`openbase.LookupPlatform(ctx)` and `openbase.LookupShared(ctx)` resolve upstream stacks automatically when your `Pulumi.yaml` project names follow OpenBase conventions:
 
-| Consumer tier | Config key | Example value |
-| --- | --- | --- |
-| `infra/shared` | `openbase:platformStack` | `acme/acme-platform/platform` (or `organization/acme-platform/platform` on self-hosted backends) |
-| `infra/env` | `openbase:sharedStack` | `acme/storefront-shared/shared` |
-| `infra/env` (when using `gcp.NewBucket` or `gcp.NewWIFBroker`) | `openbase:platformStack` | `acme/acme-platform/platform` |
+| Tier | `Pulumi.yaml` `name` | Stack name | Default `StackReference` |
+| --- | --- | --- | --- |
+| `infra/platform` | `platform` | `platform` | `<org>/platform/platform` |
+| `infra/shared` | `<project>-shared` | `shared` | `<org>/<project>-shared/shared` |
+| `infra/env` | `<project>` | `dev`, `stage`, `prod`, `preview-<slug>` | Consumes both via `LookupPlatform` / `LookupShared` |
 
-Set them per stack:
-
-```sh
-# In infra/shared
-pulumi config set openbase:platformStack organization/acme-platform/platform
-
-# In infra/env
-pulumi config set openbase:platformStack organization/acme-platform/platform
-pulumi config set openbase:sharedStack organization/storefront-shared/shared
-```
+If your organization uses custom stack coordinates, pass them explicitly to `openbase.LookupPlatform(ctx, "org/proj/stack")` or `openbase.LookupShared(ctx, "org/proj/stack")`. See [Component Lookups](./component-lookups.md) for full details.
 
 ## 3. Publish manifests with `RecordStackExports`
 

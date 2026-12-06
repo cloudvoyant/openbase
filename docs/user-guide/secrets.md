@@ -1,6 +1,6 @@
 ---
 title: Managing Secrets
-order: 5
+order: 7
 ---
 
 # Managing Secrets

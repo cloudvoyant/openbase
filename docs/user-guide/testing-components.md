@@ -1,6 +1,6 @@
 ---
 title: Testing OpenBase Components
-order: 6
+order: 8
 ---
 
 # Testing OpenBase Components
