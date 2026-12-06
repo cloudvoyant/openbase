@@ -42,6 +42,7 @@ Read the [Introduction](docs/introduction.md), [Getting Started](docs/getting-st
 
 | Package | Purpose |
 | :--- | :--- |
+| `apps/based` | `based` CLI entrypoint |
 | `libs/components` | Core Pulumi component library (`core`, `gcp`, `vercel`, `neon`, `kinde`, `synthetic`) and cross-stack lookups (`LookupPlatform`, `LookupShared`) |
 | `libs/goutils` | General Go helpers (`RunCommand`, Pulumi retry destroy) and provider HTTP clients |
 | `libs/testutils` | Test fixture materialization and live sandbox credential checks |
