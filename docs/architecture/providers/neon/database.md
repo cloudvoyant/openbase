@@ -1,3 +1,8 @@
+---
+title: Database
+order: 2
+---
+
 # Neon Database - software architecture
 
 ## Overview

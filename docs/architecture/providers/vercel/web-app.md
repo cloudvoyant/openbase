@@ -1,3 +1,8 @@
+---
+title: WebApp
+order: 2
+---
+
 # Vercel WebApp - software architecture
 
 ## Overview
@@ -25,7 +30,7 @@
 
 ```mermaid
 flowchart TD
-    Proj["vercel.LookupProject(shared, \"web\")"] --> Vars["ProjectEnvironmentVariable (prod / CustomEnvironment)"]
+    Proj["vercel.LookupProject(shared, 'web')"] --> Vars["ProjectEnvironmentVariable (prod / CustomEnvironment)"]
     Sub["core.Subject (provider: vercel, project_id, owner)"] --> Brokers["Brokers ([]core.IdentityBroker)"]
     Brokers -->|"Principals"| Links["core.ResolveLinks (IAM Grants)"]
     CallerEnv["Explicit Env + Secrets Maps"] --> Vars

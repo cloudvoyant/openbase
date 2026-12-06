@@ -1,0 +1,16 @@
+title: OpenBase
+description: Code-first multi-provider IaC with strict stateless/stateful interfaces and branchable preview environments
+logo: docs/assets/logo.svg
+favicon: docs/assets/logo.svg
+docs: docs
+mode: book
+theme: helical-ui
+repo: https://github.com/cloudvoyant/openbase
+home:
+  tagline: Branching-friendly, multi-provider Pulumi Go components with strict stateless and stateful lifecycles
+  cover: docs/assets/cover.svg
+  actions:
+    - text: Introduction
+      link: /introduction
+    - text: Getting started
+      link: /getting-started

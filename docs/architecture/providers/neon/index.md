@@ -1,3 +1,8 @@
+---
+title: Neon
+order: 3
+---
+
 # Neon account and project - software architecture
 
 ## Overview
@@ -36,8 +41,8 @@ flowchart TD
         DB["neon.Database (dev, prod, stage<-prod, preview<-dev)"]
     end
 
-    Org -->|"neon.LookupAccount(plat, \"neon\")"| App
-    Cluster -->|"neon.LookupProject(shared, \"db\")"| DB
+    Org -->|"neon.LookupAccount(plat, 'neon')"| App
+    Cluster -->|"neon.LookupProject(shared, 'db')"| DB
 ```
 
 - `neon.Account` centralizes Neon account `OrgID`, `DefaultRegionID`, and optional CI API keys.

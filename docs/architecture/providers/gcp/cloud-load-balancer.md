@@ -1,3 +1,8 @@
+---
+title: Cloud Load Balancer
+order: 2
+---
+
 # GCP Cloud Load Balancer - software architecture
 
 ## Overview

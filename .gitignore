@@ -1,4 +1,5 @@
 dist/
+dist-site/
 .pulumi/
 node_modules/
 __pycache__/

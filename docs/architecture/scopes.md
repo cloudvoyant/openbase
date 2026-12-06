@@ -1,3 +1,8 @@
+---
+title: Cross-Stack Lookups and Manifests
+order: 2
+---
+
 # Cross-stack lookups and manifests - software architecture
 
 ## Overview
@@ -99,4 +104,4 @@ db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 
 - [OpenBase Architecture Overview](./index.md)
 - [Core Resources and Account Contracts](./resources.md)
-- [User Guide](../user-guide.md)
+- [User Guide](../user-guide/index.md)
