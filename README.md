@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="docs/assets/logo.svg" alt="OpenBase logo" width="72" height="72" />
+</p>
+
 # OpenBase
 
 [![Go Reference](https://pkg.go.dev/badge/github.com/cloudvoyant/openbase/libs/components.svg)](https://pkg.go.dev/github.com/cloudvoyant/openbase/libs/components)

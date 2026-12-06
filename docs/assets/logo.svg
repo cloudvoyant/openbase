@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ob-bg" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E293B"/>
+      <stop offset="100%" stop-color="#0F172A"/>
+    </linearGradient>
+    <linearGradient id="ob-accent" x1="28" y1="24" x2="100" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="50%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#818CF8"/>
+    </linearGradient>
+    <linearGradient id="ob-base" x1="24" y1="78" x2="104" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded emblem container -->
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#ob-bg)" stroke="#334155" stroke-width="3"/>
+
+  <!-- Shared platform base (isometric foundation slab) -->
+  <path d="M64 102L26 83L64 68L102 83L64 102Z" fill="url(#ob-base)" fill-opacity="0.22" stroke="url(#ob-base)" stroke-width="3.5" stroke-linejoin="round"/>
+  <path d="M36 74L64 62L92 74" stroke="#818CF8" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.7"/>
+
+  <!-- Branching environment trunk + 3 branches (dev, prod, preview) -->
+  <path d="M64 78V34" stroke="url(#ob-accent)" stroke-width="4.5" stroke-linecap="round"/>
+  <path d="M64 60C64 50 44 50 40 40" stroke="#38BDF8" stroke-width="4" stroke-linecap="round"/>
+  <path d="M64 60C64 50 84 50 88 40" stroke="#818CF8" stroke-width="4" stroke-linecap="round"/>
+
+  <!-- Environment nodes -->
+  <circle cx="64" cy="30" r="8" fill="#0F172A" stroke="#6366F1" stroke-width="4"/>
+  <circle cx="38" cy="37" r="7" fill="#0F172A" stroke="#38BDF8" stroke-width="3.5"/>
+  <circle cx="90" cy="37" r="7" fill="#0F172A" stroke="#818CF8" stroke-width="3.5"/>
+  <circle cx="64" cy="79" r="5" fill="#38BDF8"/>
+</svg>
