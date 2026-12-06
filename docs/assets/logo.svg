@@ -10,8 +10,8 @@
     fill="oklch(0.68 0.27 270)"
   />
 
-  <!-- Ouroboros loop with open-dot snake head at the 3 o'clock position -->
-  <g transform="rotate(67.4 12 12)">
+  <!-- Ouroboros loop with open-dot snake head at the 9 o'clock position -->
+  <g transform="rotate(247.4 12 12)">
     <path
       d="M14.35 7.65 A5.05 5.05 0 1 1 11.45 7.05"
       stroke="#FFFFFF"
