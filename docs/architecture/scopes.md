@@ -1,6 +1,6 @@
 ---
 title: Cross-Stack Lookups and Manifests
-order: 1
+order: 2
 ---
 
 # Cross-stack lookups and manifests - software architecture
