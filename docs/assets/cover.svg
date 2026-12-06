@@ -5,19 +5,15 @@
       <stop offset="55%" stop-color="#0D1226"/>
       <stop offset="100%" stop-color="#090D1C"/>
     </linearGradient>
-    <radialGradient id="cov-glow" cx="50%" cy="38%" r="52%">
-      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.28"/>
-      <stop offset="60%" stop-color="#38BDF8" stop-opacity="0.08"/>
+    <radialGradient id="cov-glow" cx="50%" cy="36%" r="50%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.32"/>
+      <stop offset="60%" stop-color="#818CF8" stop-opacity="0.08"/>
       <stop offset="100%" stop-color="#090D1C" stop-opacity="0"/>
     </radialGradient>
-    <linearGradient id="cov-accent" x1="120" y1="130" x2="280" y2="310" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
+    <linearGradient id="cov-spine" x1="0" y1="0" x2="0" y2="600" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8"/>
       <stop offset="50%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#A5B4FC"/>
-    </linearGradient>
-    <linearGradient id="cov-base" x1="100" y1="260" x2="300" y2="330" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#6366F1"/>
-      <stop offset="100%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
     </linearGradient>
   </defs>
 
@@ -37,21 +33,41 @@
   </g>
 
   <!-- Spine accent -->
-  <rect x="0" y="0" width="6" height="600" fill="url(#cov-accent)"/>
+  <rect x="0" y="0" width="6" height="600" fill="url(#cov-spine)"/>
   <rect x="0.5" y="0.5" width="399" height="599" stroke="#334155" stroke-opacity="0.55"/>
 
-  <!-- Centered OpenBase emblem -->
-  <g transform="translate(104, 118)">
-    <rect x="8" y="8" width="176" height="176" rx="42" fill="#0F172A" stroke="#334155" stroke-width="3"/>
-    <path d="M96 154L38 125L96 102L154 125L96 154Z" fill="url(#cov-base)" fill-opacity="0.24" stroke="url(#cov-base)" stroke-width="4.5" stroke-linejoin="round"/>
-    <path d="M54 111L96 93L138 111" stroke="#818CF8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.7"/>
-    <path d="M96 118V52" stroke="url(#cov-accent)" stroke-width="6" stroke-linecap="round"/>
-    <path d="M96 90C96 74 66 74 60 60" stroke="#38BDF8" stroke-width="5.5" stroke-linecap="round"/>
-    <path d="M96 90C96 74 126 74 132 60" stroke="#818CF8" stroke-width="5.5" stroke-linecap="round"/>
-    <circle cx="96" cy="46" r="11" fill="#0F172A" stroke="#6366F1" stroke-width="5"/>
-    <circle cx="57" cy="56" r="10" fill="#0F172A" stroke="#38BDF8" stroke-width="4.5"/>
-    <circle cx="135" cy="56" r="10" fill="#0F172A" stroke="#818CF8" stroke-width="4.5"/>
-    <circle cx="96" cy="119" r="7" fill="#38BDF8"/>
+  <!-- Centered OpenBase Ouroboros emblem (scaled from 24x24 mark) -->
+  <g transform="translate(110, 120) scale(7.5)">
+    <rect
+      x="2.75"
+      y="2.75"
+      width="18.5"
+      height="18.5"
+      rx="3.25"
+      transform="rotate(45 12 12)"
+      fill="#6366F1"
+    />
+    <path
+      d="M14.3 7.6 A5.05 5.05 0 1 1 9.65 7.55"
+      stroke="#FFFFFF"
+      stroke-width="1.65"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+    />
+    <path
+      d="M9.65 7.55 Q10.9 7.0 12.0 7.15"
+      stroke="#FFFFFF"
+      stroke-width="1.15"
+      stroke-linecap="round"
+    />
+    <circle
+      cx="13.85"
+      cy="7.55"
+      r="1.75"
+      fill="#6366F1"
+      stroke="#FFFFFF"
+      stroke-width="1.5"
+    />
   </g>
 
   <!-- Title & subtitle -->
@@ -64,7 +80,7 @@
     <text x="38" y="16" text-anchor="middle">platform</text>
     <rect x="92" y="0" width="76" height="24" rx="12" fill="#1E293B" stroke="#334155"/>
     <text x="130" y="16" text-anchor="middle">shared</text>
-    <rect x="184" y="0" width="84" height="24" rx="12" fill="#1E293B" stroke="#38BDF8" stroke-opacity="0.6"/>
-    <text x="226" y="16" text-anchor="middle" fill="#38BDF8">preview-*</text>
+    <rect x="184" y="0" width="84" height="24" rx="12" fill="#1E293B" stroke="#818CF8" stroke-opacity="0.7"/>
+    <text x="226" y="16" text-anchor="middle" fill="#A5B4FC">preview-*</text>
   </g>
 </svg>
