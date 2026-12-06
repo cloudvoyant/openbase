@@ -1,94 +1,180 @@
-package gcp_test
+package gcp
 
 import (
+	"context"
+	"errors"
+	"sync"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/gcp"
 )
 
 // Public API -----------------------------------------------------------------
 
 func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 	t.Run("given gcp.Bucket specs across persistent and preview tiers", func(t *testing.T) {
-		t.Run("when registering a prod Bucket, then it enables Protect, Backup, and forceDestroy=false", runProdBucketSpec)
-		t.Run("when branching a preview Bucket from dev and linking consumers, then it resolves SeedSource and binds only primary IAM", runPreviewSeedBucketSpec)
-		t.Run("when SeedDisabled is true, then SeedSource is empty and no seed hook is registered", runSeedDisabledBucketSpec)
+		t.Run("when registering a prod Bucket, then it enables Protect, Backup, and forceDestroy=false", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			var meta core.ResourceMeta
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "prod",
+					BucketNamespace: "cv-openbase",
+					CORS: []BucketCORSRule{
+						{Origins: []string{"https://app.example.com"}, Methods: []string{"GET", "PUT"}},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				meta = bkt.OpenBaseMeta()
+				return nil
+			}, pulumi.WithMocks("storefront", "prod", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.True(t, meta.Protected)
+			require.True(t, meta.Backup)
+			rec, ok := mocks.findFirst("gcp:storage/bucket:Bucket")
+			require.True(t, ok)
+			require.False(t, rec.inputs["forceDestroy"].BoolValue())
+		})
+
+		t.Run("when branching a preview Bucket from dev and linking consumers, then it resolves SeedSource and binds only primary IAM", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			primaryCh := make(chan string, 1)
+			seedSrcCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "preview-pr-42",
+					BranchFrom:      "dev",
+					BucketNamespace: "cv-openbase",
+					Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
+				})
+				if err != nil {
+					return err
+				}
+				bkt.BucketName.ApplyT(func(v string) string { primaryCh <- v; return v })
+				bkt.SeedSource.ApplyT(func(v string) string { seedSrcCh <- v; return v })
+				return linkPreviewBucketConsumers(ctx, bkt)
+			}, pulumi.WithMocks("storefront", "preview-pr-42", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "cv-openbase-storefront-preview-pr-42-uploads", <-primaryCh)
+			require.Equal(t, "cv-openbase-storefront-dev-uploads", <-seedSrcCh)
+			require.Equal(t, 2, mocks.count("gcp:storage/bucketIAMMember:BucketIAMMember"))
+		})
+
+		t.Run("when SeedDisabled is true, then SeedSource is empty and no seed hook is registered", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			seedSrcCh := make(chan string, 1)
+			var hookRegistered bool
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "preview-pr-43",
+					BranchFrom:      "dev",
+					BucketNamespace: "cv-openbase",
+					Seed:            &core.SeedConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				hookRegistered = bkt.SeedHook != nil
+				bkt.SeedSource.ApplyT(func(v string) string { seedSrcCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "preview-pr-43", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.False(t, hookRegistered)
+			require.Empty(t, <-seedSrcCh)
+		})
+	})
+
+	t.Run("given a GCS bucket seeder", func(t *testing.T) {
+		t.Run("when source objects fit within limits, then all objects are copied with content-type preserved", func(t *testing.T) {
+			// Arrange.
+			backend := &fakeGCSSeedBackend{
+				objects: map[string][]gcsObjectMeta{
+					"dev-bkt": {
+						{name: "images/hero.png", size: 128, contentType: "image/png"},
+						{name: "seed.txt", size: 16, contentType: "text/plain"},
+					},
+				},
+			}
+
+			// Act.
+			res, err := seedGCSBucketWithBackend(context.Background(), backend, "dev-bkt", "preview-bkt", gcsSeedLimits{
+				maxObjects: 10,
+				maxBytes:   1024,
+			})
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, 2, res.copiedObjects)
+			require.Equal(t, int64(144), res.copiedBytes)
+			require.Equal(t, "image/png", backend.copied["preview-bkt/images/hero.png"])
+		})
+
+		t.Run("when source exceeds maxObjects or maxBytes, then seeding fails before copying", func(t *testing.T) {
+			// Arrange.
+			backend := &fakeGCSSeedBackend{
+				objects: map[string][]gcsObjectMeta{
+					"dev-bkt": {
+						{name: "a.png", size: 600, contentType: "image/png"},
+						{name: "b.png", size: 600, contentType: "image/png"},
+					},
+				},
+			}
+
+			// Act.
+			_, objErr := seedGCSBucketWithBackend(context.Background(), backend, "dev-bkt", "preview-bkt", gcsSeedLimits{maxObjects: 1, maxBytes: 10000})
+			_, byteErr := seedGCSBucketWithBackend(context.Background(), backend, "dev-bkt", "preview-bkt", gcsSeedLimits{maxObjects: 10, maxBytes: 1000})
+
+			// Assert.
+			require.Error(t, objErr)
+			require.Error(t, byteErr)
+			require.Empty(t, backend.copied)
+		})
+
+		t.Run("when a copy fails, then the error is returned", func(t *testing.T) {
+			// Arrange.
+			backend := &fakeGCSSeedBackend{
+				objects: map[string][]gcsObjectMeta{
+					"dev-bkt": {{name: "bad.png", size: 32, contentType: "image/png"}},
+				},
+				copyErr: errors.New("boom"),
+			}
+
+			// Act.
+			_, err := seedGCSBucketWithBackend(context.Background(), backend, "dev-bkt", "preview-bkt", gcsSeedLimits{})
+
+			// Assert.
+			require.Error(t, err)
+		})
 	})
 }
 
 // Private helpers ------------------------------------------------------------
 
-func runProdBucketSpec(t *testing.T) {
-	// Arrange.
-	mocks := newGCPMocks()
-	var meta core.ResourceMeta
-
-	// Act.
-	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-		bkt, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-			ProjectName:     "storefront",
-			Environment:     "prod",
-			BucketNamespace: "cv-openbase",
-			CORS: []gcp.BucketCORSRule{
-				{Origins: []string{"https://app.example.com"}, Methods: []string{"GET", "PUT"}},
-			},
-		})
-		if err != nil {
-			return err
-		}
-		meta = bkt.OpenBaseMeta()
-		return nil
-	}, pulumi.WithMocks("storefront", "prod", mocks))
-
-	// Assert.
-	requireGCPNoErr(t, err)
-	if !meta.Protected || !meta.Backup {
-		t.Fatalf("expected prod bucket Protected=true and Backup=true, got %+v", meta)
-	}
-	rec, ok := mocks.findFirst("gcp:storage/bucket:Bucket")
-	if !ok || rec.inputs["forceDestroy"].BoolValue() {
-		t.Fatalf("expected forceDestroy=false on prod bucket, got %+v", rec.inputs)
-	}
-}
-
-func runPreviewSeedBucketSpec(t *testing.T) {
-	// Arrange.
-	mocks := newGCPMocks()
-	primaryCh := make(chan string, 1)
-	seedSrcCh := make(chan string, 1)
-
-	// Act.
-	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-		bkt, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-			ProjectName:     "storefront",
-			Environment:     "preview-pr-42",
-			BranchFrom:      "dev",
-			BucketNamespace: "cv-openbase",
-			Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
-		})
-		if err != nil {
-			return err
-		}
-		bkt.BucketName.ApplyT(func(v string) string { primaryCh <- v; return v })
-		bkt.SeedSource.ApplyT(func(v string) string { seedSrcCh <- v; return v })
-		return linkPreviewBucketConsumers(ctx, bkt)
-	}, pulumi.WithMocks("storefront", "preview-pr-42", mocks))
-
-	// Assert.
-	requireGCPNoErr(t, err)
-	if got := <-primaryCh; got != "cv-openbase-storefront-preview-pr-42-uploads" {
-		t.Fatalf("primary bucket = %q", got)
-	}
-	if got := <-seedSrcCh; got != "cv-openbase-storefront-dev-uploads" {
-		t.Fatalf("seed source bucket = %q", got)
-	}
-	mocks.assertCount(t, "gcp:storage/bucketIAMMember:BucketIAMMember", 2)
-}
-
-func linkPreviewBucketConsumers(ctx *pulumi.Context, bkt *gcp.Bucket) error {
+func linkPreviewBucketConsumers(ctx *pulumi.Context, bkt *Bucket) error {
 	if _, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx:          ctx,
 		ConsumerName: "storefront-preview-pr-42-api",
@@ -114,7 +200,7 @@ func linkPreviewBucketConsumers(ctx *pulumi.Context, bkt *gcp.Bucket) error {
 			Provider: "vercel",
 			Claims:   map[string]pulumi.StringOutput{"project_id": pulumi.String("prj_123").ToStringOutput()},
 		},
-		Brokers: []core.IdentityBroker{gcp.WIFBroker{
+		Brokers: []core.IdentityBroker{WIFBroker{
 			GCPProject: pulumi.String("cloudvoyant-openbase"),
 			PoolName:   pulumi.String("projects/123/locations/global/workloadIdentityPools/pool"),
 		}},
@@ -122,32 +208,79 @@ func linkPreviewBucketConsumers(ctx *pulumi.Context, bkt *gcp.Bucket) error {
 	return err
 }
 
-func runSeedDisabledBucketSpec(t *testing.T) {
-	// Arrange.
-	mocks := newGCPMocks()
-	seedSrcCh := make(chan string, 1)
-	var hookRegistered bool
+type bucketTestRecord struct {
+	typeToken string
+	inputs    resource.PropertyMap
+}
 
-	// Act.
-	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-		bkt, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-			ProjectName:     "storefront",
-			Environment:     "preview-pr-43",
-			BranchFrom:      "dev",
-			BucketNamespace: "cv-openbase",
-			Seed:            &core.SeedConfig{Disabled: true},
-		})
-		if err != nil {
-			return err
-		}
-		hookRegistered = bkt.SeedHook != nil
-		bkt.SeedSource.ApplyT(func(v string) string { seedSrcCh <- v; return v })
-		return nil
-	}, pulumi.WithMocks("storefront", "preview-pr-43", mocks))
+type bucketTestMocks struct {
+	mu      sync.Mutex
+	records []bucketTestRecord
+}
 
-	// Assert.
-	requireGCPNoErr(t, err)
-	if hookRegistered || <-seedSrcCh != "" {
-		t.Fatal("expected SeedHook nil and SeedSource empty when SeedDisabled=true")
+func (m *bucketTestMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	outs := a.Inputs.Copy()
+	if a.TypeToken == "gcp:storage/bucket:Bucket" {
+		outs["url"] = resource.NewStringProperty("gs://" + outs["name"].StringValue())
 	}
+	if a.TypeToken == "gcp:serviceaccount/account:Account" {
+		accountID := outs["accountId"].StringValue()
+		outs["email"] = resource.NewStringProperty(accountID + "@cloudvoyant-openbase.iam.gserviceaccount.com")
+		outs["name"] = resource.NewStringProperty("projects/cloudvoyant-openbase/serviceAccounts/" + accountID)
+	}
+	m.records = append(m.records, bucketTestRecord{typeToken: a.TypeToken, inputs: outs})
+	return a.Name + "_id", outs, nil
+}
+
+func (*bucketTestMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	return a.Args, nil
+}
+
+func (m *bucketTestMocks) findFirst(typeToken string) (bucketTestRecord, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.typeToken == typeToken {
+			return r, true
+		}
+	}
+	return bucketTestRecord{}, false
+}
+
+func (m *bucketTestMocks) count(typeToken string) int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for _, r := range m.records {
+		if r.typeToken == typeToken {
+			n++
+		}
+	}
+	return n
+}
+
+type fakeGCSSeedBackend struct {
+	mu      sync.Mutex
+	objects map[string][]gcsObjectMeta
+	copied  map[string]string
+	copyErr error
+}
+
+func (f *fakeGCSSeedBackend) listObjects(_ context.Context, bucket string) ([]gcsObjectMeta, error) {
+	return append([]gcsObjectMeta(nil), f.objects[bucket]...), nil
+}
+
+func (f *fakeGCSSeedBackend) copyObject(_ context.Context, _, dstBucket string, obj gcsObjectMeta) error {
+	if f.copyErr != nil {
+		return f.copyErr
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.copied == nil {
+		f.copied = make(map[string]string)
+	}
+	f.copied[dstBucket+"/"+obj.name] = obj.contentType
+	return nil
 }

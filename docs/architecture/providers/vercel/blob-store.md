@@ -65,7 +65,7 @@ web, err := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
 
 ### Co-located unexported helpers
 
-`libs/components/vercel/blob_seed.go` holds the unexported, Pulumi-free Vercel REST helpers (`fetchVercelBlobToken`, `seedVercelBlobStore`, `purgeVercelBlobStore`) so they cannot be misused as a runtime SDK while remaining ready to wrap in native Custom Resources for a future `pulumi-go-provider`.
+`libs/components/vercel/blob_store.go` holds the unexported, Pulumi-free Vercel REST helpers (`fetchVercelBlobToken`, `seedVercelBlobStore`) so they cannot be misused as a runtime SDK while remaining ready to wrap in native Custom Resources for a future `pulumi-go-provider`.
 
 ### Base URL derivation
 

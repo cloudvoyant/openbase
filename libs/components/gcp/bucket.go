@@ -3,6 +3,7 @@ package gcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -10,8 +11,11 @@ import (
 	"sync"
 	"time"
 
+	gcs "cloud.google.com/go/storage"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/storage"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/api/iterator"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 )
@@ -350,4 +354,116 @@ func registerBucketOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Buc
 
 func isOutputSet(out pulumi.StringOutput) bool {
 	return !reflect.ValueOf(out).IsZero()
+}
+
+const (
+	defaultSeedMaxObjects = 500
+	defaultSeedMaxBytes   = int64(100 << 20)
+	seedWorkerCount       = 8
+)
+
+type gcsSeedLimits struct {
+	maxObjects int
+	maxBytes   int64
+}
+
+func (l gcsSeedLimits) normalized() gcsSeedLimits {
+	if l.maxObjects <= 0 {
+		l.maxObjects = defaultSeedMaxObjects
+	}
+	if l.maxBytes <= 0 {
+		l.maxBytes = defaultSeedMaxBytes
+	}
+	return l
+}
+
+type gcsSeedResult struct {
+	copiedObjects int
+	copiedBytes   int64
+}
+
+type gcsObjectMeta struct {
+	name        string
+	size        int64
+	contentType string
+}
+
+type gcsSeedBackend interface {
+	listObjects(ctx context.Context, bucket string) ([]gcsObjectMeta, error)
+	copyObject(ctx context.Context, srcBucket, dstBucket string, obj gcsObjectMeta) error
+}
+
+type liveGCSSeedBackend struct {
+	client *gcs.Client
+}
+
+func (b *liveGCSSeedBackend) listObjects(ctx context.Context, bucket string) ([]gcsObjectMeta, error) {
+	it := b.client.Bucket(bucket).Objects(ctx, nil)
+	var out []gcsObjectMeta
+	for {
+		attrs, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("gcp: list objects in %s: %w", bucket, err)
+		}
+		out = append(out, gcsObjectMeta{name: attrs.Name, size: attrs.Size, contentType: attrs.ContentType})
+	}
+}
+
+func (b *liveGCSSeedBackend) copyObject(ctx context.Context, srcBucket, dstBucket string, obj gcsObjectMeta) error {
+	copier := b.client.Bucket(dstBucket).Object(obj.name).CopierFrom(b.client.Bucket(srcBucket).Object(obj.name))
+	if obj.contentType != "" {
+		copier.ContentType = obj.contentType
+	}
+	if _, err := copier.Run(ctx); err != nil {
+		return fmt.Errorf("gcp: copy %s/%s -> %s/%s: %w", srcBucket, obj.name, dstBucket, obj.name, err)
+	}
+	return nil
+}
+
+func seedGCSBucket(ctx context.Context, srcBucket, dstBucket string, limits gcsSeedLimits) (gcsSeedResult, error) {
+	client, err := gcs.NewClient(ctx)
+	if err != nil {
+		return gcsSeedResult{}, fmt.Errorf("gcp: init storage client for seeding: %w", err)
+	}
+	defer func() { _ = client.Close() }()
+	return seedGCSBucketWithBackend(ctx, &liveGCSSeedBackend{client: client}, srcBucket, dstBucket, limits)
+}
+
+func seedGCSBucketWithBackend(
+	ctx context.Context,
+	backend gcsSeedBackend,
+	srcBucket, dstBucket string,
+	limits gcsSeedLimits,
+) (gcsSeedResult, error) {
+	src, dst := strings.TrimSpace(srcBucket), strings.TrimSpace(dstBucket)
+	if src == "" || dst == "" || src == dst {
+		return gcsSeedResult{}, nil
+	}
+	lim := limits.normalized()
+	objs, err := backend.listObjects(ctx, src)
+	if err != nil {
+		return gcsSeedResult{}, err
+	}
+	var totalBytes int64
+	for _, o := range objs {
+		totalBytes += o.size
+	}
+	if len(objs) > lim.maxObjects {
+		return gcsSeedResult{}, fmt.Errorf("gcp: seed source %s has %d objects, exceeding SeedMaxObjects (%d)", src, len(objs), lim.maxObjects)
+	}
+	if totalBytes > lim.maxBytes {
+		return gcsSeedResult{}, fmt.Errorf("gcp: seed source %s has %d bytes, exceeding SeedMaxBytes (%d)", src, totalBytes, lim.maxBytes)
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	g.SetLimit(seedWorkerCount)
+	for _, obj := range objs {
+		g.Go(func() error { return backend.copyObject(gCtx, src, dst, obj) })
+	}
+	if err := g.Wait(); err != nil {
+		return gcsSeedResult{}, err
+	}
+	return gcsSeedResult{copiedObjects: len(objs), copiedBytes: totalBytes}, nil
 }

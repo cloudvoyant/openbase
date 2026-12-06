@@ -1,10 +1,15 @@
 package vercel
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -12,6 +17,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	vercelprov "github.com/pulumiverse/pulumi-vercel/sdk/v5/go/vercel"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 )
@@ -513,4 +519,209 @@ func registerBlobOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *BlobS
 
 func isOutSet(out pulumi.StringOutput) bool {
 	return !reflect.ValueOf(out).IsZero()
+}
+
+const (
+	defaultBlobAPIBaseURL     = "https://blob.vercel-storage.com"
+	defaultBlobSeedMaxObjects = 500
+	defaultBlobSeedMaxBytes   = int64(100 << 20)
+	blobSeedWorkerCount       = 8
+)
+
+type blobSeedLimits struct {
+	maxObjects int
+	maxBytes   int64
+}
+
+func (l blobSeedLimits) normalized() blobSeedLimits {
+	if l.maxObjects <= 0 {
+		l.maxObjects = defaultBlobSeedMaxObjects
+	}
+	if l.maxBytes <= 0 {
+		l.maxBytes = defaultBlobSeedMaxBytes
+	}
+	return l
+}
+
+type blobSeedResult struct {
+	copiedObjects int
+	copiedBytes   int64
+}
+
+type vercelBlobItem struct {
+	URL         string `json:"url"`
+	Pathname    string `json:"pathname"`
+	Size        int64  `json:"size"`
+	ContentType string `json:"contentType"`
+}
+
+func doVercelHTTP(ctx context.Context, client *http.Client, method, target, token string, headers map[string]string, body []byte) ([]byte, string, error) {
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, bodyReader)
+	if err != nil {
+		return nil, "", err
+	}
+	if tok := strings.TrimSpace(token); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	for k, v := range headers {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, "", fmt.Errorf("%s %s: status %d: %s", method, target, resp.StatusCode, string(raw))
+	}
+	return raw, resp.Header.Get("Content-Type"), nil
+}
+
+func fetchVercelBlobToken(ctx context.Context, apiBaseURL, apiToken, teamID, projectID, envKey string) (string, error) {
+	if strings.TrimSpace(apiToken) == "" || strings.TrimSpace(projectID) == "" || strings.TrimSpace(envKey) == "" {
+		return "", errors.New("vercel: API token, project ID, and env key are required to resolve BLOB_READ_WRITE_TOKEN")
+	}
+	base := strings.TrimRight(defaultVercelStr(apiBaseURL, defaultVercelAPIBaseURL), "/")
+	client := &http.Client{Timeout: 30 * time.Second}
+	q := url.Values{"decrypt": {"true"}}
+	if tid := strings.TrimSpace(teamID); tid != "" {
+		q.Set("teamId", tid)
+	}
+	raw, _, err := doVercelHTTP(ctx, client, http.MethodGet, fmt.Sprintf("%s/v10/projects/%s/env?%s", base, url.PathEscape(projectID), q.Encode()), apiToken, nil, nil)
+	if err != nil {
+		return "", fmt.Errorf("vercel: list project env vars: %w", err)
+	}
+	return resolveBlobEnvValue(ctx, client, base, apiToken, teamID, projectID, envKey, raw)
+}
+
+func resolveBlobEnvValue(ctx context.Context, client *http.Client, base, apiToken, teamID, projectID, envKey string, raw []byte) (string, error) {
+	var payload struct {
+		Envs []struct {
+			ID    string `json:"id"`
+			Key   string `json:"key"`
+			Value string `json:"value"`
+		} `json:"envs"`
+	}
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return "", fmt.Errorf("vercel: parse project env vars: %w", err)
+	}
+	for _, ev := range payload.Envs {
+		if ev.Key != envKey {
+			continue
+		}
+		if strings.HasPrefix(ev.Value, "vercel_blob_rw_") {
+			return ev.Value, nil
+		}
+		if ev.ID != "" {
+			return fetchDecryptedProjectEnv(ctx, client, base, apiToken, teamID, projectID, ev.ID)
+		}
+	}
+	return "", fmt.Errorf("vercel: env var %s not found on project %s", envKey, projectID)
+}
+
+func fetchDecryptedProjectEnv(ctx context.Context, client *http.Client, base, apiToken, teamID, projectID, envID string) (string, error) {
+	target := fmt.Sprintf("%s/v9/projects/%s/env/%s", base, url.PathEscape(projectID), url.PathEscape(envID))
+	if tid := strings.TrimSpace(teamID); tid != "" {
+		target += "?" + url.Values{"teamId": {tid}}.Encode()
+	}
+	raw, _, err := doVercelHTTP(ctx, client, http.MethodGet, target, apiToken, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	var detail struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &detail); err != nil {
+		return "", err
+	}
+	if detail.Value == "" {
+		return "", fmt.Errorf("vercel: decrypted env %s returned empty value", envID)
+	}
+	return detail.Value, nil
+}
+
+func seedVercelBlobStore(ctx context.Context, blobBaseURL, srcToken, dstToken string, limits blobSeedLimits) (blobSeedResult, error) {
+	srcTok, dstTok := strings.TrimSpace(srcToken), strings.TrimSpace(dstToken)
+	if srcTok == "" || dstTok == "" || srcTok == dstTok {
+		return blobSeedResult{}, nil
+	}
+	base := strings.TrimRight(defaultVercelStr(blobBaseURL, defaultBlobAPIBaseURL), "/")
+	lim := limits.normalized()
+	client := &http.Client{Timeout: 45 * time.Second}
+
+	items, err := listVercelBlobs(ctx, client, base, srcTok)
+	if err != nil {
+		return blobSeedResult{}, err
+	}
+	var totalBytes int64
+	for _, it := range items {
+		totalBytes += it.Size
+	}
+	if len(items) > lim.maxObjects {
+		return blobSeedResult{}, fmt.Errorf("vercel: seed source store has %d blobs, exceeding SeedMaxObjects (%d)", len(items), lim.maxObjects)
+	}
+	if totalBytes > lim.maxBytes {
+		return blobSeedResult{}, fmt.Errorf("vercel: seed source store has %d bytes, exceeding SeedMaxBytes (%d)", totalBytes, lim.maxBytes)
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	g.SetLimit(blobSeedWorkerCount)
+	for _, item := range items {
+		g.Go(func() error { return copyVercelBlob(gCtx, client, base, srcTok, dstTok, item) })
+	}
+	if err := g.Wait(); err != nil {
+		return blobSeedResult{}, err
+	}
+	return blobSeedResult{copiedObjects: len(items), copiedBytes: totalBytes}, nil
+}
+
+func copyVercelBlob(ctx context.Context, client *http.Client, base, srcTok, dstTok string, item vercelBlobItem) error {
+	data, respCT, err := doVercelHTTP(ctx, client, http.MethodGet, item.URL, srcTok, nil, nil)
+	if err != nil {
+		return fmt.Errorf("vercel: download seed blob %s: %w", item.Pathname, err)
+	}
+	headers := map[string]string{
+		"x-api-version":       "7",
+		"x-add-random-suffix": "0",
+		"x-allow-overwrite":   "1",
+		"x-content-type":      defaultVercelStr(item.ContentType, respCT),
+	}
+	_, _, err = doVercelHTTP(ctx, client, http.MethodPut, base+"/"+strings.TrimLeft(item.Pathname, "/"), dstTok, headers, data)
+	return err
+}
+
+func listVercelBlobs(ctx context.Context, client *http.Client, base, rwToken string) ([]vercelBlobItem, error) {
+	var all []vercelBlobItem
+	for cursor := ""; ; {
+		q := url.Values{"limit": {"1000"}}
+		if cursor != "" {
+			q.Set("cursor", cursor)
+		}
+		raw, _, err := doVercelHTTP(ctx, client, http.MethodGet, base+"?"+q.Encode(), rwToken, map[string]string{"x-api-version": "7"}, nil)
+		if err != nil {
+			return nil, fmt.Errorf("vercel: list blobs: %w", err)
+		}
+		var page struct {
+			Blobs   []vercelBlobItem `json:"blobs"`
+			HasMore bool             `json:"hasMore"`
+			Cursor  string           `json:"cursor"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, fmt.Errorf("vercel: parse blob list: %w", err)
+		}
+		all = append(all, page.Blobs...)
+		if !page.HasMore || page.Cursor == "" {
+			return all, nil
+		}
+		cursor = page.Cursor
+	}
 }

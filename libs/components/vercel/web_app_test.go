@@ -124,7 +124,38 @@ func TestVercelWebApp(t *testing.T) {
 			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 2)
 		})
 
-		t.Run("when WebApp configures CDNConfig with a linked BlobStore, then staging merges images and headers into vercel.json without mutating SourceDir", runWebAppCDNStagingSpec)
+		t.Run("when WebApp configures CDNConfig with a linked BlobStore, then staging merges images and headers into vercel.json without mutating SourceDir", func(t *testing.T) {
+			// Arrange.
+			srcDir := t.TempDir()
+			origCfg := `{"rewrites":[{"source":"/","destination":"/api/app"}]}`
+			requireVercelNoErr(t, os.WriteFile(filepath.Join(srcDir, "vercel.json"), []byte(origCfg), 0o600))
+			mocks := newVercelMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				blobs, err := vercel.NewBlobStore(ctx, "uploads", &vercel.BlobStoreArgs{
+					VercelProjectID:    pulumi.String("prj_123"),
+					BlobReadWriteToken: pulumi.String("vercel_blob_rw_tok"),
+				})
+				if err != nil {
+					return err
+				}
+				_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
+					VercelProjectID: pulumi.String("prj_123"),
+					SourceDir:       srcDir,
+					Links:           []core.Resource{blobs},
+					CDN: &vercel.CDNConfig{
+						EnableImageOptimization: true,
+						CacheControl:            "public, s-maxage=3600",
+					},
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+
+			// Assert.
+			requireVercelNoErr(t, err)
+			assertStagedVercelJSON(t, srcDir, mocks.lastDirPath, origCfg)
+		})
 
 		t.Run("when deploying preview with BaseDomain and ExtraDomains, then it binds {project}-{previewId}.{baseDomain} and extra aliases without registering Production ProjectDomains", func(t *testing.T) {
 			// Arrange.
@@ -182,41 +213,6 @@ func TestVercelWebApp(t *testing.T) {
 }
 
 // Private helpers ------------------------------------------------------------
-
-func runWebAppCDNStagingSpec(t *testing.T) {
-	// Arrange.
-	srcDir := t.TempDir()
-	origCfg := `{"rewrites":[{"source":"/","destination":"/api/app"}]}`
-	if err := os.WriteFile(filepath.Join(srcDir, "vercel.json"), []byte(origCfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	mocks := newVercelMocks()
-
-	// Act.
-	err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-		blobs, err := vercel.NewBlobStore(ctx, "uploads", &vercel.BlobStoreArgs{
-			VercelProjectID:    pulumi.String("prj_123"),
-			BlobReadWriteToken: pulumi.String("vercel_blob_rw_tok"),
-		})
-		if err != nil {
-			return err
-		}
-		_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
-			VercelProjectID: pulumi.String("prj_123"),
-			SourceDir:       srcDir,
-			Links:           []core.Resource{blobs},
-			CDN: &vercel.CDNConfig{
-				EnableImageOptimization: true,
-				CacheControl:            "public, s-maxage=3600",
-			},
-		})
-		return err
-	}, pulumi.WithMocks("storefront", "dev", mocks))
-
-	// Assert.
-	requireVercelNoErr(t, err)
-	assertStagedVercelJSON(t, srcDir, mocks.lastDirPath, origCfg)
-}
 
 func assertStagedVercelJSON(t *testing.T, srcDir, stagedPath, origCfg string) {
 	t.Helper()

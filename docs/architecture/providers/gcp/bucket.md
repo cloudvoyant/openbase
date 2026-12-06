@@ -60,7 +60,7 @@ uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
 
 ### Infra-level eager seeding
 
-`libs/components/gcp/bucket_seed.go` contains unexported, Pulumi-free GCS server-side copy helpers invoked by the bucket's `AfterCreate` hook. Seeding fails fast before copying if the source bucket exceeds `Seed.MaxObjects` or `Seed.MaxBytes`, and can be opted out via `Seed: &core.SeedConfig{Disabled: true}`. Subsequent `pulumi up` runs skip `AfterCreate`, preserving preview mutations.
+`libs/components/gcp/bucket.go` contains the unexported, Pulumi-free GCS server-side copy helpers invoked by the bucket's `AfterCreate` hook. Seeding fails fast before copying if the source bucket exceeds `Seed.MaxObjects` or `Seed.MaxBytes`, and can be opted out via `Seed: &core.SeedConfig{Disabled: true}`. Subsequent `pulumi up` runs skip `AfterCreate`, preserving preview mutations.
 
 ### Global bucket naming
 
