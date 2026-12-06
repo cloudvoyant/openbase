@@ -2,10 +2,13 @@ package vercel
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	vercelprov "github.com/pulumiverse/pulumi-vercel/sdk/v5/go/vercel"
@@ -129,7 +132,7 @@ func provisionBlobStore(
 	res.StoreID = store.ID().ToStringOutput()
 	res.BlobBaseURL = DeriveBlobBaseURL(store.ID())
 
-	seedHook, err := registerBlobSeedHook(ctx, name, meta, spec, refs, apiToken, envKey, seedSrcTok)
+	seedHook, err := registerBlobSeedHook(ctx, name, meta, spec, refs, apiToken, envKey, seedSrcTok, res)
 	if err != nil {
 		return err
 	}
@@ -141,7 +144,7 @@ func provisionBlobStore(
 	}
 	res.Connection = conn
 
-	res.BlobReadWriteToken = resolveBlobTokenOutput(ctx, spec, refs, apiToken, conn, envKey)
+	res.BlobReadWriteToken = resolveBlobTokenOutput(ctx, spec, refs, apiToken, conn, envKey, res)
 
 	if err := propagateDevBlobEnv(ctx, name, meta, spec, refs, res); err != nil {
 		return err
@@ -262,6 +265,7 @@ func resolveBlobTokenOutput(
 	apiToken pulumi.StringOutput,
 	conn *vercelprov.BlobProjectConnection,
 	envKey string,
+	res *BlobStore,
 ) pulumi.StringOutput {
 	if spec.BlobReadWriteToken != nil {
 		return pulumi.ToSecret(spec.BlobReadWriteToken.ToStringOutput()).(pulumi.StringOutput)
@@ -278,7 +282,14 @@ func resolveBlobTokenOutput(
 			if projID == "" || tok == "" {
 				return "", nil
 			}
-			return fetchVercelBlobToken(goCtx, "", tok, teamID, projID, envKey)
+			rwTok, err := fetchVercelBlobToken(goCtx, "", tok, teamID, projID, envKey)
+			if err == nil {
+				logVercelJSON(ctx, res, "INFO", "openbase.vercel.blob", "vercel.blob.token.resolved", map[string]any{
+					"project_id": projID,
+					"env_key":    envKey,
+				})
+			}
+			return rwTok, err
 		},
 	).(pulumi.StringOutput)
 	return pulumi.ToSecret(out).(pulumi.StringOutput)
@@ -316,6 +327,7 @@ func registerBlobSeedHook(
 	apiToken pulumi.StringOutput,
 	envKey string,
 	seedSrcTok pulumi.StringOutput,
+	res *BlobStore,
 ) (*pulumi.ResourceHook, error) {
 	var seed core.SeedConfig
 	if spec.Seed != nil {
@@ -324,7 +336,7 @@ func registerBlobSeedHook(
 	if meta.BranchFrom == "" || seed.Disabled || !core.HasLiveMonitor() || !isOutSet(refs.projectID) {
 		return nil, nil
 	}
-	type seedInputs struct {
+	type blobSeedInputs struct {
 		srcTok   string
 		projID   string
 		teamID   string
@@ -335,11 +347,11 @@ func registerBlobSeedHook(
 	if spec.BlobReadWriteToken != nil {
 		explicitOut = spec.BlobReadWriteToken.ToStringOutput()
 	}
-	ready := make(chan seedInputs, 1)
+	ready := make(chan blobSeedInputs, 1)
 	var once sync.Once
 	pulumi.All(seedSrcTok, refs.projectID, refs.teamID, apiToken, explicitOut).ApplyT(func(vs []any) string {
 		once.Do(func() {
-			ready <- seedInputs{
+			ready <- blobSeedInputs{
 				srcTok:   strings.TrimSpace(vs[0].(string)),
 				projID:   strings.TrimSpace(vs[1].(string)),
 				teamID:   strings.TrimSpace(vs[2].(string)),
@@ -356,20 +368,49 @@ func registerBlobSeedHook(
 	hookName := fmt.Sprintf("%s-%s-blob-seed", meta.CanonicalName, name)
 	return ctx.RegisterResourceHook(hookName, func(_ *pulumi.ResourceHookArgs) error {
 		in := <-ready
-		if in.srcTok == "" {
-			return nil
-		}
-		dstTok := in.explicit
-		if dstTok == "" {
-			var err error
-			dstTok, err = fetchVercelBlobToken(context.Background(), "", in.apiTok, in.teamID, in.projID, envKey)
-			if err != nil {
-				return err
-			}
-		}
-		_, err := seedVercelBlobStore(context.Background(), "", in.srcTok, dstTok, limits)
-		return err
+		return runBlobSeedHook(ctx, res, in.srcTok, in.explicit, in.apiTok, in.teamID, in.projID, envKey, limits)
 	}, nil)
+}
+
+func runBlobSeedHook(
+	ctx *pulumi.Context,
+	res *BlobStore,
+	srcTok, explicitTok, apiTok, teamID, projID, envKey string,
+	limits blobSeedLimits,
+) error {
+	if srcTok == "" {
+		return nil
+	}
+	dstTok := explicitTok
+	if dstTok == "" {
+		var err error
+		dstTok, err = fetchVercelBlobToken(context.Background(), "", apiTok, teamID, projID, envKey)
+		if err != nil {
+			return err
+		}
+	}
+	result, err := seedVercelBlobStore(context.Background(), "", srcTok, dstTok, limits)
+	if err != nil {
+		return err
+	}
+	logVercelJSON(ctx, res, "INFO", "openbase.vercel.blob", "vercel.blob.seed.completed", map[string]any{
+		"copied_objects": result.copiedObjects,
+		"copied_bytes":   result.copiedBytes,
+	})
+	return nil
+}
+
+func logVercelJSON(ctx *pulumi.Context, res pulumi.Resource, level, logger, message string, fields map[string]any) {
+	rec := map[string]any{
+		"@timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"level":      level,
+		"logger":     logger,
+		"message":    message,
+	}
+	maps.Copy(rec, fields)
+	if raw, err := json.Marshal(rec); err == nil {
+		_ = ctx.Log.Info(string(raw), &pulumi.LogArgs{Resource: res})
+	}
 }
 
 func propagateDevBlobEnv(

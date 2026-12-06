@@ -491,7 +491,6 @@ func (h *LiveStackHarness) env(callEnv []string) []string {
 		"PULUMI_BACKEND_URL=" + h.BackendURL,
 		"PULUMI_CONFIG_PASSPHRASE=",
 		"PULUMI_SKIP_UPDATE_CHECK=true",
-		"OPENBASE_LOG_FORMAT=json",
 	}
 	base = append(base, h.extraEnv...)
 	return append(base, callEnv...)

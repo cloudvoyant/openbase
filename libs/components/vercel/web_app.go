@@ -477,6 +477,13 @@ func createOptionalDeploymentAndAliases(
 	}
 	if deployDir != spec.SourceDir {
 		spec.PathPrefix = deployDir
+		if core.HasLiveMonitor() {
+			logVercelJSON(ctx, res, "INFO", "openbase.vercel.cdn", "vercel.cdn.staged", map[string]any{
+				"image_optimization": spec.CDN.EnableImageOptimization,
+				"include_blob_host":  hasLinkedBlobStore(spec.Links),
+				"cache_source":       defaultVercelStr(spec.CDN.CacheSource, defaultCDNCacheSource),
+			})
+		}
 	}
 	dirInfo, err := vercelprov.GetProjectDirectory(ctx, &vercelprov.GetProjectDirectoryArgs{Path: deployDir})
 	if err != nil {

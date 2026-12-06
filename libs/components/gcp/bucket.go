@@ -2,10 +2,13 @@ package gcp
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/storage"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -97,7 +100,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	if err != nil {
 		return nil, err
 	}
-	seedSource, seedHook, err := registerBucketSeedHook(ctx, name, bucketName, meta, spec)
+	seedSource, seedHook, err := registerBucketSeedHook(ctx, name, bucketName, meta, spec, res)
 	if err != nil {
 		return nil, err
 	}
@@ -130,6 +133,7 @@ func registerBucketSeedHook(
 	name, dstBucket string,
 	meta core.ResourceMeta,
 	spec BucketArgs,
+	res *Bucket,
 ) (pulumi.StringOutput, *pulumi.ResourceHook, error) {
 	seed := seedConfigValue(spec.Seed)
 	if meta.BranchFrom == "" || seed.Disabled {
@@ -154,18 +158,49 @@ func registerBucketSeedHook(
 	}
 	hookName := fmt.Sprintf("%s-%s-seed", meta.CanonicalName, name)
 	hook, err := ctx.RegisterResourceHook(hookName, func(args *pulumi.ResourceHookArgs) error {
-		dst := dstBucket
-		if v, ok := args.NewOutputs["name"]; ok && v.IsString() && strings.TrimSpace(v.StringValue()) != "" {
-			dst = v.StringValue()
-		}
-		src := <-ready
-		if src == "" || src == dst {
-			return nil
-		}
-		_, seedErr := seedGCSBucket(context.Background(), src, dst, limits)
-		return seedErr
+		return runBucketSeedHook(ctx, res, dstBucket, <-ready, args, limits)
 	}, nil)
 	return srcOut, hook, err
+}
+
+func runBucketSeedHook(
+	ctx *pulumi.Context,
+	res *Bucket,
+	dstBucket, src string,
+	args *pulumi.ResourceHookArgs,
+	limits gcsSeedLimits,
+) error {
+	dst := dstBucket
+	if v, ok := args.NewOutputs["name"]; ok && v.IsString() && strings.TrimSpace(v.StringValue()) != "" {
+		dst = v.StringValue()
+	}
+	if src == "" || src == dst {
+		return nil
+	}
+	result, err := seedGCSBucket(context.Background(), src, dst, limits)
+	if err != nil {
+		return err
+	}
+	logGCPJSON(ctx, res, "INFO", "openbase.gcp.seed", "gcp.bucket.seed.completed", map[string]any{
+		"src_bucket":     src,
+		"dst_bucket":     dst,
+		"copied_objects": result.copiedObjects,
+		"copied_bytes":   result.copiedBytes,
+	})
+	return nil
+}
+
+func logGCPJSON(ctx *pulumi.Context, res pulumi.Resource, level, logger, message string, fields map[string]any) {
+	rec := map[string]any{
+		"@timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"level":      level,
+		"logger":     logger,
+		"message":    message,
+	}
+	maps.Copy(rec, fields)
+	if raw, err := json.Marshal(rec); err == nil {
+		_ = ctx.Log.Info(string(raw), &pulumi.LogArgs{Resource: res})
+	}
 }
 
 func resolveSeedSourceBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs, seed core.SeedConfig) (pulumi.StringOutput, error) {

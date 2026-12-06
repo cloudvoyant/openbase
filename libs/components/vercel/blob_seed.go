@@ -12,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/cloudvoyant/openbase/libs/components/core"
 )
 
 // Private helpers ------------------------------------------------------------
@@ -68,14 +66,7 @@ func fetchVercelBlobToken(ctx context.Context, apiBaseURL, apiToken, teamID, pro
 	if err != nil {
 		return "", fmt.Errorf("vercel: list project env vars: %w", err)
 	}
-	tok, err := extractProjectBlobToken(ctx, client, base, apiToken, teamID, projectID, envKey, raw)
-	if err == nil {
-		core.LogEvent("DEBUG", "openbase.vercel.blob", "vercel.blob.token.resolved", map[string]any{
-			"project_id": projectID,
-			"env_key":    envKey,
-		})
-	}
-	return tok, err
+	return extractProjectBlobToken(ctx, client, base, apiToken, teamID, projectID, envKey, raw)
 }
 
 func extractProjectBlobToken(ctx context.Context, client *http.Client, base, apiToken, teamID, projectID, envKey string, raw []byte) (string, error) {
@@ -157,10 +148,6 @@ func seedVercelBlobStore(ctx context.Context, blobBaseURL, srcToken, dstToken st
 	}
 	base := strings.TrimRight(defaultVercelStr(blobBaseURL, defaultBlobAPIBaseURL), "/")
 	lim := limits.normalized()
-	core.LogEvent("DEBUG", "openbase.vercel.blob", "vercel.blob.seed.started", map[string]any{
-		"max_objects": lim.maxObjects,
-		"max_bytes":   lim.maxBytes,
-	})
 	client := &http.Client{Timeout: 45 * time.Second}
 
 	items, err := listVercelBlobs(ctx, client, base, srcTok)
@@ -178,19 +165,11 @@ func seedVercelBlobStore(ctx context.Context, blobBaseURL, srcToken, dstToken st
 		return blobSeedResult{}, fmt.Errorf("vercel: seed source store has %d bytes, exceeding SeedMaxBytes (%d)", totalBytes, lim.maxBytes)
 	}
 	if len(items) == 0 {
-		core.LogEvent("INFO", "openbase.vercel.blob", "vercel.blob.seed.completed", map[string]any{
-			"copied_objects": 0,
-			"copied_bytes":   0,
-		})
 		return blobSeedResult{}, nil
 	}
 	if err := runVercelBlobCopyPool(ctx, client, base, srcTok, dstTok, items); err != nil {
 		return blobSeedResult{}, err
 	}
-	core.LogEvent("INFO", "openbase.vercel.blob", "vercel.blob.seed.completed", map[string]any{
-		"copied_objects": len(items),
-		"copied_bytes":   totalBytes,
-	})
 	return blobSeedResult{copiedObjects: len(items), copiedBytes: totalBytes}, nil
 }
 
@@ -382,8 +361,5 @@ func purgeVercelBlobStore(ctx context.Context, blobBaseURL, rwToken string) (int
 	if resp.StatusCode >= 300 {
 		return 0, fmt.Errorf("vercel: purge blobs: status %d: %s", resp.StatusCode, string(raw))
 	}
-	core.LogEvent("INFO", "openbase.vercel.blob", "vercel.blob.purge.completed", map[string]any{
-		"deleted_count": len(urls),
-	})
 	return len(urls), nil
 }
