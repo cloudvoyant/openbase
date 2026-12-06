@@ -8,6 +8,7 @@
 [![GitHub tag](https://img.shields.io/github/v/tag/cloudvoyant/openbase)](https://github.com/cloudvoyant/openbase/tags)
 [![CI](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml/badge.svg)](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml)
 [![Docs](https://img.shields.io/badge/docs-cloudvoyant.github.io-blue)](https://cloudvoyant.github.io/openbase/)
+[![License: Apache-2.0](https://img.shields.io/github/license/cloudvoyant/openbase)](LICENSE)
 
 OpenBase is a Go Pulumi component library for multi-provider Infrastructure as Code (GCP, Vercel, Neon, and Kinde). It enforces strict interfaces that separate stateless and stateful resources, requires every resource to be branching-friendly for standard and preview environments (`dev`, `stage`, `prod`, `preview-<slug>`), and gives every stateful resource a well-defined lifecycle.
 
