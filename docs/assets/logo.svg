@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <!-- Rotated rounded-square badge matching Difflab's geometric family and helical-ui primary purple -->
+  <!-- Rotated rounded-square badge matching Difflab's geometric family and helical-ui primary -->
   <rect
     x="2.75"
     y="2.75"
@@ -7,7 +7,7 @@
     height="18.5"
     rx="3.25"
     transform="rotate(45 12 12)"
-    fill="#787BFF"
+    fill="#5D7EFF"
   />
 
   <!-- Ouroboros loop with open-dot snake head (matching Difflab's open-dot motif) -->
@@ -22,7 +22,7 @@
     cx="13.85"
     cy="7.55"
     r="1.75"
-    fill="#787BFF"
+    fill="#5D7EFF"
     stroke="#FFFFFF"
     stroke-width="1.5"
   />
