@@ -1,10 +1,21 @@
 package gcp
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"strings"
+	"sync"
+	"time"
 
+	gcs "cloud.google.com/go/storage"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/storage"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"golang.org/x/sync/errgroup"
+	"google.golang.org/api/iterator"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 )
@@ -27,34 +38,36 @@ type BucketCORSRule struct {
 
 // BucketArgs configures a Google Cloud Storage Bucket component.
 type BucketArgs struct {
-	ProjectName        string
-	Repo               string
-	Environment        string
-	Kind               string
-	BranchFrom         string
-	Backup             *bool
-	Links              []core.Resource
-	Account            AccountInput
-	GCPProject         pulumi.StringPtrInput
-	BucketNamespace    string
-	Location           string
-	StorageClass       string
-	FallbackBucketName pulumi.StringInput
-	BranchStackRef     string
-	CORS               []BucketCORSRule
-	ExtraLabels        map[string]string
-	ForceDestroy       *bool
+	ProjectName     string
+	Repo            string
+	Environment     string
+	Kind            string
+	BranchFrom      string
+	Backup          *bool
+	Links           []core.Resource
+	Account         AccountInput
+	GCPProject      pulumi.StringPtrInput
+	BucketNamespace string
+	Location        string
+	StorageClass    string
+	BranchStackRef  string
+	// Seed optionally configures eager BranchFrom object seeding (disabled flag, source override, and object/byte caps).
+	Seed         *core.SeedConfig
+	CORS         []BucketCORSRule
+	ExtraLabels  map[string]string
+	ForceDestroy *bool
 }
 
-// Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and BranchFrom overlays.
+// Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and infra-level BranchFrom seeding.
 type Bucket struct {
 	pulumi.ResourceState
 	core.StatefulMeta
 
-	Bucket             *storage.Bucket
-	BucketName         pulumi.StringOutput
-	BucketURL          pulumi.StringOutput
-	FallbackBucketName pulumi.StringOutput
+	Bucket     *storage.Bucket
+	SeedHook   *pulumi.ResourceHook
+	SeedSource pulumi.StringOutput
+	BucketName pulumi.StringOutput
+	BucketURL  pulumi.StringOutput
 }
 
 // NewBucket provisions a Google Cloud Storage Bucket satisfying core.StatefulResource.
@@ -91,18 +104,19 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	if err != nil {
 		return nil, err
 	}
-	bkt, err := createGCSBucket(ctx, name, bucketName, meta, spec, res)
+	seedSource, seedHook, err := registerBucketSeedHook(ctx, name, bucketName, meta, spec, res)
 	if err != nil {
 		return nil, err
 	}
-	fallback, err := resolveFallbackBucket(ctx, name, meta, spec)
+	bkt, err := createGCSBucket(ctx, name, bucketName, meta, spec, seedHook, res)
 	if err != nil {
 		return nil, err
 	}
 	res.Bucket = bkt
+	res.SeedHook = seedHook
+	res.SeedSource = seedSource
 	res.BucketName = bkt.Name
 	res.BucketURL = bkt.Url
-	res.FallbackBucketName = fallback
 	res.PublishLink(ctx, buildBucketLink(name, meta, res))
 	return res, registerBucketOutputs(ctx, meta, res)
 }
@@ -111,11 +125,114 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 
 const sevenDaysSeconds = 604800
 
+func seedConfigValue(cfg *core.SeedConfig) core.SeedConfig {
+	if cfg == nil {
+		return core.SeedConfig{}
+	}
+	return *cfg
+}
+
+func registerBucketSeedHook(
+	ctx *pulumi.Context,
+	name, dstBucket string,
+	meta core.ResourceMeta,
+	spec BucketArgs,
+	res *Bucket,
+) (pulumi.StringOutput, *pulumi.ResourceHook, error) {
+	seed := seedConfigValue(spec.Seed)
+	if meta.BranchFrom == "" || seed.Disabled {
+		return pulumi.String("").ToStringOutput(), nil, nil
+	}
+	srcOut, err := resolveSeedSourceBucket(ctx, name, meta, spec, seed)
+	if err != nil {
+		return pulumi.StringOutput{}, nil, err
+	}
+	if !core.HasLiveMonitor() {
+		return srcOut, nil, nil
+	}
+	ready := make(chan string, 1)
+	var once sync.Once
+	srcOut.ApplyT(func(v string) string {
+		once.Do(func() { ready <- strings.TrimSpace(v) })
+		return v
+	})
+	limits := gcsSeedLimits{
+		maxObjects: seed.MaxObjects,
+		maxBytes:   seed.MaxBytes,
+	}
+	hookName := fmt.Sprintf("%s-%s-seed", meta.CanonicalName, name)
+	hook, err := ctx.RegisterResourceHook(hookName, func(args *pulumi.ResourceHookArgs) error {
+		return runBucketSeedHook(ctx, res, dstBucket, <-ready, args, limits)
+	}, nil)
+	return srcOut, hook, err
+}
+
+func runBucketSeedHook(
+	ctx *pulumi.Context,
+	res *Bucket,
+	dstBucket, src string,
+	args *pulumi.ResourceHookArgs,
+	limits gcsSeedLimits,
+) error {
+	dst := dstBucket
+	if v, ok := args.NewOutputs["name"]; ok && v.IsString() && strings.TrimSpace(v.StringValue()) != "" {
+		dst = v.StringValue()
+	}
+	if src == "" || src == dst {
+		return nil
+	}
+	result, err := seedGCSBucket(context.Background(), src, dst, limits)
+	if err != nil {
+		return err
+	}
+	logGCPJSON(ctx, res, "INFO", "openbase.gcp.seed", "gcp.bucket.seed.completed", map[string]any{
+		"src_bucket":     src,
+		"dst_bucket":     dst,
+		"copied_objects": result.copiedObjects,
+		"copied_bytes":   result.copiedBytes,
+	})
+	return nil
+}
+
+func logGCPJSON(ctx *pulumi.Context, res pulumi.Resource, level, logger, message string, fields map[string]any) {
+	rec := map[string]any{
+		"@timestamp": time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+		"level":      level,
+		"logger":     logger,
+		"message":    message,
+	}
+	maps.Copy(rec, fields)
+	if raw, err := json.Marshal(rec); err == nil {
+		_ = ctx.Log.Info(string(raw), &pulumi.LogArgs{Resource: res})
+	}
+}
+
+func resolveSeedSourceBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs, seed core.SeedConfig) (pulumi.StringOutput, error) {
+	if seed.Source != nil {
+		return seed.Source.ToStringOutput(), nil
+	}
+	if spec.BranchStackRef != "" {
+		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
+			Name: pulumi.String(spec.BranchStackRef),
+		})
+		if err != nil {
+			return pulumi.StringOutput{}, err
+		}
+		return ref.GetStringOutput(pulumi.String("bucketName")), nil
+	}
+	derived, err := core.BucketName(meta.Project, meta.BranchFrom, name, spec.BucketNamespace)
+	if err != nil {
+		return pulumi.StringOutput{}, err
+	}
+	return pulumi.String(derived).ToStringOutput(), nil
+}
+
 func createGCSBucket(
 	ctx *pulumi.Context,
 	name, bucketName string,
 	meta core.ResourceMeta,
 	spec BucketArgs,
+	seedHook *pulumi.ResourceHook,
 	parent pulumi.Resource,
 ) (*storage.Bucket, error) {
 	forceDestroy := !meta.Protected
@@ -139,7 +256,13 @@ func createGCSBucket(
 		Cors:                     buildBucketCORS(spec.CORS),
 		Labels:                   core.GCPLabels(meta, spec.ExtraLabels),
 	}
-	return storage.NewBucket(ctx, name+"-bkt", bktArgs, core.ChildOptions(parent, meta)...)
+	childOpts := core.ChildOptions(parent, meta)
+	if seedHook != nil {
+		childOpts = append(childOpts, pulumi.ResourceHooks(&pulumi.ResourceHookBinding{
+			AfterCreate: []*pulumi.ResourceHook{seedHook},
+		}))
+	}
+	return storage.NewBucket(ctx, name+"-bkt", bktArgs, childOpts...)
 }
 
 func buildBucketCORS(rules []BucketCORSRule) storage.BucketCorArray {
@@ -162,55 +285,30 @@ func buildBucketCORS(rules []BucketCORSRule) storage.BucketCorArray {
 	return out
 }
 
-func resolveFallbackBucket(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BucketArgs) (pulumi.StringOutput, error) {
-	if meta.BranchFrom == "" {
-		return pulumi.String("").ToStringOutput(), nil
-	}
-	if spec.FallbackBucketName != nil {
-		return spec.FallbackBucketName.ToStringOutput(), nil
-	}
-	if spec.BranchStackRef != "" {
-		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
-			Name: pulumi.String(spec.BranchStackRef),
-		})
-		if err != nil {
-			return pulumi.StringOutput{}, err
-		}
-		return ref.GetStringOutput(pulumi.String("bucketName")), nil
-	}
-	derived, err := core.BucketName(meta.Project, meta.BranchFrom, name, spec.BucketNamespace)
-	if err != nil {
-		return pulumi.StringOutput{}, err
-	}
-	return pulumi.String(derived).ToStringOutput(), nil
-}
-
 func buildBucketLink(name string, meta core.ResourceMeta, res *Bucket) core.LinkDescriptor {
 	return core.LinkDescriptor{
 		Name: meta.Name,
 		Kind: meta.Kind,
 		Attributes: map[string]pulumi.StringOutput{
-			"bucketName":         res.BucketName,
-			"bucketUrl":          res.BucketURL,
-			"fallbackBucketName": res.FallbackBucketName,
+			"bucketName": res.BucketName,
+			"bucketUrl":  res.BucketURL,
 		},
 		StackExports: map[string]pulumi.Input{
-			"bucketName":         res.BucketName,
-			"fallbackBucketName": res.FallbackBucketName,
+			"bucketName": res.BucketName,
 		},
 		GrantAccess: func(g core.LinkGrantContext) error {
-			return grantBucketAccess(name, meta, res, g)
+			return grantBucketAccess(name, res, g)
 		},
 	}
 }
 
-func grantBucketAccess(name string, meta core.ResourceMeta, res *Bucket, g core.LinkGrantContext) error {
+func grantBucketAccess(name string, res *Bucket, g core.LinkGrantContext) error {
 	member, ok := g.Principals["gcp"]
 	if !ok || !isOutputSet(member) {
 		return nil
 	}
 	consumerSlug := core.BoundedName(g.ConsumerName, 24)
-	return bindBucketMember(g.Ctx, name+"-"+consumerSlug+"-gcp", meta, res, member)
+	return bindBucketMember(g.Ctx, name+"-"+consumerSlug+"-gcp", res, member)
 }
 
 func grantRemoteBucketAccess(g core.LinkGrantContext, remote *core.RemoteResource) error {
@@ -234,7 +332,6 @@ func grantRemoteBucketAccess(g core.LinkGrantContext, remote *core.RemoteResourc
 func bindBucketMember(
 	ctx *pulumi.Context,
 	prefix string,
-	meta core.ResourceMeta,
 	res *Bucket,
 	member pulumi.StringInput,
 ) error {
@@ -243,30 +340,130 @@ func bindBucketMember(
 		Role:   pulumi.String("roles/storage.objectAdmin"),
 		Member: member,
 	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	if meta.BranchFrom == "" {
-		return nil
-	}
-	_, err = storage.NewBucketIAMMember(ctx, prefix+"-fallback-viewer", &storage.BucketIAMMemberArgs{
-		Bucket: res.FallbackBucketName,
-		Role:   pulumi.String("roles/storage.objectViewer"),
-		Member: member,
-	}, pulumi.Parent(res))
 	return err
 }
 
 func registerBucketOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Bucket) error {
 	return ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"canonicalName":      pulumi.String(meta.CanonicalName),
-		"bucketName":         res.BucketName,
-		"bucketUrl":          res.BucketURL,
-		"fallbackBucketName": res.FallbackBucketName,
-		"branchFrom":         pulumi.String(meta.BranchFrom.String()),
+		"canonicalName": pulumi.String(meta.CanonicalName),
+		"bucketName":    res.BucketName,
+		"bucketUrl":     res.BucketURL,
+		"branchFrom":    pulumi.String(meta.BranchFrom.String()),
 	})
 }
 
 func isOutputSet(out pulumi.StringOutput) bool {
 	return !reflect.ValueOf(out).IsZero()
+}
+
+const (
+	defaultSeedMaxObjects = 500
+	defaultSeedMaxBytes   = int64(100 << 20)
+	seedWorkerCount       = 8
+)
+
+type gcsSeedLimits struct {
+	maxObjects int
+	maxBytes   int64
+}
+
+func (l gcsSeedLimits) normalized() gcsSeedLimits {
+	if l.maxObjects <= 0 {
+		l.maxObjects = defaultSeedMaxObjects
+	}
+	if l.maxBytes <= 0 {
+		l.maxBytes = defaultSeedMaxBytes
+	}
+	return l
+}
+
+type gcsSeedResult struct {
+	copiedObjects int
+	copiedBytes   int64
+}
+
+type gcsObjectMeta struct {
+	name        string
+	size        int64
+	contentType string
+}
+
+type gcsSeedBackend interface {
+	listObjects(ctx context.Context, bucket string) ([]gcsObjectMeta, error)
+	copyObject(ctx context.Context, srcBucket, dstBucket string, obj gcsObjectMeta) error
+}
+
+type liveGCSSeedBackend struct {
+	client *gcs.Client
+}
+
+func (b *liveGCSSeedBackend) listObjects(ctx context.Context, bucket string) ([]gcsObjectMeta, error) {
+	it := b.client.Bucket(bucket).Objects(ctx, nil)
+	var out []gcsObjectMeta
+	for {
+		attrs, err := it.Next()
+		if errors.Is(err, iterator.Done) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("gcp: list objects in %s: %w", bucket, err)
+		}
+		out = append(out, gcsObjectMeta{name: attrs.Name, size: attrs.Size, contentType: attrs.ContentType})
+	}
+}
+
+func (b *liveGCSSeedBackend) copyObject(ctx context.Context, srcBucket, dstBucket string, obj gcsObjectMeta) error {
+	copier := b.client.Bucket(dstBucket).Object(obj.name).CopierFrom(b.client.Bucket(srcBucket).Object(obj.name))
+	if obj.contentType != "" {
+		copier.ContentType = obj.contentType
+	}
+	if _, err := copier.Run(ctx); err != nil {
+		return fmt.Errorf("gcp: copy %s/%s -> %s/%s: %w", srcBucket, obj.name, dstBucket, obj.name, err)
+	}
+	return nil
+}
+
+func seedGCSBucket(ctx context.Context, srcBucket, dstBucket string, limits gcsSeedLimits) (gcsSeedResult, error) {
+	client, err := gcs.NewClient(ctx)
+	if err != nil {
+		return gcsSeedResult{}, fmt.Errorf("gcp: init storage client for seeding: %w", err)
+	}
+	defer func() { _ = client.Close() }()
+	return seedGCSBucketWithBackend(ctx, &liveGCSSeedBackend{client: client}, srcBucket, dstBucket, limits)
+}
+
+func seedGCSBucketWithBackend(
+	ctx context.Context,
+	backend gcsSeedBackend,
+	srcBucket, dstBucket string,
+	limits gcsSeedLimits,
+) (gcsSeedResult, error) {
+	src, dst := strings.TrimSpace(srcBucket), strings.TrimSpace(dstBucket)
+	if src == "" || dst == "" || src == dst {
+		return gcsSeedResult{}, nil
+	}
+	lim := limits.normalized()
+	objs, err := backend.listObjects(ctx, src)
+	if err != nil {
+		return gcsSeedResult{}, err
+	}
+	var totalBytes int64
+	for _, o := range objs {
+		totalBytes += o.size
+	}
+	if len(objs) > lim.maxObjects {
+		return gcsSeedResult{}, fmt.Errorf("gcp: seed source %s has %d objects, exceeding SeedMaxObjects (%d)", src, len(objs), lim.maxObjects)
+	}
+	if totalBytes > lim.maxBytes {
+		return gcsSeedResult{}, fmt.Errorf("gcp: seed source %s has %d bytes, exceeding SeedMaxBytes (%d)", src, totalBytes, lim.maxBytes)
+	}
+	g, gCtx := errgroup.WithContext(ctx)
+	g.SetLimit(seedWorkerCount)
+	for _, obj := range objs {
+		g.Go(func() error { return backend.copyObject(gCtx, src, dst, obj) })
+	}
+	if err := g.Wait(); err != nil {
+		return gcsSeedResult{}, err
+	}
+	return gcsSeedResult{copiedObjects: len(objs), copiedBytes: totalBytes}, nil
 }

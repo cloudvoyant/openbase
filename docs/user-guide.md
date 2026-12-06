@@ -346,10 +346,10 @@ _, err = gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
 }, pulumi.Provider(envGCP))
 ```
 
-## 7. Zero-copy storage reads in Go
+## 7. Infra-level storage branching and Vercel CDN
 
-1. For Google Cloud Storage (`libs/components/gcp/overlayfs`), call `overlayfs.NewStore(storageClient, primaryBucket, fallbackBucket)` so `preview-*` reads fall back to `dev` on `storage.ErrObjectNotExist` while writes stay isolated in the preview bucket.
-2. For Vercel Blob (`libs/components/vercel`), call `vercel.NewBlobOverlayClient(baseURL, token, primaryPrefix, fallbackPrefix)` for prefix-isolated writes and fallback reads.
+1. **Google Cloud Storage (`gcp.Bucket`)**: Each environment receives its own isolated bucket. When `preview-*` sets `BranchFrom: "dev"` (default), an `AfterCreate` hook eagerly copies objects from `dev` once on creation (capped by `Seed.MaxObjects` / `Seed.MaxBytes`, opt-out via `Seed: &core.SeedConfig{Disabled: true}`). Applications in any language use standard GCS SDKs with `BUCKET_NAME` and no OpenBase runtime library.
+2. **Vercel Blob & CDN (`vercel.BlobStore` + `vercel.WebApp`)**: Each environment provisions a dedicated `vercel.BlobStore` with its own `BLOB_READ_WRITE_TOKEN` and `BLOB_BASE_URL` (auto-wired via `Links: []core.Resource{uploads}`), and `preview-*` eagerly seeds from `dev` on creation. Enable `CDN: &vercel.CDNConfig{EnableImageOptimization: true}` on `vercel.WebApp` to merge `/_vercel/image` optimization and CDN caching rules into the deployed `vercel.json` so apps use stock `@vercel/blob` and `/_vercel/image?url=<blobUrl>&w=<width>&q=75` with zero client-side OpenBase SDKs.
 
 ## Further reading
 

@@ -47,7 +47,6 @@ func main() {
 			ProjectName:       appProject,
 			Account:           vercel.LookupAccount(plat, "vercel"),
 			VercelProjectName: vProjName,
-			EnableBlobStore:   true,
 			PreviewEnv: map[string]pulumi.StringInput{
 				"KINDE_ISSUER_URL": authProj.NonProdIssuerURL,
 				"KINDE_CLIENT_ID":  authProj.NonProdClientID,

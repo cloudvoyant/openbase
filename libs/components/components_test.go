@@ -75,8 +75,8 @@ func runVercelProjectAndPreviewSpec(t *testing.T) {
 	sharedMocks.assertCount(t, "neon:index/project:Project", 1)
 	sharedMocks.assertCount(t, "kinde:index/application:Application", 2)
 	sharedMocks.assertMinCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 3)
-	if dbBranchFrom != "dev" || blobFallback != "dev/" {
-		t.Fatalf("expected preview BranchFrom=dev and fallback=dev/, got db=%q blob=%q", dbBranchFrom, blobFallback)
+	if dbBranchFrom != "dev" || blobFallback != "dev" {
+		t.Fatalf("expected preview BranchFrom=dev for db and blob, got db=%q blob=%q", dbBranchFrom, blobFallback)
 	}
 	if got := <-urlCh; got != "https://openbase-storefront-pr-42-cloudvoyant.vercel.app" {
 		t.Fatalf("unexpected preview URL %q", got)
@@ -133,8 +133,7 @@ func deploySharedVercelProject(ctx *pulumi.Context) error {
 		return err
 	}
 	_, err = vercel.NewProject(ctx, "web", &vercel.ProjectArgs{
-		Account:         vercel.LookupAccount(plat, "vercel"),
-		EnableBlobStore: true,
+		Account: vercel.LookupAccount(plat, "vercel"),
 		PreviewEnv: map[string]pulumi.StringInput{
 			"KINDE_ISSUER_URL": authProj.NonProdIssuerURL,
 			"KINDE_CLIENT_ID":  authProj.NonProdClientID,
@@ -180,8 +179,6 @@ func deployPreviewVercelEnv(
 		SourceDir: ".",
 		Links:     []core.Resource{blobs},
 		Env: map[string]pulumi.StringInput{
-			"BLOB_BASE_URL":    blobs.BlobBaseURL,
-			"BLOB_PREFIX":      pulumi.String(blobs.BlobPrefix),
 			"KINDE_ISSUER_URL": auth.IssuerURL,
 		},
 		Secrets: map[string]pulumi.StringInput{
@@ -193,7 +190,7 @@ func deployPreviewVercelEnv(
 		return err
 	}
 	*dbBranchFrom = db.OpenBaseMeta().BranchFrom.String()
-	*blobFallback = blobs.BlobFallbackPrefix
+	*blobFallback = blobs.OpenBaseMeta().BranchFrom.String()
 	web.URL.ApplyT(func(v string) string { urlCh <- v; return v })
 	auth.IssuerURL.ApplyT(func(v string) string { issuerCh <- v; return v })
 	return nil

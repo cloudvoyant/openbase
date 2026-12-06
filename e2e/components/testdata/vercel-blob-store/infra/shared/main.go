@@ -16,7 +16,6 @@ func main() {
 			VercelProjectName:    "openbase-e2e-" + appProject,
 			TeamID:               os.Getenv("OPENBASE_TEST_VERCEL_TEAM_ID"),
 			TeamSlug:             os.Getenv("OPENBASE_TEST_VERCEL_TEAM_SLUG"),
-			EnableBlobStore:      true,
 			SkipStageEnvironment: true,
 		})
 		return err

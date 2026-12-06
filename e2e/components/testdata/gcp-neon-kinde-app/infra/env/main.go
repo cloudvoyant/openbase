@@ -83,7 +83,6 @@ func main() {
 				"OPENBASE_ENVIRONMENT":           pulumi.String(tier.String()),
 				"OPENBASE_REVISION":              pulumi.String(revision),
 				"STORAGE_BUCKET":                 uploads.BucketName,
-				"STORAGE_FALLBACK_BUCKET":        uploads.FallbackBucketName,
 				"KINDE_ISSUER_URL":               auth.IssuerURL,
 				"KINDE_CLIENT_ID":                auth.ClientID,
 				"KINDE_SITE_URL":                 auth.SiteURL,

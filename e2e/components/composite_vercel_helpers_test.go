@@ -2,10 +2,10 @@ package e2e_test
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image/color"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,8 +13,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/cloudvoyant/openbase/libs/components/vercel"
 )
 
 // Private helpers ------------------------------------------------------------
@@ -104,30 +102,8 @@ func runVercelNeonKindeComposite(t *testing.T) {
 				assertPreviewVercelAppHealth(t, health, dashboardHTML, s.devIssuer, fmt.Sprintf("%x", sha256.Sum256([]byte(s.devClientSec))))
 			})
 
-			t.Run("when mutating notes and blobs on preview-pr-11 and BlobOverlayClient, then it inherits dev state and isolates preview writes", func(t *testing.T) {
-				// Arrange / Act.
-				seedRead := getAppStorage(t, s.previewURL, s.bypassSecret, "seed.txt")
-				postAppNote(t, s.previewURL, s.bypassSecret, "only-in-vercel-preview")
-				postAppStorage(t, s.previewURL, s.bypassSecret, "delta.txt", "preview-only-blob")
-				previewAfter := waitForAppHealth(t, s.previewURL, s.bypassSecret)
-				devAfter := waitForAppHealth(t, s.devURL, s.bypassSecret)
-				devDeltaStatus := getAppStorageStatus(t, s.devURL, s.bypassSecret, "delta.txt")
-				clientSrc, clientSeed, clientIsolated := exerciseBlobOverlayClient(t, s.blobBaseURL, s.blobRWToken, "dev/", "preview-pr-11/", "dev/")
-				h.WriteJSONArtifact(t, "isolation-report.json", map[string]any{
-					"fallbackRead":   seedRead,
-					"previewNotes":   previewAfter.DB.NoteCount,
-					"devNotes":       devAfter.DB.NoteCount,
-					"devDeltaStatus": devDeltaStatus,
-					"clientIsolated": clientIsolated,
-				})
-
-				// Assert.
-				assertAppStorageAndDBIsolation(t, seedRead.SourcePrefix, "dev/", seedRead.Content, "vercel-blob-from-dev", previewAfter.DB.NoteCount, devAfter.DB.NoteCount, devDeltaStatus)
-				assertEqualStr(t, "BlobOverlayClient fallback prefix", clientSrc, "dev/")
-				assertEqualStr(t, "BlobOverlayClient seed bytes", clientSeed, "vercel-blob-from-dev")
-				if !clientIsolated {
-					t.Fatal("expected BlobOverlayClient preview write to stay absent from dev/")
-				}
+			t.Run("when uploading PNG images, resizing via /_vercel/image, and mutating notes on preview-pr-11, then preview inherits seeded dev blobs, isolates writes, and serves resized CDN images", func(t *testing.T) {
+				verifyVercelPreviewImageAndCDN(t, h, s)
 			})
 
 			t.Run("when calling /oauth2/auth with unregistered redirects vs logging in via headless Chrome, then invalid redirects fail while preview and stable envs authenticate", func(t *testing.T) {
@@ -157,6 +133,7 @@ func runVercelNeonKindeComposite(t *testing.T) {
 			t.Run("when destroying preview-pr-11 twice, then the preview Deployment, Alias, and Neon branch return 404 while dev, stage, and prod stay healthy", func(t *testing.T) {
 				h.SkipIfKeep(t)
 				// Arrange / Act.
+				purgeVercelStoreBlobs(s.previewBlobToken)
 				h.Pulumi(t, nil, "destroy", "--stack", "preview-pr-11", "--yes", "--non-interactive", "--skip-preview")
 				h.Pulumi(t, nil, "destroy", "--stack", "preview-pr-11", "--yes", "--non-interactive", "--skip-preview")
 
@@ -178,7 +155,6 @@ type vercelDeployedAppState struct {
 	stageEnvID        string
 	blobStoreID       string
 	blobBaseURL       string
-	blobRWToken       string
 	bypassSecret      string
 	neonProjectID     string
 	devIssuer         string
@@ -187,6 +163,11 @@ type vercelDeployedAppState struct {
 	prodIssuer        string
 	prodClientSec     string
 	defaultProjectURL string
+	devHeroBlobURL    string
+	devBlobToken      string
+	prodBlobToken     string
+	stageBlobToken    string
+	previewBlobToken  string
 	devURL            string
 	prodURL           string
 	stageURL          string
@@ -220,6 +201,7 @@ type fullStackHealthResponse struct {
 	} `json:"db"`
 	Storage struct {
 		Kind           string `json:"kind"`
+		BaseURL        string `json:"baseUrl"`
 		Prefix         string `json:"prefix"`
 		FallbackPrefix string `json:"fallbackPrefix"`
 		Bucket         string `json:"bucket"`
@@ -241,8 +223,6 @@ func deployAllVercelAppStacks(t *testing.T, h *LiveStackHarness, teamID, vProjNa
 	s := vercelDeployedAppState{
 		vercelProjectID:   h.Output(t, "shared", "vercelProjectId"),
 		stageEnvID:        h.Output(t, "shared", "stageCustomEnvironmentId"),
-		blobStoreID:       h.Output(t, "shared", "blobStoreId"),
-		blobBaseURL:       h.Output(t, "shared", "blobBaseUrl"),
 		bypassSecret:      h.Output(t, "shared", "protectionBypassSecret"),
 		neonProjectID:     h.Output(t, "shared", "neonProjectId"),
 		devIssuer:         h.Output(t, "shared", "nonProdIssuerUrl"),
@@ -252,38 +232,59 @@ func deployAllVercelAppStacks(t *testing.T, h *LiveStackHarness, teamID, vProjNa
 		prodClientSec:     h.Output(t, "shared", "prodClientSecret"),
 		defaultProjectURL: "https://" + vProjName + ".vercel.app",
 	}
-	s.blobRWToken = fetchProjectBlobRWToken(t, teamID, s.vercelProjectID)
-	h.RegisterSecret(s.blobRWToken)
-	h.RecordVercelBlobStore(s.vercelProjectID, teamID, s.blobBaseURL)
-	baseURL, rwTok := s.blobBaseURL, s.blobRWToken
-	t.Cleanup(func() {
-		if !h.Keep {
-			purgeAllStoreBlobs(baseURL, rwTok)
-		}
-	})
 
-	stackEnv := []string{"OPENBASE_TEST_BLOB_RW_TOKEN=" + s.blobRWToken}
-	h.Pulumi(t, stackEnv, "up", "--stack", "dev", "--yes", "--non-interactive", "--skip-preview")
+	h.Pulumi(t, nil, "up", "--stack", "dev", "--yes", "--non-interactive", "--skip-preview")
 	s.devURL = h.Output(t, "dev", "url")
 	s.devBranchID = h.Output(t, "dev", "branchId")
+	s.blobStoreID = h.Output(t, "dev", "blobStoreId")
+	s.blobBaseURL = h.Output(t, "dev", "blobBaseUrl")
+	s.devBlobToken = h.Output(t, "dev", "blobReadWriteToken")
+	h.RegisterSecret(s.devBlobToken)
+	t.Cleanup(func() {
+		if !h.Keep {
+			purgeVercelStoreBlobs(s.devBlobToken)
+		}
+	})
 	_ = waitForAppHealth(t, s.devURL, s.bypassSecret)
 	postAppNote(t, s.devURL, s.bypassSecret, "seeded-in-vercel-dev")
 	postAppStorage(t, s.devURL, s.bypassSecret, "seed.txt", "vercel-blob-from-dev")
+	s.devHeroBlobURL = postAppImage(t, s.devURL, s.bypassSecret, "images/dev-hero.png", generateTestPNG(128, 128, color.RGBA{R: 40, G: 130, B: 230, A: 255}))
 
-	h.Pulumi(t, stackEnv, "up", "--stack", "prod", "--yes", "--non-interactive", "--skip-preview")
+	h.Pulumi(t, nil, "up", "--stack", "prod", "--yes", "--non-interactive", "--skip-preview")
 	s.prodURL = h.Output(t, "prod", "url")
+	s.prodBlobToken = h.Output(t, "prod", "blobReadWriteToken")
+	h.RegisterSecret(s.prodBlobToken)
+	t.Cleanup(func() {
+		if !h.Keep {
+			purgeVercelStoreBlobs(s.prodBlobToken)
+		}
+	})
 	_ = waitForAppHealth(t, s.prodURL, s.bypassSecret)
 	postAppNote(t, s.prodURL, s.bypassSecret, "seeded-in-vercel-prod")
 
-	h.Pulumi(t, stackEnv, "up", "--stack", "stage", "--yes", "--non-interactive", "--skip-preview")
+	h.Pulumi(t, nil, "up", "--stack", "stage", "--yes", "--non-interactive", "--skip-preview")
 	s.stageURL = h.Output(t, "stage", "url")
 	s.stageBranchID = h.Output(t, "stage", "branchId")
+	s.stageBlobToken = h.Output(t, "stage", "blobReadWriteToken")
+	h.RegisterSecret(s.stageBlobToken)
+	t.Cleanup(func() {
+		if !h.Keep {
+			purgeVercelStoreBlobs(s.stageBlobToken)
+		}
+	})
 
-	h.Pulumi(t, stackEnv, "up", "--stack", "preview-pr-11", "--yes", "--non-interactive", "--skip-preview")
+	h.Pulumi(t, nil, "up", "--stack", "preview-pr-11", "--yes", "--non-interactive", "--skip-preview")
 	s.previewURL = h.Output(t, "preview-pr-11", "url")
 	s.previewAliasHost = h.Output(t, "preview-pr-11", "aliasHost")
 	s.previewDeployID = h.Output(t, "preview-pr-11", "deploymentId")
 	s.previewBranchID = h.Output(t, "preview-pr-11", "branchId")
+	s.previewBlobToken = h.Output(t, "preview-pr-11", "blobReadWriteToken")
+	h.RegisterSecret(s.previewBlobToken)
+	t.Cleanup(func() {
+		if !h.Keep {
+			purgeVercelStoreBlobs(s.previewBlobToken)
+		}
+	})
 
 	h.RecordLiveURL("default", s.defaultProjectURL)
 	h.RecordLiveURL("dev", s.devURL)
@@ -320,7 +321,7 @@ func assertPreviewVercelAppHealth(t *testing.T, health fullStackHealthResponse, 
 	assertEqualStr(t, "environment", health.Environment, "preview-pr-11")
 	assertEqualStr(t, "auth issuer", health.Auth.Issuer, devIssuer)
 	assertEqualStr(t, "auth secret sha256", health.Auth.SecretSha256, devSecHash)
-	assertEqualStr(t, "blob fallback prefix", health.Storage.FallbackPrefix, "dev/")
+	assertContains(t, health.Storage.BaseURL, ".public.blob.vercel-storage.com")
 	if !health.DB.Connected || !health.DB.Pooled || health.DB.NoteCount != 1 {
 		t.Fatalf("expected connected pooled Neon DB with 1 inherited note, got %+v", health.DB)
 	}
@@ -384,17 +385,145 @@ func assertVercelNeonKindeCleanup(t *testing.T, teamID, vercelProjectID, blobSto
 	}
 }
 
-func purgeAllStoreBlobs(baseURL, rwToken string) {
-	if baseURL == "" || rwToken == "" {
-		return
+func postAppImage(t *testing.T, baseURL, bypassSecret, key string, pngBytes []byte) string {
+	t.Helper()
+	target := fmt.Sprintf("%s/api/storage?key=%s", baseURL, url.QueryEscape(key))
+	raw, status, err := doAppRequest(http.MethodPost, target, bypassSecret, "image/png", pngBytes)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("POST image %s failed: status=%d err=%v body=%s", target, status, err, string(raw))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	c, err := vercel.NewBlobOverlayClient(baseURL, rwToken, "", "")
+	var parsed struct {
+		URL string `json:"url"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	return parsed.URL
+}
+
+func getAppRawStorage(t *testing.T, baseURL, bypassSecret, key string) ([]byte, int) {
+	t.Helper()
+	target := fmt.Sprintf("%s/api/storage?key=%s&raw=1", baseURL, url.QueryEscape(key))
+	raw, status, err := doAppRequest(http.MethodGet, target, bypassSecret, "", nil)
 	if err != nil {
-		return
+		t.Fatalf("GET raw %s failed: %v", target, err)
 	}
-	_ = c.Delete(ctx, "dev/seed.txt", "prod/seed.txt", "stage/seed.txt", "preview-pr-11/delta.txt", "preview-pr-11/client-delta.txt")
+	return raw, status
+}
+
+func probeVercelImageResize(t *testing.T, appBaseURL, bypassSecret, blobURL string, wantWidth, origW, origH int) imageCDNProbeReport {
+	t.Helper()
+	target := fmt.Sprintf("%s/_vercel/image?url=%s&w=%d&q=75", strings.TrimRight(appBaseURL, "/"), url.QueryEscape(blobURL), wantWidth)
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept", "image/png,image/jpeg,*/*")
+	if bypassSecret != "" {
+		req.Header.Set("x-vercel-protection-bypass", bypassSecret)
+	}
+	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("GET %s: %v", target, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	w, h, _, _ := decodeImageDims(raw)
+	return imageCDNProbeReport{
+		URL:            target,
+		Status:         resp.StatusCode,
+		ContentType:    resp.Header.Get("Content-Type"),
+		Width:          w,
+		Height:         h,
+		VercelCache:    resp.Header.Get("x-vercel-cache"),
+		CacheControl:   resp.Header.Get("Cache-Control"),
+		OriginalWidth:  origW,
+		OriginalHeight: origH,
+	}
+}
+
+func assertVercelImageResized(t *testing.T, label string, r imageCDNProbeReport, maxWidth int) {
+	t.Helper()
+	if r.Status != http.StatusOK {
+		t.Fatalf("%s /_vercel/image expected 200, got %d (%+v)", label, r.Status, r)
+	}
+	if !strings.HasPrefix(r.ContentType, "image/") {
+		t.Fatalf("%s /_vercel/image expected image/* Content-Type, got %q", label, r.ContentType)
+	}
+	if r.Width <= 0 || r.Width > maxWidth {
+		t.Fatalf("%s /_vercel/image expected decoded width in (0,%d], got %dx%d", label, maxWidth, r.Width, r.Height)
+	}
+}
+
+func verifyVercelPreviewImageAndCDN(t *testing.T, h *LiveStackHarness, s vercelDeployedAppState) {
+	t.Helper()
+	// Arrange / Act.
+	seedRead := getAppStorage(t, s.previewURL, s.bypassSecret, "seed.txt")
+	seededPNG, seededPNGStatus := getAppRawStorage(t, s.previewURL, s.bypassSecret, "images/dev-hero.png")
+	seededW, seededH, seededFmt, err := decodeImageDims(seededPNG)
+	if err != nil {
+		t.Fatalf("decode seeded preview PNG: %v", err)
+	}
+	prevBlobURL := postAppImage(t, s.previewURL, s.bypassSecret, "images/preview-hero.png", generateTestPNG(128, 128, color.RGBA{R: 220, G: 80, B: 60, A: 255}))
+	gotPrevPNG, gotPrevStatus := getAppRawStorage(t, s.previewURL, s.bypassSecret, "images/preview-hero.png")
+	prevW, prevH, _, err := decodeImageDims(gotPrevPNG)
+	if err != nil {
+		t.Fatalf("decode uploaded preview PNG: %v", err)
+	}
+	devCDNReport := probeVercelImageResize(t, s.devURL, s.bypassSecret, s.devHeroBlobURL, 64, 128, 128)
+	previewCDNReport := probeVercelImageResize(t, s.previewURL, s.bypassSecret, prevBlobURL, 64, 128, 128)
+	postAppNote(t, s.previewURL, s.bypassSecret, "only-in-vercel-preview")
+	postAppStorage(t, s.previewURL, s.bypassSecret, "delta.txt", "preview-only-blob")
+	previewAfter := waitForAppHealth(t, s.previewURL, s.bypassSecret)
+	devAfter := waitForAppHealth(t, s.devURL, s.bypassSecret)
+	devDeltaStatus := getAppStorageStatus(t, s.devURL, s.bypassSecret, "delta.txt")
+	devPrevImgStatus := getAppStorageStatus(t, s.devURL, s.bypassSecret, "images/preview-hero.png")
+	h.WriteJSONArtifact(t, "vercel-image-cdn-report.json", map[string]any{
+		"seededText":        seedRead,
+		"seededPNGStatus":   seededPNGStatus,
+		"seededPNGDims":     fmt.Sprintf("%dx%d (%s)", seededW, seededH, seededFmt),
+		"previewPNGStatus":  gotPrevStatus,
+		"previewPNGDims":    fmt.Sprintf("%dx%d", prevW, prevH),
+		"devCDNResize":      devCDNReport,
+		"previewCDNResize":  previewCDNReport,
+		"previewNotes":      previewAfter.DB.NoteCount,
+		"devNotes":          devAfter.DB.NoteCount,
+		"devDeltaStatus":    devDeltaStatus,
+		"devPreviewImgCode": devPrevImgStatus,
+	})
+
+	// Assert.
+	assertEqualStr(t, "seeded text content", seedRead.Content, "vercel-blob-from-dev")
+	assertVercelPreviewState(t, previewAfter.DB.NoteCount, devAfter.DB.NoteCount, devDeltaStatus, devPrevImgStatus)
+	assertPNGUpload(t, "seeded preview PNG", seededPNGStatus, seededW, seededH, 128)
+	assertPNGUpload(t, "uploaded preview PNG", gotPrevStatus, prevW, prevH, 128)
+	assertVercelImageResized(t, "dev", devCDNReport, 64)
+	assertVercelImageResized(t, "preview-pr-11", previewCDNReport, 64)
+	h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.token.resolved")
+	h.AssertLogEvent(t, "commands", "openbase.vercel.blob", "vercel.blob.seed.completed")
+	h.AssertLogEvent(t, "commands", "openbase.vercel.cdn", "vercel.cdn.staged")
+	h.LogEvent("INFO", "openbase.e2e.vercel", "e2e.vercel.cdn.resize.verified", map[string]any{
+		"dev_resized":     fmt.Sprintf("%dx%d", devCDNReport.Width, devCDNReport.Height),
+		"preview_resized": fmt.Sprintf("%dx%d", previewCDNReport.Width, previewCDNReport.Height),
+		"dev_cache":       devCDNReport.VercelCache,
+		"preview_cache":   previewCDNReport.VercelCache,
+	})
+	h.AssertLogEvent(t, "events", "openbase.e2e.vercel", "e2e.vercel.cdn.resize.verified")
+}
+
+func assertVercelPreviewState(t *testing.T, previewNotes, devNotes, devDeltaStatus, devPrevImgStatus int) {
+	t.Helper()
+	if previewNotes != 2 || devNotes != 1 {
+		t.Fatalf("expected preview notes=2 and dev notes=1, got preview=%d dev=%d", previewNotes, devNotes)
+	}
+	if devDeltaStatus != http.StatusNotFound || devPrevImgStatus != http.StatusNotFound {
+		t.Fatalf("expected preview writes absent from dev (404), got delta=%d img=%d", devDeltaStatus, devPrevImgStatus)
+	}
+}
+
+func assertPNGUpload(t *testing.T, label string, status, w, h, want int) {
+	t.Helper()
+	if status != http.StatusOK || w != want || h != want {
+		t.Fatalf("%s expected 200 %dx%d, got status=%d %dx%d", label, want, want, status, w, h)
+	}
 }
 
 func waitForAppHealth(t *testing.T, baseURL, bypassSecret string) fullStackHealthResponse {

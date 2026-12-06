@@ -17,6 +17,7 @@
 
 ### File layout
 
+- Keep each component resource and its private helpers in one `<resource>.go` file (and one `<resource>_test.go` file) instead of splitting helper logic into extra files.
 - [Proposed] Group exported declarations under `// Public API` before unexported helpers under `// Private helpers` in handwritten Go files.
 
 ## Style
@@ -25,6 +26,7 @@
 
 - Follow standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...) (*<Resource>, error)`) and explicit-alias typed lookups (`<provider>.LookupAccount(plat, name)` and `<provider>.LookupProject(shared, name)`) across organization accounts (`<provider>.NewAccount` in `infra/platform/main.go` on a dedicated `platform` stack), shared project resources (`<provider>.NewProject` in `infra/shared/main.go` on `shared`, omitting `env` from canonical naming), and environment resources (concrete products in `infra/env/main.go` across `dev`, `stage`, `prod`, and `preview-<slug>`).
 - Document every exported function, type, and struct field in handwritten Go packages with a short comment explaining its purpose and cloud-provider mapping.
+- [Proposed] Group related optional feature settings on component `*Args` structs into nested config structs (such as `core.SeedConfig` or `vercel.CDNConfig`) instead of repeating flat prefixed fields.
 
 ### Pulumi
 
@@ -34,4 +36,5 @@
 
 - Co-locate fast offline `pulumi.WithMocks` integration and unit tests (`*_test.go`) beside each component package and keep standalone consumer E2E suites in `e2e/components`.
 - Make sure that every component module passes live against cloud sandboxes with `mise run e2e:live` (`//e2e/components:e2e:live`) before release. Skipped live suites do not count as passing validation.
-- Structure Go tests with nested `given`/`when`/`then` subtests, explicit `Arrange`/`Act`/`Assert` sections, shared setup hoisted to enclosing `given` scopes, and redacted output artifacts under `e2e/outputs/components/`.
+- Structure Go tests with inline nested `given`/`when`/`then` `t.Run` subtests (never extracting leaf subtests into standalone `run*Spec` helper functions), explicit `Arrange`/`Act`/`Assert` sections, shared setup hoisted to enclosing `given` scopes, and redacted output artifacts under `e2e/outputs/components/`.
+- Emit paired structured JSONL (`.log`) and emoji-formatted pretty (`.pretty.log`) logs in E2E suites (matching Difflab's `LEVEL|timestamp: [logger] message` format) and assert structured debug/info log events in addition to HTTP/cloud assertions.
