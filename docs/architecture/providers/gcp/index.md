@@ -48,9 +48,9 @@ flowchart TD
         Bkt["gcp.Bucket"]
     end
 
-    Org -->|"gcp.LookupAccount(plat, \"gcp\")"| App
-    Org -->|"gcp.LookupAccount(plat, \"gcp\")"| Broker
-    AR -->|"gcp.LookupProject(shared, \"gcp\")"| CR
+    Org -->|"gcp.LookupAccount(plat, 'gcp')"| App
+    Org -->|"gcp.LookupAccount(plat, 'gcp')"| Broker
+    AR -->|"gcp.LookupProject(shared, 'gcp')"| CR
     Broker -->|"Principals[gcp]"| CR
     Broker -->|"Principals[gcp]"| Bkt
     LB -->|"<service>.gcp.<org>.io"| CR

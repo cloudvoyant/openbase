@@ -74,8 +74,8 @@ For live cloud end-to-end suites against dedicated OpenBase sandboxes (`mise run
 
 - [Live documentation site](https://cloudvoyant.github.io/openbase/)
 - [Introduction](docs/introduction.md)
+- [Getting started](docs/getting-started.md)
+- [Key concepts](docs/key-concepts.md)
 - [User guide](docs/user-guide.md)
 - [Software architecture](docs/architecture/index.md)
-- [Cross-stack lookups and manifests](docs/architecture/scopes.md)
-- [Core resources and account contracts](docs/architecture/resources.md)
 - [End-to-end test suite](e2e/README.md)

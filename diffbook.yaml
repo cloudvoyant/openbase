@@ -9,5 +9,5 @@ home:
   actions:
     - text: Introduction
       link: /introduction
-    - text: User guide
-      link: /user-guide
+    - text: Getting started
+      link: /getting-started

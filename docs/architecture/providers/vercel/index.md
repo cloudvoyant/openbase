@@ -48,8 +48,8 @@ flowchart TD
         BlobEnv["vercel.BlobStore"]
     end
 
-    Org -->|"vercel.LookupAccount(plat, \"vercel\")"| App
-    VProj -->|"vercel.LookupProject(shared, \"web\")"| Web
+    Org -->|"vercel.LookupAccount(plat, 'vercel')"| App
+    VProj -->|"vercel.LookupProject(shared, 'web')"| Web
     StageCE --> Web
     BlobRoot --> BlobEnv
 ```

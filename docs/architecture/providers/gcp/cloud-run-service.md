@@ -30,7 +30,7 @@ order: 3
 
 ```mermaid
 flowchart TD
-    Proj["gcp.LookupProject(shared, \"gcp\")"] -->|"repositoryId"| ARIAM["RepositoryIamMember (reader)"]
+    Proj["gcp.LookupProject(shared, 'gcp')"] -->|"repositoryId"| ARIAM["RepositoryIamMember (reader)"]
     Links["Links (Bucket, internal CloudRunService)"] -->|"ResolveLinks"| IAMGrants["Linked Resource GrantAccess IAM"]
     Secrets["Explicit Secrets Map"] --> SM["Secret + SecretVersion + SecretIamMember"]
     SA["serviceaccount.Account (6-30 chars)"] --> SelfSign["serviceAccount.IAMMember (tokenCreator)"]

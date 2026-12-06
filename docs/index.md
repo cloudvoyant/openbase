@@ -18,6 +18,8 @@ go get github.com/cloudvoyant/openbase/libs/components@latest
 ## Explore the docs
 
 - [Introduction](/introduction) — What OpenBase is, short-term guarantees, and long-term platform engineering vision.
+- [Getting Started](/getting-started) — Create an OpenBase project and deploy it with Pulumi.
+- [Key Concepts](/key-concepts) — Providers, stateless vs. stateful resources, environments, lookups, and links.
 - [User Guide](/user-guide) — Step-by-step `infra/platform`, `infra/shared`, and `infra/env` Go examples.
 - [Architecture Overview](/architecture) — Three-tier stack topology, cross-stack lookups, and core contracts.
 - [Providers](/architecture/providers) — GCP, Vercel, Neon, and Kinde component references.

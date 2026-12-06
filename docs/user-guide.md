@@ -1,6 +1,6 @@
 ---
 title: User Guide
-order: 2
+order: 4
 ---
 
 # OpenBase user guide
