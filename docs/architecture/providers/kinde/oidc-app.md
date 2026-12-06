@@ -1,3 +1,8 @@
+---
+title: OidcApp
+order: 2
+---
+
 # Kinde OidcApp - software architecture
 
 ## Overview

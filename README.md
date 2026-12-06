@@ -1,81 +1,71 @@
 # OpenBase
 
-OpenBase is a Go Pulumi component library (`github.com/cloudvoyant/openbase/libs/components`) that provisions stateless and stateful cloud infrastructure across Google Cloud Platform, Vercel, Neon, and Kinde. Every component uses the standard Pulumi Go constructor signature `New<Resource>(ctx, name, &<Resource>Args{...}, opts...)` across Premise's three root programs (`infra/platform`, `infra/shared`, and `infra/env`).
+[![Go Reference](https://pkg.go.dev/badge/github.com/cloudvoyant/openbase/libs/components.svg)](https://pkg.go.dev/github.com/cloudvoyant/openbase/libs/components)
+[![GitHub tag](https://img.shields.io/github/v/tag/cloudvoyant/openbase)](https://github.com/cloudvoyant/openbase/tags)
+[![CI](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml/badge.svg)](https://github.com/cloudvoyant/openbase/actions/workflows/on-merge.yml)
+[![Docs](https://img.shields.io/badge/docs-cloudvoyant.github.io-blue)](https://cloudvoyant.github.io/openbase/)
 
-```mermaid
-flowchart TD
-    OrgProg["Org Platform Program (infra/platform/main.go)"] --> OrgBlocks["gcp.NewAccount, vercel.NewAccount, neon.NewAccount, kinde.NewAccount"]
-    ProjProg["App Shared Program (infra/shared/main.go)"] --> ProjBlocks["gcp.NewProject, vercel.NewProject, neon.NewProject, kinde.NewProject"]
-    EnvProg["App Environment Program (infra/env/main.go)"] --> EnvBlocks["CloudRunService, WebApp, Bucket, BlobStore, Database, OidcApp, raw Pulumi"]
-    OrgBlocks -->|"openbase.LookupPlatform + <pkg>.LookupAccount"| ProjBlocks
-    ProjBlocks -->|"openbase.LookupShared + <pkg>.LookupProject"| EnvBlocks
-    ProjBlocks --> Core["libs/components/core (AccountResource, StatelessResource, StatefulResource)"]
-    EnvBlocks --> Core
-    Core --> GCP["libs/components/gcp (NewAccount, LookupAccount, NewProject, LookupProject, NewCloudLoadBalancer, NewCloudRunService, NewBucket, NewFederatedIdentity, WIFBroker, overlayfs)"]
-    Core --> Vercel["libs/components/vercel (NewAccount, LookupAccount, NewProject, LookupProject, NewWebApp, NewBlobStore)"]
-    Core --> Neon["libs/components/neon (NewAccount, LookupAccount, NewProject, LookupProject, NewDatabase)"]
-    Core --> Kinde["libs/components/kinde (NewAccount, LookupAccount, NewProject, LookupProject, NewOidcApp)"]
-```
+OpenBase is a Go Pulumi component library for provisioning stateless and stateful cloud infrastructure across Google Cloud Platform, Vercel, Neon, and Kinde. Every component follows the standard Pulumi Go constructor signature `New<Resource>(ctx, name, &<Resource>Args{...}, opts...)` across Premise's three root programs (`infra/platform`, `infra/shared`, and `infra/env`).
 
-## Install
+Learn more at our docs: [cloudvoyant.github.io/openbase](https://cloudvoyant.github.io/openbase/).
+
+## Getting started
+
+### Install the Go library
 
 ```sh
 go get github.com/cloudvoyant/openbase/libs/components@latest
 ```
 
+### Three-tier stack model
+
+1. **Platform (`infra/platform/main.go`)** — Runs once per organization on stack `platform` to provision provider accounts (`gcp.NewAccount`, `vercel.NewAccount`, `neon.NewAccount`, `kinde.NewAccount`).
+2. **Shared (`infra/shared/main.go`)** — Runs once per application repository on stack `shared`, reading account outputs via `openbase.LookupPlatform` to provision shared projects (`<pkg>.NewProject`).
+3. **Environment (`infra/env/main.go`)** — Runs per stack (`dev`, `stage`, `prod`, `preview-<slug>`), reading project outputs via `openbase.LookupShared` to deploy compute, storage, databases, and OIDC bindings.
+
+See the [User Guide](docs/user-guide.md) for complete program examples.
+
 ## Packages
 
-| Import Path | Purpose | Constructors and Helpers |
+| Import Path | Purpose | Key Constructors |
 | :--- | :--- | :--- |
-| `github.com/cloudvoyant/openbase/libs/components` | Cross-stack `LookupPlatform` and `LookupShared` helpers and supported environment conventions | `LookupPlatform`, `LookupShared`, `SupportedEnvironments` |
-| `github.com/cloudvoyant/openbase/libs/components/core` | `AccountResource` and `Resource` (`StatelessResource`, `StatefulResource`) contracts, environment rules, domain formulas, tags, `Links`, `ScopeRef`, and `IdentityBroker` | `AccountResource`, `StatelessResource`, `StatefulResource`, `NewCustomAccount`, `NewCustomStateless`, `NewCustomStateful`, `ResolveLinks`, `IdentityBroker` |
-| `github.com/cloudvoyant/openbase/libs/components/gcp` | GCP account foundations (WIF, APIs, KMS, wildcard HTTPS Load Balancers), per-app Artifact Registry projects, Cloud Run v2 services (`OB_ENVIRONMENT`/`OB_REVISION`), `FederatedIdentity` and `WIFBroker` OIDC brokers, and GCS buckets with preview overlays | `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, `NewCloudLoadBalancer`, `NewCloudRunService`, `NewBucket`, `NewFederatedIdentity`, `WIFBroker`, `overlayfs.Store` |
-| `github.com/cloudvoyant/openbase/libs/components/vercel` | Team account settings, per-app Vercel Projects (`staging` CustomEnvironment, domains, bypass, shared Blob store), WebApp deployments (`OB_ENVIRONMENT`/`OB_REVISION`), and OIDC subject claims | `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, `NewWebApp`, `NewBlobStore`, `BlobOverlayClient` |
-| `github.com/cloudvoyant/openbase/libs/components/neon` | Org account defaults, per-app Neon Project clusters, and copy-on-write branched serverless PostgreSQL over `neondatabase/neon` | `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, `NewDatabase` |
-| `github.com/cloudvoyant/openbase/libs/components/kinde` | Kinde Business account (`Environments` map of `EnvironmentCredentials`), per-app OIDC `Application` pairs, and per-environment tier routing over `kinde-oss/kinde` | `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, `NewOidcApp` |
-| `github.com/cloudvoyant/openbase/libs/components/synthetic` | Offline deterministic doubles for fast unit tests | `NewService`, `NewStorage` |
-| `github.com/cloudvoyant/openbase/libs/goutils` | Flat general Go helpers (`RunCommand`, Pulumi retry destroy, and Kinde/Vercel/Neon HTTP clients) | `RunCommand`, `DestroyPulumiStackWithRetry`, `KindeMgmtToken`, `DetectNeonOrgID`, `DetectVercelTeam` |
-| `github.com/cloudvoyant/openbase/libs/testutils` | Flat test-only fixture materialization, env overrides, and live sandbox credential checks | `CopyFixtureTo`, `CommandEnvOverrides`, `RequireGCP`, `RequireNeon`, `RequireKinde`, `RequireVercel` |
+| `libs/components` | Cross-stack lookups and environment rules | `LookupPlatform`, `LookupShared`, `SupportedEnvironments` |
+| `libs/components/core` | Account/resource contracts, tags, domains, `Links`, `IdentityBroker` | `AccountResource`, `StatelessResource`, `StatefulResource`, `ResolveLinks` |
+| `libs/components/gcp` | GCP accounts, Artifact Registry, Cloud Run v2, Load Balancers, GCS buckets | `NewAccount`, `NewProject`, `NewCloudLoadBalancer`, `NewCloudRunService`, `NewBucket` |
+| `libs/components/vercel` | Vercel team accounts, projects, WebApp deployments, BlobStore | `NewAccount`, `NewProject`, `NewWebApp`, `NewBlobStore` |
+| `libs/components/neon` | Neon org accounts, PostgreSQL clusters, copy-on-write branched databases | `NewAccount`, `NewProject`, `NewDatabase` |
+| `libs/components/kinde` | Kinde Business accounts, paired OIDC apps, per-env tier routing | `NewAccount`, `NewProject`, `NewOidcApp` |
+| `libs/components/synthetic` | Offline deterministic doubles for fast unit tests | `NewService`, `NewStorage` |
+| `libs/goutils` | General Go helpers and provider HTTP clients | `RunCommand`, `DestroyPulumiStackWithRetry` |
+| `libs/testutils` | Fixture materialization and live sandbox credential checks | `CopyFixtureTo`, `RequireGCP`, `RequireNeon`, `RequireKinde`, `RequireVercel` |
+
+All import paths are rooted under `github.com/cloudvoyant/openbase/`.
 
 ## Development
 
 ```sh
 mise run install          # Install pinned Go, Pulumi, and golangci-lint tools
-mise run generate:check   # Make sure that bridged Go SDKs have zero drift
-mise run format:check     # Make sure that Go formatting matches golangci-lint
+mise run generate:check   # Verify bridged Go SDKs have zero drift
+mise run format:check     # Check Go formatting via golangci-lint
 mise run lint             # Run golangci-lint across libs/components and e2e/components
 mise run test             # Run fast offline WithMocks and synthetic tests
-mise run e2e -- core      # Run offline standalone Go consumer fixture preview test
+mise run docs             # Start the local Diffbook docs dev server
 ```
 
-### Live Cloud E2E Tests
+For live cloud end-to-end suites against dedicated OpenBase sandboxes (`mise run e2e:live`), see [e2e/README.md](e2e/README.md).
 
-Run live end-to-end suites against dedicated OpenBase cloud sandboxes (see [e2e/README.md](./e2e/README.md)):
+## Publishing and releases
 
-```sh
-mise run e2e:gcp
-mise run e2e:neon
-mise run e2e:kinde
-mise run e2e:vercel
-mise run e2e:apps
-mise run e2e:live
-```
+`libs/components` publishes from the repository's `vX.Y.Z` Git tags via [Premise](premise.yaml):
 
-## Publishing and Releases
-
-`libs/components` sets `package.public: true` in `premise.yaml` (`package_managers: [go]`) and publishes from the shared `vX.Y.Z` Git tag:
-
-- Include `[publish-rc]` in a commit message on a pull request branch to publish a release-candidate tag (`vX.Y.Z-rc.N`) through `.github/workflows/on-commit.yml`.
-- Merge to `main` to run `.github/workflows/on-merge.yml` (`pm release publish`), which tags the next semantic version so Go consumers resolve `github.com/cloudvoyant/openbase@vX.Y.Z`.
+- Include `[publish-rc]` in a PR commit message to tag a release candidate (`vX.Y.Z-rc.N`).
+- Merge to `main` to tag and publish the next semantic version, and deploy updated docs to GitHub Pages.
 
 ## Documentation
 
-- [User Guide](./docs/user-guide.md)
-- [Architecture Overview](./docs/architecture/index.md)
-- [Cross-Stack Lookups and Manifests](./docs/architecture/scopes.md)
-- [Core Resources and Account Contracts](./docs/architecture/resources.md)
-- [GCP Provider](./docs/architecture/providers/gcp/index.md)
-- [Vercel Provider](./docs/architecture/providers/vercel/index.md)
-- [Neon Provider](./docs/architecture/providers/neon/index.md)
-- [Kinde Provider](./docs/architecture/providers/kinde/index.md)
-- [End-to-End Test Suite](./e2e/README.md)
+- [Live documentation site](https://cloudvoyant.github.io/openbase/)
+- [User guide](docs/user-guide.md)
+- [Software architecture](docs/architecture/index.md)
+- [Cross-stack lookups and manifests](docs/architecture/scopes.md)
+- [Core resources and account contracts](docs/architecture/resources.md)
+- [End-to-end test suite](e2e/README.md)

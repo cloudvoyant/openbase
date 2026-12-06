@@ -1,3 +1,8 @@
+---
+title: Cross-Stack Lookups and Manifests
+order: 1
+---
+
 # Cross-stack lookups and manifests - software architecture
 
 ## Overview

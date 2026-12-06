@@ -1,3 +1,8 @@
+---
+title: Architecture
+order: 3
+---
+
 # OpenBase - software architecture
 
 ## Overview

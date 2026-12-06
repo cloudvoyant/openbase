@@ -1,3 +1,8 @@
+---
+title: Kinde
+order: 4
+---
+
 # Kinde account and project - software architecture
 
 ## Overview

@@ -1,3 +1,8 @@
+---
+title: Bucket
+order: 4
+---
+
 # GCP Bucket - software architecture
 
 ## Overview

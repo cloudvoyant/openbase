@@ -1,0 +1,13 @@
+title: OpenBase
+description: Go Pulumi component library for GCP, Vercel, Neon, and Kinde
+docs: docs
+mode: book
+theme: helical-ui
+repo: https://github.com/cloudvoyant/openbase
+home:
+  tagline: Go Pulumi component library for GCP, Vercel, Neon, and Kinde
+  actions:
+    - text: User guide
+      link: /user-guide
+    - text: Architecture
+      link: /architecture

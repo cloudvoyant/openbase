@@ -1,3 +1,8 @@
+---
+title: BlobStore
+order: 3
+---
+
 # Vercel BlobStore - software architecture
 
 ## Overview

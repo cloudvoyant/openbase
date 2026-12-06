@@ -1,3 +1,8 @@
+---
+title: GCP
+order: 1
+---
+
 # GCP account and project - software architecture
 
 ## Overview

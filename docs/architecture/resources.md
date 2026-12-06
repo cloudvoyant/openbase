@@ -1,3 +1,8 @@
+---
+title: Core Resources and Account Contracts
+order: 2
+---
+
 # Core resources and account contracts - software architecture
 
 ## Overview

@@ -1,3 +1,8 @@
+---
+title: User Guide
+order: 2
+---
+
 # OpenBase user guide
 
 OpenBase components use standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...)`) and typed cross-stack lookups (`<pkg>.LookupAccount` and `<pkg>.LookupProject`) across three Premise root programs:

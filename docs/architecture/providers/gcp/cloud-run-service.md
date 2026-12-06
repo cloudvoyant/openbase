@@ -1,3 +1,8 @@
+---
+title: Cloud Run Service
+order: 3
+---
+
 # GCP Cloud Run service - software architecture
 
 ## Overview

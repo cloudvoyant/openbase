@@ -1,3 +1,8 @@
+---
+title: WebApp
+order: 2
+---
+
 # Vercel WebApp - software architecture
 
 ## Overview
