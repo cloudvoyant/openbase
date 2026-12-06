@@ -301,15 +301,15 @@ jobs:
 
   deploy-pages:
     name: Deploy Pages
-    needs: [plan, single, matrix]
+    needs: [plan, single, matrix, publish-release, publish-packages]
     if: >-
       always() && !cancelled() &&
       github.event_name == 'push' &&
       needs.plan.result == 'success' &&
-      ((needs.plan.outputs.mode == 'single' &&
-        needs.single.result == 'success') ||
-       (needs.plan.outputs.mode != 'single' &&
-        needs.matrix.result == 'success'))
+      (needs.single.result == 'success' || needs.matrix.result == 'success') &&
+      needs.single.result != 'failure' && needs.matrix.result != 'failure' &&
+      needs.publish-release.result != 'failure' && needs.publish-release.result != 'cancelled' &&
+      needs.publish-packages.result != 'failure' && needs.publish-packages.result != 'cancelled'
     runs-on: ubuntu-latest
     concurrency:
       group: pages
