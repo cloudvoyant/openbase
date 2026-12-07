@@ -255,39 +255,107 @@ fi
 
 // Private helpers ------------------------------------------------------------
 
-func provisionVM(ctx *pulumi.Context, name string, meta core.ResourceMeta, args VMArgs, res *VM) error {
-	parent := pulumi.Parent(res)
-	gcpProject := resolveVMProject(args)
-	zone := defaultStr(args.Zone, DefaultVMZone)
-	network := defaultStr(args.Network, "default")
-	machineType := defaultStr(args.MachineType, DefaultVMMachineType)
+type resolvedVMConfig struct {
+	gcpProject       pulumi.StringPtrInput
+	zone             string
+	network          string
+	machineType      string
+	diskSizeGB       int
+	sshUser          string
+	sshPort          int
+	idleMinutes      int
+	sshTag           string
+	assignExternalIP bool
+	sourceImage      pulumi.StringOutput
+	metadata         pulumi.StringMap
+	labels           pulumi.StringMap
+}
+
+func resolveVMConfig(meta core.ResourceMeta, args VMArgs) resolvedVMConfig {
 	diskSizeGB := args.DiskSizeGB
 	if diskSizeGB == 0 {
 		diskSizeGB = DefaultVMDiskSizeGB
 	}
-	sshUser := defaultStr(args.SSH.User, DefaultVMSSHUser)
 	sshPort := args.SSH.Port
 	if sshPort == 0 {
 		sshPort = DefaultVMSSHPort
 	}
-	idleMinutes := DefaultVMIdleShutdownMinutes
-	if args.Idle.ShutdownMinutes != nil {
-		idleMinutes = *args.Idle.ShutdownMinutes
-		if idleMinutes < 0 {
-			idleMinutes = 0
-		}
-	}
-
+	idleMinutes := resolveIdleMinutes(args.Idle.ShutdownMinutes)
+	sshUser := defaultStr(args.SSH.User, DefaultVMSSHUser)
 	sourceImage := pulumi.String(DefaultVMImage).ToStringOutput()
 	if args.ImageFamily != nil {
 		sourceImage = args.ImageFamily.ToStringOutput()
 	}
+	assignExternalIP := true
+	if args.AssignExternalIP != nil {
+		assignExternalIP = *args.AssignExternalIP
+	}
+	return resolvedVMConfig{
+		gcpProject:       resolveVMProject(args),
+		zone:             defaultStr(args.Zone, DefaultVMZone),
+		network:          defaultStr(args.Network, "default"),
+		machineType:      defaultStr(args.MachineType, DefaultVMMachineType),
+		diskSizeGB:       diskSizeGB,
+		sshUser:          sshUser,
+		sshPort:          sshPort,
+		idleMinutes:      idleMinutes,
+		sshTag:           boundedGCEIdent(meta.CanonicalName, "ssh"),
+		assignExternalIP: assignExternalIP,
+		sourceImage:      sourceImage,
+		metadata:         buildVMMetadata(sshUser, idleMinutes, args),
+		labels:           pulumi.ToStringMap(mergeVMLabels(meta, args.ExtraLabels)),
+	}
+}
 
-	vmSAID := boundedGCPAccountID(meta.CanonicalName, "vm")
+func resolveIdleMinutes(v *int) int {
+	if v == nil {
+		return DefaultVMIdleShutdownMinutes
+	}
+	if *v < 0 {
+		return 0
+	}
+	return *v
+}
+
+func provisionVM(ctx *pulumi.Context, name string, meta core.ResourceMeta, args VMArgs, res *VM) error {
+	parent := pulumi.Parent(res)
+	cfg := resolveVMConfig(meta, args)
+
+	if err := provisionVMServiceAccounts(ctx, name, meta, cfg, args, res, parent); err != nil {
+		return err
+	}
+	if err := provisionVMFirewall(ctx, name, meta, cfg, args, res, parent); err != nil {
+		return err
+	}
+	if err := provisionVMTemplate(ctx, name, meta, cfg, args, res, parent); err != nil {
+		return err
+	}
+	if err := provisionVMInstance(ctx, name, meta, cfg, args, res, parent); err != nil {
+		return err
+	}
+
+	res.Zone = pulumi.String(cfg.zone).ToStringOutput()
+	res.Network = pulumi.String(cfg.network).ToStringOutput()
+	res.ImageFamily = cfg.sourceImage
+	res.SSHUser = pulumi.String(cfg.sshUser).ToStringOutput()
+	res.SSHPort = pulumi.Int(cfg.sshPort).ToIntOutput()
+	res.IdleShutdownMinutes = pulumi.Int(cfg.idleMinutes).ToIntOutput()
+	return nil
+}
+
+func provisionVMServiceAccounts(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	cfg resolvedVMConfig,
+	args VMArgs,
+	res *VM,
+	parent pulumi.ResourceOption,
+) error {
 	vmSA, err := serviceaccount.NewAccount(ctx, name+"-sa", &serviceaccount.AccountArgs{
-		AccountId:   pulumi.String(vmSAID),
+		AccountId:   pulumi.String(boundedGCPAccountID(meta.CanonicalName, "vm")),
 		DisplayName: pulumi.String(fmt.Sprintf("%s VM runtime", meta.CanonicalName)),
-		Project:     gcpProject,
+		Project:     cfg.gcpProject,
 	}, parent)
 	if err != nil {
 		return err
@@ -295,9 +363,8 @@ func provisionVM(ctx *pulumi.Context, name string, meta core.ResourceMeta, args 
 	res.ServiceAccount = vmSA
 	res.ServiceAccountEmail = vmSA.Email
 
-	// Grant the VM runtime SA read access to Secret Manager for fnox secret resolution.
 	if _, err := projects.NewIAMMember(ctx, name+"-vm-sm-accessor", &projects.IAMMemberArgs{
-		Project: gcpProject.ToStringPtrOutput().Elem(),
+		Project: cfg.gcpProject.ToStringPtrOutput().Elem(),
 		Role:    pulumi.String("roles/secretmanager.secretAccessor"),
 		Member:  pulumi.Sprintf("serviceAccount:%s", vmSA.Email),
 	}, parent); err != nil {
@@ -305,100 +372,131 @@ func provisionVM(ctx *pulumi.Context, name string, meta core.ResourceMeta, args 
 	}
 
 	res.RunnerServiceAccountEmail = pulumi.String("").ToStringOutput()
-	if args.EnableDynamicRunner {
-		runnerSAID := boundedGCPAccountID(meta.CanonicalName, "run")
-		runnerSA, err := serviceaccount.NewAccount(ctx, name+"-runner-sa", &serviceaccount.AccountArgs{
-			AccountId:   pulumi.String(runnerSAID),
-			DisplayName: pulumi.String(fmt.Sprintf("%s VM dynamic runner", meta.CanonicalName)),
-			Project:     gcpProject,
-		}, parent)
-		if err != nil {
+	if !args.EnableDynamicRunner {
+		return nil
+	}
+	return provisionVMRunnerSA(ctx, name, meta, cfg, res, parent)
+}
+
+func provisionVMRunnerSA(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	cfg resolvedVMConfig,
+	res *VM,
+	parent pulumi.ResourceOption,
+) error {
+	runnerSA, err := serviceaccount.NewAccount(ctx, name+"-runner-sa", &serviceaccount.AccountArgs{
+		AccountId:   pulumi.String(boundedGCPAccountID(meta.CanonicalName, "run")),
+		DisplayName: pulumi.String(fmt.Sprintf("%s VM dynamic runner", meta.CanonicalName)),
+		Project:     cfg.gcpProject,
+	}, parent)
+	if err != nil {
+		return err
+	}
+	res.RunnerServiceAccount = runnerSA
+	res.RunnerServiceAccountEmail = runnerSA.Email
+
+	for suffix, role := range map[string]string{
+		"compute-admin": "roles/compute.instanceAdmin.v1",
+		"sa-user":       "roles/iam.serviceAccountUser",
+	} {
+		if _, err := projects.NewIAMMember(ctx, name+"-runner-"+suffix, &projects.IAMMemberArgs{
+			Project: cfg.gcpProject.ToStringPtrOutput().Elem(),
+			Role:    pulumi.String(role),
+			Member:  pulumi.Sprintf("serviceAccount:%s", runnerSA.Email),
+		}, parent); err != nil {
 			return err
 		}
-		res.RunnerServiceAccount = runnerSA
-		res.RunnerServiceAccountEmail = runnerSA.Email
+	}
+	return nil
+}
 
-		for suffix, role := range map[string]string{
-			"compute-admin": "roles/compute.instanceAdmin.v1",
-			"sa-user":       "roles/iam.serviceAccountUser",
-		} {
-			if _, err := projects.NewIAMMember(ctx, name+"-runner-"+suffix, &projects.IAMMemberArgs{
-				Project: gcpProject.ToStringPtrOutput().Elem(),
-				Role:    pulumi.String(role),
-				Member:  pulumi.Sprintf("serviceAccount:%s", runnerSA.Email),
-			}, parent); err != nil {
-				return err
-			}
-		}
+func provisionVMFirewall(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	cfg resolvedVMConfig,
+	args VMArgs,
+	res *VM,
+	parent pulumi.ResourceOption,
+) error {
+	sourceRanges := buildSSHSourceRanges(args.SSH)
+	if len(sourceRanges) == 0 {
+		return nil
 	}
-
-	sshTag := boundedGCEIdent(meta.CanonicalName, "ssh")
-	sourceRanges := make(pulumi.StringArray, 0, 1+len(args.SSH.AllowedCIDRs))
-	if !args.SSH.DisableIAP {
-		sourceRanges = append(sourceRanges, pulumi.String(iapSSHRange))
-	}
-	for _, cidr := range args.SSH.AllowedCIDRs {
-		if trimmed := strings.TrimSpace(cidr); trimmed != "" {
-			sourceRanges = append(sourceRanges, pulumi.String(trimmed))
-		}
-	}
-	if len(sourceRanges) > 0 {
-		fw, err := compute.NewFirewall(ctx, name+"-ssh-fw", &compute.FirewallArgs{
-			Name:         pulumi.String(boundedGCEIdent(meta.CanonicalName, "ssh-fw")),
-			Project:      gcpProject,
-			Network:      pulumi.String(network),
-			SourceRanges: sourceRanges,
-			TargetTags:   pulumi.StringArray{pulumi.String(sshTag)},
-			Allows: compute.FirewallAllowArray{
-				&compute.FirewallAllowArgs{
-					Protocol: pulumi.String("tcp"),
-					Ports:    pulumi.StringArray{pulumi.String(strconv.Itoa(sshPort))},
-				},
+	fw, err := compute.NewFirewall(ctx, name+"-ssh-fw", &compute.FirewallArgs{
+		Name:         pulumi.String(boundedGCEIdent(meta.CanonicalName, "ssh-fw")),
+		Project:      cfg.gcpProject,
+		Network:      pulumi.String(cfg.network),
+		SourceRanges: sourceRanges,
+		TargetTags:   pulumi.StringArray{pulumi.String(cfg.sshTag)},
+		Allows: compute.FirewallAllowArray{
+			&compute.FirewallAllowArgs{
+				Protocol: pulumi.String("tcp"),
+				Ports:    pulumi.StringArray{pulumi.String(strconv.Itoa(cfg.sshPort))},
 			},
-		}, parent)
-		if err != nil {
-			return err
+		},
+	}, parent)
+	if err != nil {
+		return err
+	}
+	res.SSHFirewall = fw
+	return nil
+}
+
+func buildSSHSourceRanges(ssh VMSSHConfig) pulumi.StringArray {
+	ranges := make(pulumi.StringArray, 0, 1+len(ssh.AllowedCIDRs))
+	if !ssh.DisableIAP {
+		ranges = append(ranges, pulumi.String(iapSSHRange))
+	}
+	for _, cidr := range ssh.AllowedCIDRs {
+		if trimmed := strings.TrimSpace(cidr); trimmed != "" {
+			ranges = append(ranges, pulumi.String(trimmed))
 		}
-		res.SSHFirewall = fw
 	}
+	return ranges
+}
 
-	metadata := buildVMMetadata(sshUser, idleMinutes, args)
-	assignExternalIP := true
-	if args.AssignExternalIP != nil {
-		assignExternalIP = *args.AssignExternalIP
-	}
-
+func provisionVMTemplate(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	cfg resolvedVMConfig,
+	args VMArgs,
+	res *VM,
+	parent pulumi.ResourceOption,
+) error {
 	var accessConfigs compute.InstanceTemplateNetworkInterfaceAccessConfigArray
-	if assignExternalIP {
+	if cfg.assignExternalIP {
 		accessConfigs = compute.InstanceTemplateNetworkInterfaceAccessConfigArray{
 			&compute.InstanceTemplateNetworkInterfaceAccessConfigArgs{},
 		}
 	}
-
 	tmpl, err := compute.NewInstanceTemplate(ctx, name+"-template", &compute.InstanceTemplateArgs{
 		NamePrefix:  pulumi.String(boundedGCEIdent(meta.CanonicalName, "tmpl") + "-"),
-		Project:     gcpProject,
-		MachineType: pulumi.String(machineType),
-		Tags:        pulumi.StringArray{pulumi.String(sshTag)},
-		Labels:      pulumi.ToStringMap(mergeVMLabels(meta, args.ExtraLabels)),
-		Metadata:    metadata,
+		Project:     cfg.gcpProject,
+		MachineType: pulumi.String(cfg.machineType),
+		Tags:        pulumi.StringArray{pulumi.String(cfg.sshTag)},
+		Labels:      cfg.labels,
+		Metadata:    cfg.metadata,
 		Disks: compute.InstanceTemplateDiskArray{
 			&compute.InstanceTemplateDiskArgs{
-				SourceImage: sourceImage,
+				SourceImage: cfg.sourceImage,
 				AutoDelete:  pulumi.Bool(true),
 				Boot:        pulumi.Bool(true),
-				DiskSizeGb:  pulumi.Int(diskSizeGB),
+				DiskSizeGb:  pulumi.Int(cfg.diskSizeGB),
 			},
 		},
 		NetworkInterfaces: compute.InstanceTemplateNetworkInterfaceArray{
 			&compute.InstanceTemplateNetworkInterfaceArgs{
-				Network:       pulumi.String(network),
+				Network:       pulumi.String(cfg.network),
 				Subnetwork:    args.Subnetwork,
 				AccessConfigs: accessConfigs,
 			},
 		},
 		ServiceAccount: &compute.InstanceTemplateServiceAccountArgs{
-			Email:  vmSA.Email,
+			Email:  res.ServiceAccount.Email,
 			Scopes: pulumi.StringArray{pulumi.String("https://www.googleapis.com/auth/cloud-platform")},
 		},
 	}, parent)
@@ -407,70 +505,78 @@ func provisionVM(ctx *pulumi.Context, name string, meta core.ResourceMeta, args 
 	}
 	res.Template = tmpl
 	res.InstanceTemplateSelfLink = tmpl.SelfLink
+	return nil
+}
 
+func provisionVMInstance(
+	ctx *pulumi.Context,
+	name string,
+	meta core.ResourceMeta,
+	cfg resolvedVMConfig,
+	args VMArgs,
+	res *VM,
+	parent pulumi.ResourceOption,
+) error {
 	res.InstanceName = pulumi.String("").ToStringOutput()
 	res.InstanceHost = pulumi.String("").ToStringOutput()
-	if args.ProvisionInstance {
-		var instAccessConfigs compute.InstanceNetworkInterfaceAccessConfigArray
-		if assignExternalIP {
-			instAccessConfigs = compute.InstanceNetworkInterfaceAccessConfigArray{
-				&compute.InstanceNetworkInterfaceAccessConfigArgs{},
-			}
-		}
-		instName := boundedGCEIdent(meta.CanonicalName, "vm")
-		inst, err := compute.NewInstance(ctx, name+"-instance", &compute.InstanceArgs{
-			Name:        pulumi.String(instName),
-			Project:     gcpProject,
-			Zone:        pulumi.String(zone),
-			MachineType: pulumi.String(machineType),
-			Tags:        pulumi.StringArray{pulumi.String(sshTag)},
-			Labels:      pulumi.ToStringMap(mergeVMLabels(meta, args.ExtraLabels)),
-			Metadata:    metadata,
-			BootDisk: &compute.InstanceBootDiskArgs{
-				InitializeParams: &compute.InstanceBootDiskInitializeParamsArgs{
-					Image: sourceImage,
-					Size:  pulumi.Int(diskSizeGB),
-				},
-			},
-			NetworkInterfaces: compute.InstanceNetworkInterfaceArray{
-				&compute.InstanceNetworkInterfaceArgs{
-					Network:       pulumi.String(network),
-					Subnetwork:    args.Subnetwork,
-					AccessConfigs: instAccessConfigs,
-				},
-			},
-			ServiceAccount: &compute.InstanceServiceAccountArgs{
-				Email:  vmSA.Email,
-				Scopes: pulumi.StringArray{pulumi.String("https://www.googleapis.com/auth/cloud-platform")},
-			},
-			AllowStoppingForUpdate: pulumi.Bool(true),
-		}, parent)
-		if err != nil {
-			return err
-		}
-		res.Instance = inst
-		res.InstanceName = inst.Name
-		res.InstanceHost = inst.NetworkInterfaces.ApplyT(func(nics []compute.InstanceNetworkInterface) string {
-			if len(nics) == 0 {
-				return ""
-			}
-			if len(nics[0].AccessConfigs) > 0 && nics[0].AccessConfigs[0].NatIp != nil && *nics[0].AccessConfigs[0].NatIp != "" {
-				return *nics[0].AccessConfigs[0].NatIp
-			}
-			if nics[0].NetworkIp != nil {
-				return *nics[0].NetworkIp
-			}
-			return ""
-		}).(pulumi.StringOutput)
+	if !args.ProvisionInstance {
+		return nil
 	}
-
-	res.Zone = pulumi.String(zone).ToStringOutput()
-	res.Network = pulumi.String(network).ToStringOutput()
-	res.ImageFamily = sourceImage
-	res.SSHUser = pulumi.String(sshUser).ToStringOutput()
-	res.SSHPort = pulumi.Int(sshPort).ToIntOutput()
-	res.IdleShutdownMinutes = pulumi.Int(idleMinutes).ToIntOutput()
+	var instAccessConfigs compute.InstanceNetworkInterfaceAccessConfigArray
+	if cfg.assignExternalIP {
+		instAccessConfigs = compute.InstanceNetworkInterfaceAccessConfigArray{
+			&compute.InstanceNetworkInterfaceAccessConfigArgs{},
+		}
+	}
+	inst, err := compute.NewInstance(ctx, name+"-instance", &compute.InstanceArgs{
+		Name:        pulumi.String(boundedGCEIdent(meta.CanonicalName, "vm")),
+		Project:     cfg.gcpProject,
+		Zone:        pulumi.String(cfg.zone),
+		MachineType: pulumi.String(cfg.machineType),
+		Tags:        pulumi.StringArray{pulumi.String(cfg.sshTag)},
+		Labels:      cfg.labels,
+		Metadata:    cfg.metadata,
+		BootDisk: &compute.InstanceBootDiskArgs{
+			InitializeParams: &compute.InstanceBootDiskInitializeParamsArgs{
+				Image: cfg.sourceImage,
+				Size:  pulumi.Int(cfg.diskSizeGB),
+			},
+		},
+		NetworkInterfaces: compute.InstanceNetworkInterfaceArray{
+			&compute.InstanceNetworkInterfaceArgs{
+				Network:       pulumi.String(cfg.network),
+				Subnetwork:    args.Subnetwork,
+				AccessConfigs: instAccessConfigs,
+			},
+		},
+		ServiceAccount: &compute.InstanceServiceAccountArgs{
+			Email:  res.ServiceAccount.Email,
+			Scopes: pulumi.StringArray{pulumi.String("https://www.googleapis.com/auth/cloud-platform")},
+		},
+		AllowStoppingForUpdate: pulumi.Bool(true),
+	}, parent)
+	if err != nil {
+		return err
+	}
+	res.Instance = inst
+	res.InstanceName = inst.Name
+	res.InstanceHost = extractVMHostIP(inst.NetworkInterfaces)
 	return nil
+}
+
+func extractVMHostIP(nics compute.InstanceNetworkInterfaceArrayOutput) pulumi.StringOutput {
+	return nics.ApplyT(func(items []compute.InstanceNetworkInterface) string {
+		if len(items) == 0 {
+			return ""
+		}
+		if len(items[0].AccessConfigs) > 0 && items[0].AccessConfigs[0].NatIp != nil && *items[0].AccessConfigs[0].NatIp != "" {
+			return *items[0].AccessConfigs[0].NatIp
+		}
+		if items[0].NetworkIp != nil {
+			return *items[0].NetworkIp
+		}
+		return ""
+	}).(pulumi.StringOutput)
 }
 
 func resolveVMProject(args VMArgs) pulumi.StringPtrInput {

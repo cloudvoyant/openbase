@@ -12,9 +12,9 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestVM(t *testing.T) {
-	t.Run("given gcp.VM specs", func(t *testing.T) {
-		t.Run("when created with defaults, then idle auto-shutdown is 30m, IAP SSH firewall is created, and template includes mise startup script", func(t *testing.T) {
+func TestVMDefaults(t *testing.T) {
+	t.Run("given gcp.VM with default idle shutdown, IAP SSH, and mise bootstrap", func(t *testing.T) {
+		t.Run("when created, then idle shutdown is 30m, IAP firewall exists, and template embeds mise startup script", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 			idleCh := make(chan int, 1)
@@ -48,41 +48,15 @@ func TestVM(t *testing.T) {
 
 			// Assert.
 			requireGCPNoErr(t, err)
-			if got := <-idleCh; got != gcp.DefaultVMIdleShutdownMinutes {
-				t.Fatalf("IdleShutdownMinutes = %d, want %d", got, gcp.DefaultVMIdleShutdownMinutes)
-			}
-			if got := <-sshUserCh; got != gcp.DefaultVMSSHUser {
-				t.Fatalf("SSHUser = %q, want %q", got, gcp.DefaultVMSSHUser)
-			}
-			if got := <-sshPortCh; got != gcp.DefaultVMSSHPort {
-				t.Fatalf("SSHPort = %d, want %d", got, gcp.DefaultVMSSHPort)
-			}
-			if got := <-tmplCh; !strings.Contains(got, "instanceTemplates/") {
-				t.Fatalf("InstanceTemplateSelfLink = %q", got)
-			}
-			mocks.assertCount(t, "gcp:serviceaccount/account:Account", 1)
-			mocks.assertCount(t, "gcp:projects/iAMMember:IAMMember", 1)
-			mocks.assertCount(t, "gcp:compute/firewall:Firewall", 1)
-			mocks.assertCount(t, "gcp:compute/instanceTemplate:InstanceTemplate", 1)
-			mocks.assertCount(t, "gcp:compute/instance:Instance", 0)
-
-			rec, ok := mocks.findFirst("gcp:compute/instanceTemplate:InstanceTemplate")
-			if !ok {
-				t.Fatal("missing InstanceTemplate")
-			}
-			meta := rec.inputs["metadata"].ObjectValue()
-			if got := meta["openbase-idle-shutdown-minutes"].StringValue(); got != "30" {
-				t.Fatalf("openbase-idle-shutdown-minutes = %q, want 30", got)
-			}
-			if got := meta["openbase-ca-pubkey"].StringValue(); !strings.Contains(got, "ssh-ed25519") {
-				t.Fatalf("openbase-ca-pubkey = %q", got)
-			}
-			if got := meta["startup-script"].StringValue(); !strings.Contains(got, "openbase-idle-watchdog") || !strings.Contains(got, "mise install") {
-				t.Fatalf("startup-script missing watchdog or mise install")
-			}
+			assertVMDefaultsOutputs(t, <-idleCh, <-sshUserCh, <-sshPortCh, <-tmplCh)
+			assertVMDefaultsResources(t, mocks)
 		})
+	})
+}
 
-		t.Run("when EnableDynamicRunner and ProvisionInstance are true, then runner SA IAM and concrete GCE instance are provisioned with InstanceHost output", func(t *testing.T) {
+func TestVMDynamicRunnerAndInstance(t *testing.T) {
+	t.Run("given gcp.VM with EnableDynamicRunner and ProvisionInstance", func(t *testing.T) {
+		t.Run("when created, then runner SA IAM and concrete GCE instance export InstanceHost", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 			hostCh := make(chan string, 1)
@@ -120,22 +94,66 @@ func TestVM(t *testing.T) {
 			mocks.assertCount(t, "gcp:projects/iAMMember:IAMMember", 3)
 			mocks.assertCount(t, "gcp:compute/instance:Instance", 1)
 		})
-
-		t.Run("when DiskSizeGB is negative, then NewVM rejects with ErrInvalidDiskSize", func(t *testing.T) {
-			// Arrange / Act.
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := gcp.NewVM(ctx, "bad", &gcp.VMArgs{
-					ProjectName: "difflab",
-					Environment: "dev",
-					DiskSizeGB:  -10,
-				})
-				return err
-			}, pulumi.WithMocks("difflab", "dev", newGCPMocks()))
-
-			// Assert.
-			if !errors.Is(err, gcp.ErrInvalidDiskSize) {
-				t.Fatalf("err = %v, want ErrInvalidDiskSize", err)
-			}
-		})
 	})
+}
+
+func TestVMValidation(t *testing.T) {
+	t.Run("given negative DiskSizeGB, when calling NewVM, then it rejects with ErrInvalidDiskSize", func(t *testing.T) {
+		// Arrange / Act.
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			_, err := gcp.NewVM(ctx, "bad", &gcp.VMArgs{
+				ProjectName: "difflab",
+				Environment: "dev",
+				DiskSizeGB:  -10,
+			})
+			return err
+		}, pulumi.WithMocks("difflab", "dev", newGCPMocks()))
+
+		// Assert.
+		if !errors.Is(err, gcp.ErrInvalidDiskSize) {
+			t.Fatalf("err = %v, want ErrInvalidDiskSize", err)
+		}
+	})
+}
+
+// Private helpers ------------------------------------------------------------
+
+func assertVMDefaultsOutputs(t *testing.T, idle int, sshUser string, sshPort int, tmpl string) {
+	t.Helper()
+	if idle != gcp.DefaultVMIdleShutdownMinutes {
+		t.Fatalf("IdleShutdownMinutes = %d, want %d", idle, gcp.DefaultVMIdleShutdownMinutes)
+	}
+	if sshUser != gcp.DefaultVMSSHUser {
+		t.Fatalf("SSHUser = %q, want %q", sshUser, gcp.DefaultVMSSHUser)
+	}
+	if sshPort != gcp.DefaultVMSSHPort {
+		t.Fatalf("SSHPort = %d, want %d", sshPort, gcp.DefaultVMSSHPort)
+	}
+	if !strings.Contains(tmpl, "instanceTemplates/") {
+		t.Fatalf("InstanceTemplateSelfLink = %q", tmpl)
+	}
+}
+
+func assertVMDefaultsResources(t *testing.T, mocks *gcpMocks) {
+	t.Helper()
+	mocks.assertCount(t, "gcp:serviceaccount/account:Account", 1)
+	mocks.assertCount(t, "gcp:projects/iAMMember:IAMMember", 1)
+	mocks.assertCount(t, "gcp:compute/firewall:Firewall", 1)
+	mocks.assertCount(t, "gcp:compute/instanceTemplate:InstanceTemplate", 1)
+	mocks.assertCount(t, "gcp:compute/instance:Instance", 0)
+
+	rec, ok := mocks.findFirst("gcp:compute/instanceTemplate:InstanceTemplate")
+	if !ok {
+		t.Fatal("missing InstanceTemplate")
+	}
+	meta := rec.inputs["metadata"].ObjectValue()
+	if got := meta["openbase-idle-shutdown-minutes"].StringValue(); got != "30" {
+		t.Fatalf("openbase-idle-shutdown-minutes = %q, want 30", got)
+	}
+	if got := meta["openbase-ca-pubkey"].StringValue(); !strings.Contains(got, "ssh-ed25519") {
+		t.Fatalf("openbase-ca-pubkey = %q", got)
+	}
+	if got := meta["startup-script"].StringValue(); !strings.Contains(got, "openbase-idle-watchdog") || !strings.Contains(got, "mise install") {
+		t.Fatalf("startup-script missing watchdog or mise install")
+	}
 }
