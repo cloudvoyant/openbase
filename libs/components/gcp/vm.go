@@ -474,7 +474,8 @@ func provisionVMTemplate(
 		}
 	}
 	tmpl, err := compute.NewInstanceTemplate(ctx, name+"-template", &compute.InstanceTemplateArgs{
-		NamePrefix:  pulumi.String(boundedGCEIdent(meta.CanonicalName, "tmpl") + "-"),
+		// GCP InstanceTemplate names max out at 63 chars and NamePrefix appends a 26-char unique suffix (max prefix = 37 chars).
+		NamePrefix:  pulumi.String(core.BoundedName(meta.CanonicalName, 30) + "-tmpl-"),
 		Project:     cfg.gcpProject,
 		MachineType: pulumi.String(cfg.machineType),
 		Tags:        pulumi.StringArray{pulumi.String(cfg.sshTag)},
