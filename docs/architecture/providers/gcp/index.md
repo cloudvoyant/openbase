@@ -119,4 +119,5 @@ proj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
 - [Cloud Load Balancer](./cloud-load-balancer.md)
 - [Cloud Run Service](./cloud-run-service.md)
 - [GCS Bucket and OverlayFS](./bucket.md)
+- [Compute Engine VM](./vm.md)
 - [OpenBase Architecture Overview](../../index.md)

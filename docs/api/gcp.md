@@ -182,6 +182,51 @@ Outputs: `IPAddress`, `DnsAuthRecordName`, `DnsAuthRecordData`, `URLMask`.
 
 ---
 
+## `NewVM`
+
+```go
+func NewVM(ctx *pulumi.Context, name string, args *VMArgs, opts ...pulumi.ResourceOption) (*VM, error)
+func RenderVMStartupScript(sshUser string, idleMinutes int, extraScript string) string
+```
+
+Provisions a generic GCP Compute Engine VM primitive (`core.StatelessResource`) with a reusable `InstanceTemplate`, runtime service account (`roles/secretmanager.secretAccessor`), IAP SSH firewall, declarative `mise`/`fnox` bootstrap, Herdr-aware idle auto-shutdown watchdog, optional dynamic runner service account (`EnableDynamicRunner`), and optional static `compute.Instance` (`ProvisionInstance`).
+
+### `VMArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ProjectName` | `string` | No | Logical application/project name for resource naming and labels. |
+| `Repo` | `string` | No | Source repository identifier for labels. |
+| `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
+| `Zone` | `string` | No | GCE zone (defaults to `"us-central1-a"`). |
+| `Network` / `Subnetwork` | `string` / `pulumi.StringPtrInput` | No | VPC network (defaults to `"default"`) and optional subnetwork. |
+| `MachineType` | `string` | No | GCE machine type (defaults to `"e2-standard-2"`). |
+| `DiskSizeGB` / `DiskType` | `int` / `string` | No | Boot disk size in GiB (defaults to `30`) and type (defaults to `"pd-standard"`). |
+| `ImageFamily` | `pulumi.StringInput` | No | Source image or image family (defaults to `"debian-cloud/debian-12"`). |
+| `SSH` | `VMSSHConfig` | No | SSH user (`"openbase"`), port (`22`), `CAPublicKey`, `DisableIAP`, and `AllowedCIDRs`. |
+| `Idle` | `VMIdleConfig` | No | `ShutdownMinutes` (`nil` defaults to `30`; `<= 0` disables idle shutdown). |
+| `Bootstrap` | `VMBootstrapConfig` | No | `MiseToml`, `FnoxToml` (secret refs resolved via VM ADC), and `ExtraStartupScript`. |
+| `ProvisionInstance` | `bool` | No | Creates a concrete static `compute.Instance` in addition to the `InstanceTemplate`. |
+| `AssignExternalIP` | `*bool` | No | Assigns an ephemeral external IP (defaults to `true`). |
+| `EnableDynamicRunner` | `bool` | No | Provisions a runner SA with `roles/compute.instanceAdmin.v1` and `roles/iam.serviceAccountUser`. |
+| `ExtraLabels` | `map[string]string` | No | Additional GCP labels merged onto created resources. |
+
+### `VM` Outputs
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `InstanceTemplateSelfLink` | `pulumi.StringOutput` | Self-link of the reusable GCE `InstanceTemplate`. |
+| `ServiceAccountEmail` | `pulumi.StringOutput` | Runtime VM service account email (granted `roles/secretmanager.secretAccessor`). |
+| `RunnerServiceAccountEmail` | `pulumi.StringOutput` | Dynamic runner service account email (empty when `EnableDynamicRunner` is `false`). |
+| `InstanceName` / `InstanceHost` | `pulumi.StringOutput` | Static instance name and IP (empty when `ProvisionInstance` is `false`). |
+| `Zone` / `Network` / `ImageFamily` | `pulumi.StringOutput` | Effective placement and image configuration. |
+| `SSHUser` / `SSHPort` | `pulumi.StringOutput` / `pulumi.IntOutput` | Effective SSH login user and port. |
+| `IdleShutdownMinutes` | `pulumi.IntOutput` | Effective idle auto-shutdown timeout in minutes (`0` means disabled). |
+
+---
+
 ## `WIFBroker` & `NewFederatedIdentity`
 
 ```go
