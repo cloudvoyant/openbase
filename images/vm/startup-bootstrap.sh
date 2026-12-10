@@ -42,9 +42,9 @@ EOF
   systemctl reload ssh || systemctl reload sshd || true
 fi
 
-# Ensure base packages + mise + fnox exist.
+# Ensure minimal OS prerequisites to bootstrap mise (tools themselves are installed declaratively via mise.toml).
 if ! command -v curl >/dev/null 2>&1 || ! command -v git >/dev/null 2>&1; then
-  apt-get update -qq && apt-get install -y -qq curl git ca-certificates tmux jq
+  apt-get update -qq && apt-get install -y -qq curl git ca-certificates
 fi
 
 if [[ ! -x "${USER_HOME}/.local/bin/mise" ]] && ! command -v mise >/dev/null 2>&1; then
@@ -82,10 +82,13 @@ STATE_FILE="/var/run/openbase-last-active"
 THRESHOLD_MIN="${1:-30}"
 NOW="$(date +%s)"
 
+META_URL="http://metadata.google.internal/computeMetadata/v1/instance/attributes"
+ACTIVE_CHECK="$(curl -fsS -H "Metadata-Flavor: Google" "${META_URL}/openbase-idle-active-check" 2>/dev/null || true)"
+
 active=0
 if who | grep -q .; then active=1; fi
 if pgrep -x tmux >/dev/null 2>&1 && tmux list-clients 2>/dev/null | grep -q .; then active=1; fi
-if pgrep -f 'herdrcore|herdr' >/dev/null 2>&1; then active=1; fi
+if [[ -n "${ACTIVE_CHECK}" ]] && bash -c "${ACTIVE_CHECK}" >/dev/null 2>&1; then active=1; fi
 
 if (( active == 1 )) || [[ ! -f "${STATE_FILE}" ]]; then
   echo "${NOW}" > "${STATE_FILE}"

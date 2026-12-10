@@ -51,14 +51,16 @@ func TestGCPVM(t *testing.T) {
 			tmpl := describeGCEInstanceTemplate(t, gcpProject, templateName)
 
 			// Assert.
-			t.Run("then GCE template uses cost-effective defaults, Herdr idle watchdog, and ExtraStartupScript", func(t *testing.T) {
+			t.Run("then GCE template uses cost-effective defaults, default mise.toml, generic idle ActiveCheckCommand, and ExtraStartupScript", func(t *testing.T) {
 				require.Equal(t, "e2-standard-2", tmpl.Properties.MachineType)
 				require.NotEmpty(t, tmpl.Properties.Disks)
 				require.Equal(t, "pd-standard", tmpl.Properties.Disks[0].InitializeParams.DiskType)
 				require.Equal(t, "30", tmpl.Properties.Disks[0].InitializeParams.DiskSizeGb)
 				require.Equal(t, "v1", tmpl.Properties.Labels["openbase-revision"])
 				require.Equal(t, "30", tmpl.metadataValue("openbase-idle-shutdown-minutes"))
-				require.Contains(t, tmpl.metadataValue("startup-script"), `"agent_status":"working"`)
+				require.Equal(t, "test -f /var/run/job-active", tmpl.metadataValue("openbase-idle-active-check"))
+				require.Contains(t, tmpl.metadataValue("openbase-mise-toml"), "[tools]")
+				require.Contains(t, tmpl.metadataValue("startup-script"), "openbase-idle-active-check")
 				require.Contains(t, tmpl.metadataValue("startup-script"), "echo openbase-e2e-ready")
 			})
 

@@ -15,10 +15,13 @@ func main() {
 		if rev == "" {
 			rev = "v1"
 		}
-		vm, err := gcp.NewVM(ctx, "runner", &gcp.VMArgs{
+		tmpl, err := gcp.NewVMTemplate(ctx, "runner", &gcp.VMTemplateArgs{
 			ProjectName:         os.Getenv("OPENBASE_TEST_APP_PROJECT"),
 			GCPProject:          pulumi.String(gcpProject),
 			EnableDynamicRunner: true,
+			Idle: gcp.VMIdleConfig{
+				ActiveCheckCommand: pulumi.String("test -f /var/run/job-active"),
+			},
 			Bootstrap: gcp.VMBootstrapConfig{
 				ExtraStartupScript: pulumi.String("echo openbase-e2e-ready"),
 			},
@@ -27,13 +30,13 @@ func main() {
 		if err != nil {
 			return err
 		}
-		ctx.Export("instanceTemplateSelfLink", vm.InstanceTemplateSelfLink)
-		ctx.Export("serviceAccountEmail", vm.ServiceAccountEmail)
-		ctx.Export("runnerServiceAccountEmail", vm.RunnerServiceAccountEmail)
-		ctx.Export("zone", vm.Zone)
-		ctx.Export("sshUser", vm.SSHUser)
-		ctx.Export("sshPort", vm.SSHPort)
-		ctx.Export("idleShutdownMinutes", vm.IdleShutdownMinutes)
+		ctx.Export("instanceTemplateSelfLink", tmpl.InstanceTemplateSelfLink)
+		ctx.Export("serviceAccountEmail", tmpl.ServiceAccountEmail)
+		ctx.Export("runnerServiceAccountEmail", tmpl.RunnerServiceAccountEmail)
+		ctx.Export("zone", tmpl.Zone)
+		ctx.Export("sshUser", tmpl.SSHUser)
+		ctx.Export("sshPort", tmpl.SSHPort)
+		ctx.Export("idleShutdownMinutes", tmpl.IdleShutdownMinutes)
 		return nil
 	})
 }
