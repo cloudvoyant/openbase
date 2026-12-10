@@ -294,6 +294,17 @@ func provisionVMTemplateResources(ctx *pulumi.Context, name string, meta core.Re
 	res.SSHUser = pulumi.String(cfg.sshUser).ToStringOutput()
 	res.SSHPort = pulumi.Int(cfg.sshPort).ToIntOutput()
 	res.IdleShutdownMinutes = pulumi.Int(cfg.idleMinutes).ToIntOutput()
+
+	logGCPJSON(ctx, res, "INFO", "openbase.gcp.vm", "gcp.vm_template.configured", map[string]any{
+		"canonical_name":        meta.CanonicalName,
+		"environment":           string(meta.Environment),
+		"zone":                  cfg.zone,
+		"machine_type":          cfg.machineType,
+		"disk_size_gb":          cfg.diskSizeGB,
+		"disk_type":             cfg.diskType,
+		"idle_shutdown_minutes": cfg.idleMinutes,
+		"dynamic_runner":        args.EnableDynamicRunner,
+	})
 	return nil
 }
 

@@ -162,6 +162,13 @@ func provisionStatefulVM(ctx *pulumi.Context, name string, meta core.ResourceMet
 	res.SSHUser = tmpl.SSHUser
 	res.SSHPort = tmpl.SSHPort
 	res.IdleShutdownMinutes = tmpl.IdleShutdownMinutes
+
+	logGCPJSON(ctx, res, "INFO", "openbase.gcp.vm", "gcp.vm.configured", map[string]any{
+		"canonical_name": meta.CanonicalName,
+		"environment":    string(meta.Environment),
+		"zone":           cfg.zone,
+		"protected":      meta.Protected,
+	})
 	return nil
 }
 

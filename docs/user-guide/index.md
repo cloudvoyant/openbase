@@ -15,3 +15,4 @@ Task-oriented guides for configuring providers, setting up OpenBase across teams
 - [Defining Stateful Resources](./stateful-resources.md) — Configure `BranchFrom`, deletion protection, seeding, and custom data stores with `core.NewCustomStateful`.
 - [Managing Secrets](./secrets.md) — Wire explicit `Secrets` maps, GCP Secret Manager mounts, Vercel encrypted env vars, and zero-static-key OIDC/WIF federation.
 - [Testing OpenBase Components](./testing-components.md) — Write fast offline `pulumi.WithMocks` and `synthetic` tests alongside live sandbox E2E suites.
+- [Using Virtual Machines](./virtual-machines.md) — Provision stateless `gcp.NewVMTemplate` runners and stateful `gcp.NewVM` instances with declarative `mise` bootstrap and idle auto-shutdown.

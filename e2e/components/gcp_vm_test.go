@@ -68,6 +68,7 @@ func TestGCPVM(t *testing.T) {
 				require.NotEmpty(t, vmSA)
 				require.NotEmpty(t, runnerSA)
 				require.NotEqual(t, vmSA, runnerSA)
+				h.AssertLogEvent(t, "commands", "openbase.gcp.vm", "gcp.vm_template.configured")
 				h.LogEvent("INFO", "openbase.e2e.gcp", "e2e.gcp.vm.verified", map[string]any{
 					"template":  templateName,
 					"vm_sa":     vmSA,
