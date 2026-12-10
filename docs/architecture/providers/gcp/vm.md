@@ -43,7 +43,7 @@ flowchart LR
 
 - `libs/components/gcp/vm_template.go` + `vm_startup.sh` (`//go:embed`) own `NewVMTemplate`, `RenderVMStartupScript`, and GCP identifier bounding.
 - `libs/components/gcp/vm.go` owns stateful `NewVM` and `compute.Instance` provisioning.
-- `images/vm/build-image.sh` and `images/vm/startup-bootstrap.sh` build optional golden Debian 12 GCE images via `gcloud` without Packer.
+- `libs/components/gcp/images/build-image.sh` and `libs/components/gcp/images/startup-bootstrap.sh` build optional golden Debian 12 GCE images via `gcloud` without Packer.
 
 ### Defaults
 

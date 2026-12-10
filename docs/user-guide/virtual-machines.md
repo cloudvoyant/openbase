@@ -80,10 +80,10 @@ On `prod` and `stage` stacks, `gcp.NewVM` enables Pulumi `Protect` by default. S
 
 ## Optional golden images (no Packer)
 
-To speed up cold starts, bake a Debian 12 image with `mise` tools preinstalled using `images/vm/build-image.sh`, then pass the resulting image family to `ImageFamily`:
+To speed up cold starts, bake a Debian 12 image with `mise` tools preinstalled using `libs/components/gcp/images/build-image.sh`, then pass the resulting image family to `ImageFamily`:
 
 ```sh
-./images/vm/build-image.sh \
+./libs/components/gcp/images/build-image.sh \
   --project cloudvoyant-openbase \
   --zone us-central1-a \
   --family openbase-vm-v1 \

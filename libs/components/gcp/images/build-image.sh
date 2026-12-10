@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Build and publish a reusable GCE VM base image using gcloud (no Packer required).
 # Usage:
-#   ./images/vm/build-image.sh --project <gcp-project> --zone us-central1-a \
+#   ./libs/components/gcp/images/build-image.sh --project <gcp-project> --zone us-central1-a \
 #     --family openbase-vm-v1 [--mise-toml path/to/base-mise.toml]
 
 PROJECT=""
