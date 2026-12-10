@@ -47,7 +47,7 @@ jobs:
           command: plan
           flow: on-merge
           release: ${{ github.event_name == 'push' && 'auto' || 'none' }}
-          install-premise: build
+          install-premise: pre-built
       - name: Run the root hook once before matrix rows
         if: github.event_name == 'push' && steps.plan.outputs.mode == 'matrix'
         uses: cloudvoyant/premise@v0
@@ -76,7 +76,7 @@ jobs:
           command: flow
           flow: on-merge
           release: none
-          install-premise: build
+          install-premise: pre-built
           channel: stable
           version: ${{ needs.plan.outputs.version }}
           output-dir: ${{ runner.temp }}/premise-files
@@ -108,7 +108,7 @@ jobs:
           command: flow-matrix
           flow: on-merge
           release: none
-          install-premise: build
+          install-premise: pre-built
           project: ${{ matrix.project }}
           platform: ${{ matrix.platform }}
           skip-root: true
@@ -190,7 +190,7 @@ jobs:
           command: release
           flow: on-merge
           release: none
-          install-premise: build
+          install-premise: pre-built
           channel: stable
           version: ${{ needs.plan.outputs.version }}
           files-dir: ${{ needs.plan.outputs.native == 'true' && format('{0}/premise-files', runner.temp) || '' }}
@@ -216,7 +216,7 @@ jobs:
           command: packages
           flow: on-merge
           release: none
-          install-premise: build
+          install-premise: pre-built
           channel: stable
           version: ${{ needs.publish-release.outputs.version }}
 
