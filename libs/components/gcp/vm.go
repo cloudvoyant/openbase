@@ -22,9 +22,11 @@ const (
 	// DefaultVMZone is the default GCE zone for OpenBase VMs.
 	DefaultVMZone = "us-central1-a"
 	// DefaultVMMachineType is the default GCE machine type for OpenBase VMs.
-	DefaultVMMachineType = "e2-standard-4"
+	DefaultVMMachineType = "e2-standard-2"
 	// DefaultVMDiskSizeGB is the default boot disk size in GiB.
-	DefaultVMDiskSizeGB = 50
+	DefaultVMDiskSizeGB = 30
+	// DefaultVMDiskType is the default GCE persistent disk type (cost-effective standard PD).
+	DefaultVMDiskType = "pd-standard"
 	// DefaultVMImage is the fallback GCE base image when ImageFamily is unset.
 	DefaultVMImage = "debian-cloud/debian-12"
 	// DefaultVMIdleShutdownMinutes is the default idle auto-shutdown timeout in minutes.
@@ -88,10 +90,12 @@ type VMArgs struct {
 	Network string
 	// Subnetwork optionally selects a VPC subnetwork.
 	Subnetwork pulumi.StringPtrInput
-	// MachineType is the GCE machine type (defaults to "e2-standard-4").
+	// MachineType is the GCE machine type (defaults to "e2-standard-2").
 	MachineType string
-	// DiskSizeGB is the boot disk size in GiB (defaults to 50).
+	// DiskSizeGB is the boot disk size in GiB (defaults to 30).
 	DiskSizeGB int
+	// DiskType is the GCE boot disk type (defaults to "pd-standard").
+	DiskType string
 	// ImageFamily selects a GCE image family (defaults to debian-cloud/debian-12 when empty).
 	ImageFamily pulumi.StringInput
 	// SSH configures easy SSH access, TrustedUserCAKeys, and firewall rules.
@@ -234,8 +238,11 @@ STATE="/var/run/openbase-last-active"
 NOW="$(date +%s)"
 active=0
 if who | grep -q .; then active=1; fi
-if pgrep -x tmux >/dev/null 2>&1 && tmux list-clients 2>/dev/null | grep -q .; then active=1; fi
-if pgrep -f 'herdrcore|herdr' >/dev/null 2>&1; then active=1; fi
+if pgrep -x tmux >/dev/null 2>&1; then
+  if tmux list-clients 2>/dev/null | grep -q .; then active=1; fi
+  if tmux list-panes -a -F '#{pane_current_command}' 2>/dev/null | grep -qvE '^(bash|zsh|sh|fish)$'; then active=1; fi
+fi
+if command -v herdr >/dev/null 2>&1 && herdr agent list 2>/dev/null | grep -q '"agent_status":"working"'; then active=1; fi
 if (( active == 1 )) || [[ ! -f "${STATE}" ]]; then echo "${NOW}" > "${STATE}"; exit 0; fi
 if (( NOW - $(cat "${STATE}") >= ${1:-30} * 60 )); then systemctl poweroff; fi
 WATCHDOG
@@ -261,6 +268,7 @@ type resolvedVMConfig struct {
 	network          string
 	machineType      string
 	diskSizeGB       int
+	diskType         string
 	sshUser          string
 	sshPort          int
 	idleMinutes      int
@@ -296,6 +304,7 @@ func resolveVMConfig(meta core.ResourceMeta, args VMArgs) resolvedVMConfig {
 		network:          defaultStr(args.Network, "default"),
 		machineType:      defaultStr(args.MachineType, DefaultVMMachineType),
 		diskSizeGB:       diskSizeGB,
+		diskType:         defaultStr(args.DiskType, DefaultVMDiskType),
 		sshUser:          sshUser,
 		sshPort:          sshPort,
 		idleMinutes:      idleMinutes,
@@ -487,6 +496,7 @@ func provisionVMTemplate(
 				AutoDelete:  pulumi.Bool(true),
 				Boot:        pulumi.Bool(true),
 				DiskSizeGb:  pulumi.Int(cfg.diskSizeGB),
+				DiskType:    pulumi.String(cfg.diskType),
 			},
 		},
 		NetworkInterfaces: compute.InstanceTemplateNetworkInterfaceArray{
