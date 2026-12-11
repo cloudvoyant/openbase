@@ -51,8 +51,12 @@ else
       RUN_REGEX='^TestCoreLifecycle$'
       NEEDS_LIVE="0"
       ;;
-    gcp|gcp_bucket|gcp_cloud_run)
-      RUN_REGEX='^TestGCP(Bucket|CloudRunService)$'
+    gcp|gcp_bucket|gcp_cloud_run|gcp_vm)
+      if [ "$NORM" = "gcp_vm" ]; then
+        RUN_REGEX='^TestGCPVM$'
+      else
+        RUN_REGEX='^TestGCP(Bucket|CloudRunService|VM)$'
+      fi
       ;;
     neon|neon_database)
       RUN_REGEX='^TestNeonDatabase$'

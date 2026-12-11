@@ -13,6 +13,7 @@ Stateless resources represent compute, routing, and identity bindings that hold 
 | --- | --- | --- |
 | `gcp.NewCloudRunService` | `libs/components/gcp` | Cloud Run v2 container, bounded service account, Secret Manager mounts, IAM links |
 | `gcp.NewCloudLoadBalancer` | `libs/components/gcp` | Global HTTPS Load Balancer + Serverless NEG wildcard routing |
+| `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA |
 | `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, environment variables, preview/custom domain aliases |
 | `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing and callback/logout URLs |
 

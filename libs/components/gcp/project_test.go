@@ -150,6 +150,19 @@ func populateGCPMockOutputs(a pulumi.MockResourceArgs, outs resource.PropertyMap
 		outs["uri"] = resource.NewStringProperty("https://" + a.Name + ".a.run.app")
 	case "gcp:storage/bucket:Bucket":
 		outs["url"] = resource.NewStringProperty("gs://" + outs["name"].StringValue())
+	case "gcp:compute/instanceTemplate:InstanceTemplate":
+		outs["selfLink"] = resource.NewStringProperty("https://www.googleapis.com/compute/v1/projects/cloudvoyant-openbase/global/instanceTemplates/" + a.Name)
+	case "gcp:compute/instance:Instance":
+		outs["networkInterfaces"] = resource.NewArrayProperty([]resource.PropertyValue{
+			resource.NewObjectProperty(resource.PropertyMap{
+				"networkIp": resource.NewStringProperty("10.128.0.10"),
+				"accessConfigs": resource.NewArrayProperty([]resource.PropertyValue{
+					resource.NewObjectProperty(resource.PropertyMap{
+						"natIp": resource.NewStringProperty("34.120.0.10"),
+					}),
+				}),
+			}),
+		})
 	case "gcp:iam/workloadIdentityPool:WorkloadIdentityPool":
 		poolID := outs["workloadIdentityPoolId"].StringValue()
 		outs["name"] = resource.NewStringProperty("projects/123456/locations/global/workloadIdentityPools/" + poolID)
