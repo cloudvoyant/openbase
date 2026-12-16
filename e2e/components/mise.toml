@@ -302,6 +302,10 @@ run = "mise run //e2e/components:e2e apps"
 description = "Run all live cloud E2E suites across GCP, Neon, Kinde, Vercel, Links, and full-stack apps"
 run = "mise run //e2e/components:e2e"
 
+[tasks.test]
+description = "Compile E2E suite and run offline core lifecycle tests"
+run = "go test . -run '^TestCoreLifecycle$' -count=1 -v"
+
 [tasks.lint]
 run = "golangci-lint run"
 
