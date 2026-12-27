@@ -66,7 +66,7 @@ func TestVercelBlobStore(t *testing.T) {
 
 			// Re-run pulumi up on preview-pr-1 to confirm AfterCreate hook does not clobber preview edits.
 			h.Pulumi(t, nil, "up", "--stack", "preview-pr-1", "--yes", "--non-interactive", "--skip-preview")
-			afterUpdate, afterStatus := getVercelBlobRaw(t, prevBaseURL, prevToken, "seed.txt")
+			afterUpdate, afterStatus := waitForVercelBlobContent(t, prevBaseURL, prevToken, "seed.txt", "preview-override", 75*time.Second)
 			devSeedAfter, devSeedStatus := getVercelBlobRaw(t, devBaseURL, devToken, "seed.txt")
 			_, devDeltaStatus := getVercelBlobRaw(t, devBaseURL, devToken, "preview-only.txt")
 

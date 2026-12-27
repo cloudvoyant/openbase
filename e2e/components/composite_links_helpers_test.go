@@ -82,9 +82,9 @@ func runLinksFullstackComposite(t *testing.T) {
 					assertEqualStr(t, "Cloud Run raw Pulumi secret", payload.CloudRun.RawSecretValue, "raw-pulumi-partner-v1")
 				})
 
-				t.Run("then Vercel reads both the dev BranchFrom overlay bucket and the remote shared-assets bucket from openbaseManifest", func(t *testing.T) {
-					assertEqualStr(t, "GCS overlay fallback bucket", payload.GCSOverlay.SourceBucket, devBucket)
-					assertEqualStr(t, "GCS overlay fallback payload", payload.GCSOverlay.Payload, "seeded-in-dev")
+				t.Run("then Vercel reads both the dev BranchFrom seeded preview bucket and the remote shared-assets bucket from openbaseManifest", func(t *testing.T) {
+					assertEqualStr(t, "GCS seeded preview bucket", payload.GCSOverlay.SourceBucket, previewBucket)
+					assertEqualStr(t, "GCS seeded preview payload", payload.GCSOverlay.Payload, "seeded-in-dev")
 					assertEqualStr(t, "remote shared-assets bucket", payload.SharedAsset.SourceBucket, sharedAssetsBucket)
 					assertEqualStr(t, "remote shared-assets payload", payload.SharedAsset.Payload, "shared-manifest-asset")
 				})

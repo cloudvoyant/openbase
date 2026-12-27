@@ -75,7 +75,7 @@ func TestKindeOidcApp(t *testing.T) {
 
 		t.Run("when planning, then preview plans the updated callback path cleanly", func(t *testing.T) {
 			// Arrange / Act.
-			planOut := h.Pulumi(t, []string{"OPENBASE_TEST_REVISION=v2"}, "preview", "--stack", "dev")
+			planOut := h.Pulumi(t, []string{"OPENBASE_TEST_REVISION=v2"}, "preview", "--stack", "dev", "--show-sames")
 			h.WriteArtifact(t, "update-plan.txt", planOut)
 
 			// Assert.

@@ -17,7 +17,7 @@ func main() {
 		}
 		suspend := 300
 		if os.Getenv("OPENBASE_TEST_REVISION") == "v2" {
-			suspend = 180
+			suspend = 600
 		}
 		_, err = neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 			ProjectName:    os.Getenv("OPENBASE_TEST_APP_PROJECT"),

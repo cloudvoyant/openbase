@@ -480,9 +480,10 @@ func putVercelBlobRaw(t *testing.T, rwToken, key string, data []byte, contentTyp
 
 func getVercelBlobRaw(t *testing.T, baseURL, rwToken, key string) ([]byte, int) {
 	t.Helper()
-	target := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(key, "/")
+	target := fmt.Sprintf("%s/%s?cb=%d", strings.TrimRight(baseURL, "/"), strings.TrimLeft(key, "/"), time.Now().UnixNano())
 	req, err := http.NewRequest(http.MethodGet, target, nil)
 	require.NoError(t, err)
+	req.Header.Set("Cache-Control", "no-cache")
 	if rwToken != "" {
 		req.Header.Set("Authorization", "Bearer "+rwToken)
 	}
@@ -491,6 +492,23 @@ func getVercelBlobRaw(t *testing.T, baseURL, rwToken, key string) ([]byte, int) 
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(resp.Body)
 	return raw, resp.StatusCode
+}
+
+func waitForVercelBlobContent(t *testing.T, baseURL, rwToken, key, want string, timeout time.Duration) ([]byte, int) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var lastBody []byte
+	var lastStatus int
+	for {
+		lastBody, lastStatus = getVercelBlobRaw(t, baseURL, rwToken, key)
+		if lastStatus == http.StatusOK && string(lastBody) == want {
+			return lastBody, lastStatus
+		}
+		if time.Now().After(deadline) {
+			return lastBody, lastStatus
+		}
+		time.Sleep(3 * time.Second)
+	}
 }
 
 func purgeVercelStoreBlobs(rwToken string) {
