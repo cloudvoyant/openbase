@@ -81,6 +81,28 @@ fi
 exec mise run //e2e/components:e2e:cleanup
 '''
 
+[tasks."e2e:sweep"]
+description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase via based sweep"
+usage = '''
+flag "--dry-run" help="List expired E2E resources without deleting them"
+flag "--json" help="Emit structured JSON report"
+option "--gcp-project <project>" help="Target sandbox GCP project (default: cloudvoyant-openbase)"
+'''
+run = '''
+set -eu
+set -- run ./apps/based sweep
+if [ "${usage_dry_run:-false}" = "true" ]; then
+  set -- "$@" --dry-run
+fi
+if [ "${usage_json:-false}" = "true" ]; then
+  set -- "$@" --json
+fi
+if [ -n "${usage_gcp_project:-}" ]; then
+  set -- "$@" --gcp-project "$usage_gcp_project"
+fi
+exec go "$@"
+'''
+
 [tasks."e2e:offline"]
 description = "Run offline standalone consumer and based CLI E2E suites without cloud credentials"
 run = [
@@ -97,8 +119,12 @@ description = "Run components E2E suite"
 run = "mise run //e2e/components:e2e"
 
 [tasks."e2e:gcp"]
-description = "Run live GCP Bucket and CloudRunService E2E suites"
+description = "Run live GCP Bucket, CloudRunService, VM, and GKE E2E suites"
 run = "mise run //e2e/components:e2e:gcp"
+
+[tasks."e2e:gke"]
+description = "Run live GKE + K8s E2E suite on cloudvoyant-openbase using smallest Spot instances"
+run = "mise run //e2e/components:e2e:gke"
 
 [tasks."e2e:neon"]
 description = "Run live Neon Database E2E suite"

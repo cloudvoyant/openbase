@@ -1,0 +1,53 @@
+name: Sandbox Orphan Reaper
+
+"on":
+  schedule:
+    # Hourly sweep of expired openbase-e2e=true resources in cloudvoyant-openbase.
+    - cron: "0 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Preview expired resources without deleting them"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: openbase-e2e-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v2
+        with:
+          install: true
+
+      - name: Authenticate to cloudvoyant-openbase via GCP Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_E2E_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_E2E_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK
+        uses: google-github-actions/setup-gcloud@v2
+
+      - name: Run based sweep against cloudvoyant-openbase
+        run: |
+          if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
+            go run ./apps/based sweep --gcp-project cloudvoyant-openbase --dry-run
+          else
+            go run ./apps/based sweep --gcp-project cloudvoyant-openbase
+          fi

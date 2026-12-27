@@ -1,0 +1,96 @@
+name: Live Sandbox E2E
+
+"on":
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "E2E suite target (all, gcp_gke, gcp, k8s, neon, kinde, vercel, apps)"
+        required: false
+        default: "gcp_gke"
+        type: choice
+        options:
+          - gcp_gke
+          - gcp
+          - k8s
+          - neon
+          - kinde
+          - vercel
+          - apps
+          - all
+  schedule:
+    # Weekly Sunday 06:00 UTC drift verification against cloudvoyant-openbase.
+    - cron: "0 6 * * 0"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: openbase-live-e2e-${{ github.event.inputs.suite || 'gcp_gke' }}
+  cancel-in-progress: false
+
+jobs:
+  live-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      GOWORK: "off"
+      OPENBASE_TEST_GCP_PROJECT: "cloudvoyant-openbase"
+      GOOGLE_PROJECT: "cloudvoyant-openbase"
+      OPENBASE_TEST_LIVE: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@v2
+        with:
+          install: true
+
+      - name: Authenticate to cloudvoyant-openbase via GCP Workload Identity
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_E2E_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_E2E_SERVICE_ACCOUNT }}
+
+      - name: Set up Google Cloud SDK and gke-gcloud-auth-plugin
+        uses: google-github-actions/setup-gcloud@v2
+        with:
+          install_components: "gke-gcloud-auth-plugin,kubectl"
+
+      - name: Run live sandbox E2E suite
+        env:
+          NEON_API_KEY: ${{ secrets.E2E_NEON_API_KEY }}
+          VERCEL_TOKEN: ${{ secrets.E2E_VERCEL_TOKEN }}
+          KINDE_NONPROD_TENANT_DOMAIN: ${{ vars.E2E_KINDE_NONPROD_TENANT_DOMAIN }}
+          KINDE_NONPROD_M2M_CLIENT_ID: ${{ secrets.E2E_KINDE_NONPROD_M2M_CLIENT_ID }}
+          KINDE_NONPROD_M2M_CLIENT_SECRET: ${{ secrets.E2E_KINDE_NONPROD_M2M_CLIENT_SECRET }}
+          KINDE_PROD_TENANT_DOMAIN: ${{ vars.E2E_KINDE_PROD_TENANT_DOMAIN }}
+          KINDE_PROD_M2M_CLIENT_ID: ${{ secrets.E2E_KINDE_PROD_M2M_CLIENT_ID }}
+          KINDE_PROD_M2M_CLIENT_SECRET: ${{ secrets.E2E_KINDE_PROD_M2M_CLIENT_SECRET }}
+          AGENTMAIL_API_KEY: ${{ secrets.E2E_AGENTMAIL_API_KEY }}
+          E2E_P1_EMAIL: ${{ vars.E2E_P1_EMAIL }}
+        run: |
+          SUITE="${{ github.event.inputs.suite || 'gcp_gke' }}"
+          if [ "$SUITE" = "all" ]; then
+            mise run e2e:live
+          else
+            mise run e2e "$SUITE"
+          fi
+
+      - name: Sweep any expired openbase-e2e resources on exit
+        if: always()
+        run: go run ./apps/based sweep --gcp-project cloudvoyant-openbase
+
+      - name: Upload redacted E2E logs and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-outputs-${{ github.event.inputs.suite || 'gcp_gke' }}
+          path: |
+            e2e/outputs/components/*/*.log
+            e2e/outputs/components/*/*.pretty.log
+            e2e/outputs/components/*/*.txt
+            e2e/outputs/components/*/*.json
+          if-no-files-found: ignore
+          retention-days: 7

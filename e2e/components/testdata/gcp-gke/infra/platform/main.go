@@ -1,0 +1,100 @@
+package main
+
+import (
+	"os"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/cloudvoyant/openbase/libs/components/gcp"
+	"github.com/cloudvoyant/openbase/libs/components/k8s"
+)
+
+func main() {
+	pulumi.Run(func(ctx *pulumi.Context) error {
+		gcpProject := os.Getenv("OPENBASE_TEST_GCP_PROJECT")
+		gcpProjectNumber := os.Getenv("OPENBASE_TEST_GCP_PROJECT_NUMBER")
+		runID := os.Getenv("OPENBASE_E2E_RUN")
+		expiresAt := os.Getenv("OPENBASE_E2E_EXPIRES_AT")
+		zone := envOr("OPENBASE_E2E_GKE_ZONE", gcp.DefaultGKEZone)
+
+		ttlLabels := map[string]string{
+			"openbase-e2e":        "true",
+			"openbase-e2e-run":    runID,
+			"openbase-expires-at": expiresAt,
+		}
+
+		acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+			Org:              runID,
+			GCPProject:       pulumi.String(gcpProject),
+			GCPProjectNumber: gcpProjectNumber,
+			Location:         zone[:len(zone)-2],
+			BaseDomain:       "localtest.me",
+			SkipKeyRing:      true,
+			ExtraLabels:      ttlLabels,
+		})
+		if err != nil {
+			return err
+		}
+
+		gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
+			Org:                runID,
+			Account:            acc,
+			Zone:               zone,
+			AppNodeMachineType: "e2-medium",
+			AppMinNodes:        1,
+			AppMaxNodes:        1,
+			AppUseSpot:         true,
+			NodeDiskType:       "pd-standard",
+			NodeDiskSizeGB:     30,
+			SandboxMachineType: "e2-standard-2",
+			SandboxMaxNodes:    1,
+			EnableGVisorPool:   true,
+			ExtraLabels:        ttlLabels,
+		})
+		if err != nil {
+			return err
+		}
+
+		// Register k8s.Cluster when OPENBASE_E2E_WIRE_K8S=1 (after platform add-ons are installed on the fresh GKE cluster).
+		if os.Getenv("OPENBASE_E2E_WIRE_K8S") == "1" {
+			cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
+				Org:                  runID,
+				BaseDomain:           pulumi.String("localtest.me"),
+				DefaultCPURequest:    "50m",
+				DefaultMemoryRequest: "64Mi",
+				DefaultCPULimit:      "500m",
+				DefaultMemoryLimit:   "256Mi",
+				InternalAuth: &k8s.EdgeAuthConfig{
+					OIDCIssuerURL:    pulumi.String(os.Getenv("OPENBASE_E2E_OIDC_ISSUER")),
+					OIDCClientID:     pulumi.String("openbase-staff-client"),
+					OIDCClientSecret: pulumi.String("openbase-staff-secret"),
+					BypassHeaderName: k8s.DefaultBypassHeaderName,
+					BypassSecret:     pulumi.String(os.Getenv("OPENBASE_E2E_BYPASS_SECRET")),
+				},
+			}))
+			if err != nil {
+				return err
+			}
+			ctx.Export("clusterId", cl.ClusterID)
+			ctx.Export("publicGatewayName", cl.PublicGatewayName)
+			ctx.Export("gatewayNamespace", cl.GatewayNamespace)
+			ctx.Export("protectionBypassSecret", cl.ProtectionBypassSecret)
+		}
+
+		ctx.Export("clusterName", gke.ClusterName)
+		ctx.Export("zone", gke.Zone)
+		ctx.Export("region", gke.Region)
+		ctx.Export("networkName", gke.NetworkName)
+		ctx.Export("subnetworkName", gke.SubnetworkName)
+		ctx.Export("workloadIdentityPool", gke.WorkloadIdentityPool)
+		ctx.Export("kubeconfig", gke.Kubeconfig)
+		return nil
+	})
+}
+
+func envOr(k, fallback string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return fallback
+}

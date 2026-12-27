@@ -601,3 +601,66 @@ func assertVercelStatus(t *testing.T, targetURL string, want int) {
 	t.Helper()
 	_ = vercelGET(t, targetURL, want)
 }
+
+func waitGCPForwardingRulesAndDisksCleared(t *testing.T, gcpProject, runID string, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		fwds := strings.TrimSpace(runCommand(
+			t, repositoryRoot(t),
+			"gcloud", "compute", "forwarding-rules", "list",
+			"--project="+gcpProject,
+			"--filter=description~"+runID+" OR labels.openbase-e2e-run="+runID,
+			"--format=value(name)",
+		))
+		disks := strings.TrimSpace(runCommand(
+			t, repositoryRoot(t),
+			"gcloud", "compute", "disks", "list",
+			"--project="+gcpProject,
+			"--filter=labels.openbase-e2e-run="+runID,
+			"--format=value(name)",
+		))
+		if fwds == "" && disks == "" {
+			return
+		}
+		time.Sleep(10 * time.Second)
+	}
+	t.Errorf("timed out waiting for GCP forwarding rules and disks for run %s to deprovision before GKE cluster destroy", runID)
+}
+
+func assertGKEOrphansAbsent(t *testing.T, gcpProject, runID, networkName string) string {
+	t.Helper()
+	type check struct {
+		label string
+		args  []string
+	}
+	checks := []check{
+		{
+			label: "clusters",
+			args:  []string{"container", "clusters", "list", "--project=" + gcpProject, "--filter=resourceLabels.openbase-e2e-run=" + runID, "--format=json"},
+		},
+		{
+			label: "forwarding_rules",
+			args:  []string{"compute", "forwarding-rules", "list", "--project=" + gcpProject, "--filter=description~" + runID + " OR labels.openbase-e2e-run=" + runID, "--format=json"},
+		},
+		{
+			label: "addresses",
+			args:  []string{"compute", "addresses", "list", "--project=" + gcpProject, "--filter=description~" + runID + " OR labels.openbase-e2e-run=" + runID, "--format=json"},
+		},
+		{
+			label: "disks",
+			args:  []string{"compute", "disks", "list", "--project=" + gcpProject, "--filter=labels.openbase-e2e-run=" + runID, "--format=json"},
+		},
+		{
+			label: "networks",
+			args:  []string{"compute", "networks", "list", "--project=" + gcpProject, "--filter=name=" + networkName, "--format=json"},
+		},
+	}
+	var transcript strings.Builder
+	for _, c := range checks {
+		raw := strings.TrimSpace(runCommand(t, repositoryRoot(t), "gcloud", c.args...))
+		fmt.Fprintf(&transcript, "$ gcloud %s\n%s\n", strings.Join(c.args, " "), raw)
+		require.Equal(t, "[]", raw, "expected zero orphan %s for run %s in %s, got:\n%s", c.label, runID, gcpProject, raw)
+	}
+	return transcript.String()
+}
