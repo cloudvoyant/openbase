@@ -24,14 +24,32 @@ flowchart LR
   Cluster -->|"k8s.LookupCluster(plat, alias)"| Pool
 ```
 
-## 1. Register a cluster in `infra/platform`
+## 1. Provision GKE (`gcp.NewGKECluster`) or register any cluster (`k8s.NewCluster`)
 
-Register your cluster once in `infra/platform/main.go`. `k8s.NewCluster` configures the Pulumi Kubernetes provider, provisions `PublicGateway` (and an optional separate `InternalGateway`), stores org-wide CPU/memory request defaults (`LimitRange`), and publishes cluster-default `InternalAuth` (`oidc`, `jwt`, and `x-openbase-protection-bypass`):
+On Google Cloud, provision a dedicated `$0/mo` custom VPC, zonal GKE Standard cluster (free control-plane tier), GKE Cost Allocation, `50 GB pd-standard` boot disks, Workload Identity Federation, scale-to-zero Spot gVisor sandbox pool, and optional keyless ACME Cloud DNS challenge zone in `infra/platform/main.go`:
 
 ```go
-cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+gkeCluster, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
+	Account:         gcpAcc,
+	Zone:            "us-east1-b",
+	ACMEDNSZoneName: "acme.gcp.cloudvoyant.io",
+	AppPool: &gcp.GKENodePoolConfig{
+		MachineType: "e2-standard-4",
+		MinNodes:    1,
+		MaxNodes:    3,
+	},
+	SandboxPool: &gcp.GKENodePoolConfig{
+		MachineType: "e2-standard-4",
+		MaxNodes:    4,
+	},
+}, pulumi.Protect(true))
+```
+
+Then register `k8s.NewCluster` (either using `gkeCluster.K8sClusterArgs(...)` or passing any external cluster kubeconfig) to configure `PublicGateway`, optional `InternalGateway`, org-wide CPU/memory `LimitRange` defaults, and cluster-default `InternalAuth` (`oidc`, `jwt`, and `x-openbase-protection-bypass`):
+
+```go
+cluster, err := k8s.NewCluster(ctx, "k8s", gkeCluster.K8sClusterArgs(&k8s.ClusterArgs{
 	Org:        "cloudvoyant",
-	Kubeconfig: cfg.RequireSecret("kubeconfig"),
 	BaseDomain: pulumi.String("based.cloudvoyant.io"),
 	Gateway: &k8s.GatewayConfig{
 		TLSClusterIssuer: "letsencrypt-dns",
@@ -49,7 +67,7 @@ cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 			HeaderName: "x-openbase-protection-bypass",
 		},
 	},
-})
+}))
 ```
 
 - **Bypass secret:** If `InternalAuth.Bypass.Secret` is omitted, OpenBase generates a persistent 32-character secret via `pulumi-random` and exports it as `protectionBypassSecret` in `openbaseManifest`.
