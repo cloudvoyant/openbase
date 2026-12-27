@@ -5,7 +5,7 @@ order: 2
 
 # Configuring Providers
 
-OpenBase wraps four cloud and SaaS Pulumi providers: **Google Cloud Platform (`gcp`)**, **Vercel (`vercel`)**, **Neon (`neon`)**, and **Kinde (`kinde`)**. Each provider authenticates through standard environment variables or Pulumi stack config before you run `pulumi preview` or `pulumi up`.
+OpenBase wraps five cloud, SaaS, and container Pulumi providers: **Google Cloud Platform (`gcp`)**, **Vercel (`vercel`)**, **Neon (`neon`)**, **Kinde (`kinde`)**, and **Kubernetes (`k8s`)**. Each provider authenticates through standard environment variables, kubeconfigs, or Pulumi stack config before you run `pulumi preview` or `pulumi up`.
 
 ## Quick reference
 
@@ -15,6 +15,7 @@ OpenBase wraps four cloud and SaaS Pulumi providers: **Google Cloud Platform (`g
 | **Vercel** | `VERCEL_API_TOKEN` (also falls back to `VERCEL_TOKEN`) | `vercel:apiToken` (secret) | Create a team-scoped token in Vercel Account Settings → Tokens. |
 | **Neon** | `NEON_API_KEY` | `neon:apiKey` (secret) | Organization or personal API key from Neon Console → Account Settings → API keys. |
 | **Kinde** | Passed into `kinde.AccountArgs.Environments` (commonly via `KINDE_NONPROD_*` / `KINDE_PROD_*` or Pulumi secrets) | `kindeNonProdClientId`, `kindeNonProdClientSecret`, `kindeProdClientId`, `kindeProdClientSecret` | Requires separate M2M Management API credentials for `NonProd` and `Prod` Kinde environments. |
+| **Kubernetes** | `KUBECONFIG` (or kubeconfig passed to `k8s.ClusterArgs.Kubeconfig`) | `k8sKubeconfig` (secret) | Works with any CNCF cluster (GKE, EKS, AKS, k3s, or local `kind`) running Envoy Gateway, Knative Serving, and `agent-sandbox`. |
 
 ## Google Cloud Platform (`gcp`)
 
@@ -112,6 +113,25 @@ kindeAcc, err := kinde.NewAccount(ctx, "kinde", &kinde.AccountArgs{
 	},
 })
 ```
+
+## Kubernetes (`k8s`)
+
+Register one shared cluster or multiple named clusters (`"k8s-nonprod"`, `"k8s-prod"`) in `infra/platform/main.go` using `k8s.NewCluster`:
+
+```go
+k8sCluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+	Org:        "acme",
+	Kubeconfig: cfg.RequireSecret("k8sKubeconfig"),
+	BaseDomain: pulumi.String("gcp.acme.io"),
+	InternalAuth: &k8s.EdgeAuthConfig{
+		OIDCIssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
+		OIDCClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
+		OIDCClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
+	},
+})
+```
+
+See [Deploying on Kubernetes](./kubernetes.md) for Gateway, Knative Serving, `agent-sandbox`, and multi-cluster setup.
 
 ## Pulumi state backend
 

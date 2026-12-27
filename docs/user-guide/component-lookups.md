@@ -25,6 +25,7 @@ gcpAcc := gcp.LookupAccount(plat, "gcp")
 vercelAcc := vercel.LookupAccount(plat, "vercel")
 neonAcc := neon.LookupAccount(plat, "neon")
 kindeAcc := kinde.LookupAccount(plat, "kinde")
+cluster := k8s.LookupCluster(plat, "k8s") // or k8s.LookupCluster(plat, "k8s-prod")
 ```
 
 - **Default stack reference:** `<org>/platform/platform` (using `ctx.Organization()`, or `organization` on self-hosted GCS/filestate backends).
@@ -87,9 +88,24 @@ billingEnv, err := openbase.LookupEnv(ctx, "billing-api",
 
 `LookupEnv` rejects invalid project identifiers (`core.ErrInvalidIdentifier`) and rejects `WithEnv("shared")` (`core.ErrInvalidEnvironment`; use `LookupShared` for shared stacks).
 
-## 5. Look up cross-stack resources for `Links` (`<pkg>.Lookup<Resource>`)
+## 5. Look up cross-stack resources and Kubernetes services for `Links` (`<pkg>.Lookup<Resource>`)
 
-To link a resource exported by `infra/shared` or by another project's environment stack resolved via `LookupEnv`, use the provider's typed lookup helper:
+To link a Kubernetes service from another project's environment stack resolved via `openbase.LookupEnv`, use `k8s.LookupService`:
+
+```go
+premiseEnv, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
+premiseAPI := k8s.LookupService(premiseEnv, "premise-api")
+
+web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+	Cluster: k8s.LookupCluster(plat, "k8s"),
+	Image:   webImage,
+	Links:   []core.Resource{premiseAPI}, // cluster-local DNS on same clusterId; HTTPS Gateway URL across clusters
+})
+```
+
+`k8s.LookupService` inspects each service's `clusterId` in `openbaseManifest`: same-cluster links resolve to cluster-local DNS (`$0` egress), cross-cluster links automatically switch to the target service's HTTPS Gateway URL, and cross-cluster links to `k8s.VisibilityPrivate` services fail fast with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview`.
+
+To link other resources exported by `infra/shared` or by another project's environment stack, use the provider's typed lookup helper:
 
 ```go
 sharedAssets := gcp.LookupBucket(shared, "assets")

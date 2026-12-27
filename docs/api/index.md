@@ -14,6 +14,7 @@ Complete Go API reference for OpenBase (`github.com/cloudvoyant/openbase/libs/co
 - [Vercel (`libs/components/vercel`)](./vercel.md) — `Account`, `Project`, `WebApp`, `CDNConfig`, `BlobStore`.
 - [Neon (`libs/components/neon`)](./neon.md) — `Account`, `Project`, `Database`.
 - [Kinde (`libs/components/kinde`)](./kinde.md) — `Account`, `Project`, `OidcApp`, `EnvironmentCredentials`.
+- [Kubernetes (`libs/components/k8s`)](./k8s.md) — `Cluster`, `LookupCluster`, `Service`, `LookupService`, `SandboxPool`, `EdgeAuthConfig`, `Toleration`.
 - [Synthetic (`libs/components/synthetic`)](./synthetic.md) — Deterministic offline `Service` and `Storage` test doubles.
 
 ---

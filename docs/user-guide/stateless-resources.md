@@ -16,6 +16,8 @@ Stateless resources represent compute, routing, and identity bindings that hold 
 | `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA | No |
 | `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, scoped env vars, preview/custom domain aliases, OIDC + runtime `Links` | Yes (`public`, `internal`, `private`) |
 | `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing, callback/logout URLs, and `OIDC_*` link bindings | No |
+| `k8s.NewService` | `libs/components/k8s` | Auto stack-root Namespace, Knative `ksvc` (or `Deployment`), Envoy Gateway `HTTPRoute` + `SecurityPolicy`, `AllowedProjects` `NetworkPolicy`, cluster-aware `Links` | Yes (`public`, `internal`, `private`) |
+| `k8s.NewSandboxPool` | `libs/components/k8s` | Isolated sandbox Namespace, `agent-sandbox` `SandboxTemplate` (gVisor/Kata), `ResourceQuota`, least-privilege RBAC, egress-restricted `NetworkPolicy` | No |
 | `synthetic.NewService` | `libs/components/synthetic` | Deterministic offline service double for unit tests | Yes (`public`, `internal`, `private`) |
 
 ## 3-tier service visibility (`core.Visibility`)
@@ -38,6 +40,7 @@ Passing upstream resources in `Links: []core.Resource{...}` wires **both** least
 | `gcp-bucket` | `STORAGE_BUCKET`, `STORAGE_BUCKET_URL`, `GCP_PROJECT_ID` | — |
 | `vercel-blob` | `BLOB_BASE_URL` | `BLOB_READ_WRITE_TOKEN` |
 | `kinde-oidc-app` | `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URL` | `OIDC_CLIENT_SECRET` |
+| `k8s-sandbox-pool` | `SANDBOX_NAMESPACE`, `SANDBOX_TEMPLATE_NAME`, `SANDBOX_IDLE_TTL_SECS`, `SANDBOX_MAX_COUNT` | — |
 | Peer `ServiceResource` (`premise-api`) | `PREMISE_API_URL` | — |
 
 - **Multiple resources of the same kind:** The first linked resource claims the canonical key (for example `DATABASE_URL`), and subsequent resources of the same kind are disambiguated automatically by normalized resource name (for example `ANALYTICS_DATABASE_URL`).

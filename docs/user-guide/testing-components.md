@@ -55,7 +55,22 @@ mise run test
 mise run e2e:offline
 ```
 
-## 2. Live cloud sandbox E2E tests
+## 2. Live local `kind` Kubernetes E2E tests
+
+Verify `libs/components/k8s` locally with zero cloud billing using a disposable `kind` cluster running Calico CNI (real `NetworkPolicy` enforcement), Envoy Gateway, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox`:
+
+```sh
+mise run e2e:k8s
+```
+
+The `TestK8sKind` suite deploys four separate OpenBase stacks (`platform`, `provider-app`, `consumer-app`, `unauthorized-app`) against a shared local Pulumi backend and verifies:
+
+- Auto-provisioned stack-root Namespaces, `LimitRange`, Knative `ksvc`, `HTTPRoute`, `SecurityPolicy`, and `NetworkPolicy`.
+- Envoy Gateway edge auth blocking unauthenticated `internal` and `preview-*` requests (`302`/`401`) while permitting `x-openbase-protection-bypass` and RS256 Bearer JWT (`200`).
+- Full 5-case cross-project linking matrix (`dev -> dev`, `preview-* -> dev`, coordinated `WithEnv("preview-pr-99")`, `unauthorized-app` blocked by `NetworkPolicy`, and clean preview teardown leaving `dev` healthy).
+- `k8s.NewSandboxPool` isolation (`SandboxTemplate`/`Sandbox` running, `169.254.169.254` and internal namespace egress timeouts, `kubectl auth can-i` denying secret reads, and `ResourceQuota` cap enforcement).
+
+## 3. Live cloud sandbox E2E tests
 
 Before releasing provider changes, run live end-to-end suites against dedicated OpenBase cloud sandboxes (`e2e/components`):
 

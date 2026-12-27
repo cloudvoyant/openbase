@@ -254,6 +254,8 @@ func main() {
 }
 ```
 
-## Mixing raw Pulumi resources
+## Mixing raw Pulumi resources and Kubernetes
 
 Because every OpenBase component is a standard Pulumi `ComponentResource`, you can instantiate any raw Pulumi resource (for example, `gcp/pubsub`, `cloudflare`, or `aws`) right beside OpenBase components on the same `*pulumi.Context` and pass its outputs into `Env` or `Secrets`.
+
+To deploy applications onto Kubernetes instead of (or alongside) Vercel and Cloud Run, register `k8s.NewCluster` in `infra/platform/main.go` and pass `k8s.LookupCluster(plat, "k8s")` directly into `k8s.NewService` and `k8s.NewSandboxPool` in `infra/env/main.go` (no `infra/shared` Kubernetes resource or `k8s.NewEnvironment` wrapper is needed). See [Deploying on Kubernetes](./kubernetes.md).
