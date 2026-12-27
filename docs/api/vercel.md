@@ -80,7 +80,7 @@ Provisions an application's shared Vercel Project, optional `staging` / `dev` `C
 func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulumi.ResourceOption) (*WebApp, error)
 ```
 
-Deploys a per-environment Vercel application with scoped environment variables, custom/preview aliases, optional CDN/image optimization, and OIDC identity brokering.
+Deploys a per-environment Vercel application satisfying `core.ServiceResource` with 3-tier `core.Visibility`, scoped environment variables, custom/preview aliases, optional CDN/image optimization, and unified `Links` IAM/OIDC + runtime env/secret bindings.
 
 ### `WebAppArgs`
 
@@ -89,12 +89,13 @@ Deploys a per-environment Vercel application with scoped environment variables, 
 | `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
 | `VercelProjectID` | `pulumi.StringInput` | No | Direct Vercel Project ID when `Project` is omitted. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
+| `Visibility` | `core.Visibility` | No | 3-tier service exposure (`core.VisibilityPublic`, `core.VisibilityInternal`, or `core.VisibilityPrivate`; defaults to `public`). |
 | `SourceDir` | `string` | Yes | Local path to application source directory to deploy. |
 | `PathPrefix` | `string` | No | Optional monorepo path prefix for uploaded files. |
-| `Links` | `[]core.Resource` | No | Linked upstream OpenBase resources granted via `ResolveLinks`. |
+| `Links` | `[]core.Resource` | No | Linked upstream OpenBase resources wired for IAM/OIDC and default runtime env/secret bindings via `ResolveLinks`. |
 | `Brokers` | `[]core.IdentityBroker` | No | Identity brokers (e.g., `gcp.WIFBroker`) for cross-cloud OIDC IAM grants. |
-| `Env` | `map[string]pulumi.StringInput` | No | Plain-text runtime environment variables. |
-| `Secrets` | `map[string]pulumi.StringInput` | No | Sensitive encrypted runtime environment variables. |
+| `Env` | `map[string]pulumi.StringInput` | No | Plain-text runtime environment variables (override matching `Links` bindings). |
+| `Secrets` | `map[string]pulumi.StringInput` | No | Sensitive encrypted runtime environment variables (override matching `Links` bindings). |
 | `DevDomain` / `StageDomain` / `ProdDomain` / `PreviewAlias` | `string` | No | Explicit alias/domain overrides. |
 | `ExtraDomains` | `[]string` | No | Additional alias hostnames attached to this deployment. |
 | `CDN` | `*CDNConfig` | No | Edge Network caching and `/_vercel/image` optimization config. |
@@ -130,7 +131,7 @@ Deploys a per-environment Vercel application with scoped environment variables, 
 func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ...pulumi.ResourceOption) (*BlobStore, error)
 ```
 
-Provisions a `core.StatefulResource` per-environment Vercel Blob store with automatic `BLOB_READ_WRITE_TOKEN` resolution and eager `BranchFrom` seeding.
+Provisions a `core.StatefulResource` per-environment Vercel Blob store with automatic `BLOB_READ_WRITE_TOKEN` resolution, unified `core.BranchConfig` eager seeding (`preview-* <- dev` by default), and `BLOB_BASE_URL` / `BLOB_READ_WRITE_TOKEN` link bindings.
 
 ### `BlobStoreArgs`
 
@@ -138,9 +139,10 @@ Provisions a `core.StatefulResource` per-environment Vercel Blob store with auto
 | --- | --- | --- | --- |
 | `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
-| `BranchFrom` | `string` | No | Parent environment stack to seed blobs from (`"prod"` on `stage`, `"dev"` on `preview-*`). |
-| `BranchStackRef` | `string` | No | Explicit parent `StackReference` override. |
-| `Seed` | `*core.SeedConfig` | No | Controls eager blob seeding (`Disabled`, `Source`, `MaxObjects`, `MaxBytes`). |
+| `Branch` | `*core.BranchConfig` | No | Unified branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
+| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
+| `BranchStackRef` | `string` | No | Deprecated flat parent `StackReference` override (use `Branch.StackRef`). |
+| `Seed` | `*core.SeedConfig` | No | Deprecated eager blob seeding config (use `Branch` and `Branch.Seed`). |
 | `Access` | `string` | No | Blob access level (`"public"` or `"private"`). |
 | `Region` | `string` | No | Vercel Blob region. |
 | `APIToken` | `pulumi.StringInput` | No | Optional Vercel API token for resolving `BLOB_READ_WRITE_TOKEN`. |

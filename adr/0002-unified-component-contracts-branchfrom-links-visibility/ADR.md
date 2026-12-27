@@ -1,6 +1,6 @@
 ---
 title: 'Unified OpenBase component contracts: BranchConfig, Links bindings, 3-tier Visibility, and cross-project LookupEnv'
-status: proposed
+status: accepted
 deciders: 'OpenBase maintainers'
 date: '2026-12-26'
 ---
@@ -424,6 +424,7 @@ When multiple resources of the same kind are linked (for example two `neon.Datab
 ## Decision History
 
 - `2026-12-26`: Added declarative `StageFrom` / `PreviewFrom` fields on `core.BranchConfig`, 5 concrete `infra/env/main.go` Go usage examples, and the step-by-step DB (CoW) vs. bucket (`AfterCreate` seed hook) preview branching sequence diagram. Status remains `proposed`.
+- `2026-12-27`: Implemented in `DIFF-344` across `libs/components`, `core`, `neon`, `gcp`, `vercel`, `kinde`, and `synthetic` with backward-compatible shims and live `pulumi preview` verification on `cloudvoyant/platform` and `cloudvoyant/difflab-io`. Status updated to `accepted`.
 
 ## References
 

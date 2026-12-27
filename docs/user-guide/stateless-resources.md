@@ -9,13 +9,41 @@ Stateless resources represent compute, routing, and identity bindings that hold 
 
 ## Built-in stateless components
 
-| Component | Package | What it provisions |
+| Component | Package | What it provisions | `core.ServiceResource` |
+| --- | --- | --- | --- |
+| `gcp.NewCloudRunService` | `libs/components/gcp` | Cloud Run v2 container, bounded service account, Secret Manager mounts, IAM + runtime `Links` | Yes (`public`, `internal`, `private`) |
+| `gcp.NewCloudLoadBalancer` | `libs/components/gcp` | Global HTTPS Load Balancer + Serverless NEG wildcard routing | No |
+| `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA | No |
+| `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, scoped env vars, preview/custom domain aliases, OIDC + runtime `Links` | Yes (`public`, `internal`, `private`) |
+| `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing, callback/logout URLs, and `OIDC_*` link bindings | No |
+| `synthetic.NewService` | `libs/components/synthetic` | Deterministic offline service double for unit tests | Yes (`public`, `internal`, `private`) |
+
+## 3-tier service visibility (`core.Visibility`)
+
+Every OpenBase compute service implements `core.ServiceResource` (`ServiceURL()` and `ServiceVisibility()`) with one shared 3-tier visibility contract (`core.Visibility`):
+
+| Constant | Value | Meaning |
 | --- | --- | --- |
-| `gcp.NewCloudRunService` | `libs/components/gcp` | Cloud Run v2 container, bounded service account, Secret Manager mounts, IAM links |
-| `gcp.NewCloudLoadBalancer` | `libs/components/gcp` | Global HTTPS Load Balancer + Serverless NEG wildcard routing |
-| `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA |
-| `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, environment variables, preview/custom domain aliases |
-| `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing and callback/logout URLs |
+| `core.VisibilityPublic` | `"public"` | Public internet exposure (default when omitted). |
+| `core.VisibilityInternal` | `"internal"` | Exposed only behind platform edge auth (GCP Cloud Run IAM or Envoy Gateway `SecurityPolicy`). |
+| `core.VisibilityPrivate` | `"private"` | Internal network / cluster-local traffic only (`INGRESS_TRAFFIC_INTERNAL_ONLY` on Cloud Run). |
+
+> **Backward compatibility:** `gcp.VisibilityWorker` remains accepted as a deprecated alias for `core.VisibilityPrivate`.
+
+## Automatic `Links` wiring (IAM + runtime bindings)
+
+Passing upstream resources in `Links: []core.Resource{...}` wires **both** least-privilege IAM / Workload Identity permissions **and** standard runtime `Env` and `Secrets` bindings (`core.LinkBindings`):
+
+| Linked resource kind | Default `Env` bindings | Default `Secrets` bindings |
+| --- | --- | --- |
+| `neon-database` | — | `DATABASE_URL`, `DIRECT_URL` |
+| `gcp-bucket` | `STORAGE_BUCKET`, `STORAGE_BUCKET_URL`, `GCP_PROJECT_ID` | — |
+| `vercel-blob` | `BLOB_BASE_URL` | `BLOB_READ_WRITE_TOKEN` |
+| `kinde-oidc-app` | `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URL` | `OIDC_CLIENT_SECRET` |
+| Peer `ServiceResource` (`premise-api`) | `PREMISE_API_URL` | — |
+
+- **Multiple resources of the same kind:** The first linked resource claims the canonical key (for example `DATABASE_URL`), and subsequent resources of the same kind are disambiguated automatically by normalized resource name (for example `ANALYTICS_DATABASE_URL`).
+- **Explicit caller precedence:** Any key passed in `Env` or `Secrets` always overrides the linked default (and removes any opposite-visibility entry for the same key).
 
 ## Wrapping a custom stateless resource
 
@@ -30,6 +58,7 @@ import (
 )
 
 func registerWorker(ctx *pulumi.Context, env string, upstream core.Resource) (*core.CustomStateless, error) {
+	endpoint := pulumi.Sprintf("https://worker-%s.internal.acme.io", env)
 	return core.NewCustomStateless(ctx, "email-worker", &core.CustomStatelessArgs{
 		ProjectName: "storefront",
 		Repo:        "acme/storefront",
@@ -37,11 +66,14 @@ func registerWorker(ctx *pulumi.Context, env string, upstream core.Resource) (*c
 		Kind:        "worker",
 		Links:       []core.Resource{upstream},
 		Attributes: map[string]pulumi.StringInput{
-			"endpoint": pulumi.Sprintf("https://worker-%s.internal.acme.io", env),
+			"endpoint": endpoint,
 		},
 		GrantAccess: func(grant core.LinkGrantContext) error {
 			// Provision provider-specific IAM bindings using grant.Principals
 			return nil
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings("email-worker", endpoint), nil
 		},
 	})
 }
@@ -51,7 +83,7 @@ func registerWorker(ctx *pulumi.Context, env string, upstream core.Resource) (*c
 
 If you author a reusable Go component package instead of using `NewCustomStateless`:
 
-1. Embed `pulumi.ResourceState` and `core.StatelessMeta` on your component struct and assert `var _ core.StatelessResource = (*MyService)(nil)`.
+1. Embed `pulumi.ResourceState` and `core.StatelessMeta` on your component struct and assert `var _ core.StatelessResource = (*MyService)(nil)` (or `core.ServiceResource` for compute services).
 2. Call `core.InitStateless(...)` in `NewMyService(ctx, name, args, opts...)` to validate `Environment`, compute `CanonicalName`, and build `openbase.io/*` tags.
-3. Ensure every cloud resource name includes the environment (or preview slug) so `preview-<slug>` stacks never collide with `dev` or `prod`.
-4. Call `res.PublishLink(ctx, desc)` so downstream services can consume your component through `Links` and `openbaseManifest`.
+3. Merge resolved `Links` defaults with caller `Env`/`Secrets` via `core.MergeLinkBindings(resolved.Bindings, args.Env, args.Secrets)`.
+4. Call `res.PublishLink(ctx, desc)` with `GrantAccess` and `Bindings` so downstream services can consume your component through `Links` and `openbaseManifest`.

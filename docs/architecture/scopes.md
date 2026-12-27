@@ -7,7 +7,7 @@ order: 2
 
 ## Overview
 
-The root `libs/components` package (`openbase`) provides cross-stack `StackReference` helpers (`openbase.LookupPlatform` and `openbase.LookupShared`), while each provider package exposes typed `<pkg>.LookupAccount(plat, name...)` and `<pkg>.LookupProject(shared, name...)` lookups over `openbaseManifest`. Every component registers directly on `*pulumi.Context` using standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...)`) without wrapper container objects.
+The root `libs/components` package (`openbase`) provides cross-stack `StackReference` helpers (`openbase.LookupPlatform`, `openbase.LookupShared`, and `openbase.LookupEnv`), while each provider package exposes typed `<pkg>.LookupAccount(plat, name)` and `<pkg>.LookupProject(shared, name)` lookups over `openbaseManifest`. Every component registers directly on `*pulumi.Context` using standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...)`) without wrapper container objects.
 
 ## Requirement
 
@@ -48,8 +48,8 @@ flowchart TD
     ProjItems -->|"openbaseManifest + flat exports"| SharedRef
 ```
 
-- `libs/components/component.go` implements `LookupPlatform(ctx, stackRef...)`, `LookupShared(ctx, stackRef...)`, and `SupportedEnvironments()`.
-- `libs/components/core/scope.go` implements `ScopeRef`, `ManifestAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RecordStackExports`, `DefaultBranchFrom`, and `DefaultBranchStackRef`.
+- `libs/components/component.go` implements `LookupPlatform(ctx, stackRef...)`, `LookupShared(ctx, stackRef...)`, `LookupEnv(ctx, project, opts...)` (`WithEnv`, `WithStackRef`), and `SupportedEnvironments()`.
+- `libs/components/core/scope.go` implements `ScopeRef`, `ManifestAttr`, `ResolveParentAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RegisterRemoteGrantHandler`, `RegisterRemoteBindingsHandler`, `RecordStackExports`, `DefaultBranchFrom`, and `DefaultBranchStackRef`.
 - `AccountMeta.PublishLink`, `StatelessMeta.PublishLink`, and `StatefulMeta.PublishLink` publish each component's `LinkDescriptor` and update `openbaseManifest` on `ctx`.
 
 ### Data and Control Flow
@@ -84,13 +84,16 @@ db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 	Project: neon.LookupProject(shared, "db"),
 	APIKey:  cfg.RequireSecret("neonApiKey"),
 })
+// Cross-project lookup across separate repositories on the shared backend:
+premiseEnv, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
+premiseAPI := premiseEnv.Resource("premise-api", core.WithRemoteKind("gcp-cloud-run"))
 ```
 
-| Program | Stack(s) | Lookup Helpers | Default Parent Stack | Default `Database` `BranchFrom` | Default Storage `BranchFrom` |
+| Program | Stack(s) | Lookup Helpers | Default Parent Stack | Default `Database` `BranchConfig` | Default Storage `BranchConfig` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `infra/platform/main.go` | `platform` | None | None | None | None |
 | `infra/shared/main.go` | `shared` | `openbase.LookupPlatform` + `<pkg>.LookupAccount` | `<org>/platform/platform` | `""` | `""` |
-| `infra/env/main.go` | `dev`, `stage`, `prod`, `preview-<slug>` | `openbase.LookupShared` + `<pkg>.LookupProject` | `<org>/<project>-shared/shared` | `"prod"` on `stage`, `"dev"` on `preview-*`, `""` on `dev`/`prod` | `"dev"` on `preview-*`, `""` on `dev`/`stage`/`prod` |
+| `infra/env/main.go` | `dev`, `stage`, `prod`, `preview-<slug>` | `openbase.LookupShared` + `<pkg>.LookupProject` + `openbase.LookupEnv` | `<org>/<project>-shared/shared` (and `<org>/<other-project>/{prod\|stage\|dev}`) | `"prod"` on `stage`, `"dev"` on `preview-*`, `""` on `dev`/`prod` | `"dev"` on `preview-*`, `""` on `dev`/`stage`/`prod` |
 
 ## Implementation
 

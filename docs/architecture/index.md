@@ -14,9 +14,10 @@ OpenBase (`github.com/cloudvoyant/openbase/libs/components`) is a Go Pulumi comp
 ### Functional
 
 - Provision organization cloud foundations once per organization and share their outputs across repositories through `openbase.LookupPlatform`.
-- Provision shared project assets once per repository (`shared`) and deploy isolated application stacks across `dev`, `stage`, `prod`, and `preview-<slug>` through `openbase.LookupShared`.
-- Branch `stage` stateful data from `prod` and `preview-<slug>` stateful data from `dev`.
-- Grant least-privilege IAM and OIDC permissions between linked resources (`Links`) while letting applications wire explicit `Env` and `Secrets` maps from typed resource outputs.
+- Provision shared project assets once per repository (`shared`) and deploy isolated application stacks across `dev`, `stage`, `prod`, and `preview-<slug>` through `openbase.LookupShared` and cross-project `openbase.LookupEnv`.
+- Configure stateful data lineage uniformly with `core.BranchConfig` (`neon.Database` defaults to CoW `stage <- prod` and `preview-* <- dev`; object stores default to eager `preview-* <- dev` seeding).
+- Grant least-privilege IAM and OIDC permissions and wire default runtime `Env`/`Secrets` bindings through `Links` (`core.LinkDescriptor.Bindings`), with explicit caller `Env` and `Secrets` always overriding defaults.
+- Expose compute services through one shared `core.ServiceResource` and 3-tier `core.Visibility` (`public` | `internal` | `private`) contract.
 
 ### Non-Functional
 
@@ -58,8 +59,8 @@ flowchart TD
     Tier2 -->|"openbase.LookupShared + <pkg>.LookupProject"| Tier3
 ```
 
-- `libs/components` (`package components`) implements `LookupPlatform`, `LookupShared`, and `SupportedEnvironments`.
-- `libs/components/core` owns tier contracts, naming bounds, `openbase.io/*` tags, domain formatting, `ScopeRef` manifests (`ManifestAttr`), `RecordStackExports`, `IdentityBroker`, and `Links`.
+- `libs/components` (`package components`) implements `LookupPlatform`, `LookupShared`, `LookupEnv` (`WithEnv`, `WithStackRef`), and `SupportedEnvironments`.
+- `libs/components/core` owns tier contracts (`AccountResource`, `StatelessResource`, `StatefulResource`, `ServiceResource`), `Visibility`, `BranchConfig` / `SeedLimits`, naming bounds, `openbase.io/*` tags, domain formatting, `ScopeRef` manifests (`ManifestAttr`, `ResolveParentAttr`), `RecordStackExports`, `IdentityBroker`, and `Links` (`LinkBindings`, `ResolveLinks`, `MergeLinkBindings`).
 - `libs/components/gcp`, `vercel`, `neon`, and `kinde` implement `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, and environment product constructors over upstream or bridged Pulumi providers.
 - `libs/components/synthetic` supplies deterministic offline doubles (`NewService` and `NewStorage`) for unit tests.
 

@@ -91,7 +91,7 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 func NewCloudRunService(ctx *pulumi.Context, name string, args *CloudRunServiceArgs, opts ...pulumi.ResourceOption) (*CloudRunService, error)
 ```
 
-Provisions a per-environment Cloud Run v2 service with a dedicated service account, Secret Manager secret mounts, Artifact Registry pull IAM, visibility controls, and optional custom domain mappings.
+Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResource` with a dedicated service account, Secret Manager secret mounts, Artifact Registry pull IAM, 3-tier `core.Visibility` controls, automatic `Links` IAM + runtime env/secret bindings, and optional custom domain mappings.
 
 ### `CloudRunServiceArgs`
 
@@ -101,14 +101,14 @@ Provisions a per-environment Cloud Run v2 service with a dedicated service accou
 | `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
 | `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
-| `Visibility` | `string` | No | `VisibilityPublic` (`"public"`), `VisibilityInternal` (`"internal"`), or `VisibilityWorker` (`"worker"`). |
+| `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`; deprecated `gcp.VisibilityWorker` maps to `private`). |
 | `Ingress` | `string` | No | Explicit Cloud Run ingress override. |
 | `Port` | `int` | No | Container listening port (defaults to `8080`). |
 | `MinInstances` / `MaxInstances` | `*int` | No | Autoscaling instance bounds. |
 | `Command` / `ContainerArgs` | `[]string` | No | Container entrypoint and argument overrides. |
-| `Links` | `[]core.Resource` | No | Linked producers (e.g., `gcp.Bucket`, internal `CloudRunService`) granted via `ResolveLinks`. |
-| `Env` | `map[string]pulumi.StringInput` | No | Plain-text runtime environment variables. |
-| `Secrets` | `map[string]pulumi.StringInput` | No | Secret values stored in GCP Secret Manager and mounted via `SecretKeyRef`. |
+| `Links` | `[]core.Resource` | No | Linked producers (e.g., `neon.Database`, `gcp.Bucket`, `kinde.OidcApp`, peer `ServiceResource`) wired for IAM and default runtime bindings via `ResolveLinks`. |
+| `Env` | `map[string]pulumi.StringInput` | No | Plain-text runtime environment variables (override matching `Links` bindings). |
+| `Secrets` | `map[string]pulumi.StringInput` | No | Secret values stored in GCP Secret Manager and mounted via `SecretKeyRef` (override matching `Links` bindings). |
 | `AllowedMembers` | `[]pulumi.StringInput` | No | Additional IAM members granted `roles/run.invoker`. |
 | `BaseDomain` / `Domain` / `Domains` | `string` / `[]string` | No | Custom domain routing configuration. |
 | `StartupProbe` / `LivenessProbe` | `*ProbeConfig` | No | HTTP/TCP container health probe settings. |
@@ -133,7 +133,7 @@ Provisions a per-environment Cloud Run v2 service with a dedicated service accou
 func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulumi.ResourceOption) (*Bucket, error)
 ```
 
-Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware deletion protection (`prod`/`stage`) and eager server-side `BranchFrom` object seeding.
+Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware deletion protection (`prod`/`stage`), unified `core.BranchConfig` eager object seeding (`preview-* <- dev` by default), and `STORAGE_BUCKET` / `STORAGE_BUCKET_URL` / `GCP_PROJECT_ID` link bindings.
 
 ### `BucketArgs`
 
@@ -142,9 +142,10 @@ Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware
 | `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
-| `BranchFrom` | `string` | No | Parent environment stack to seed objects from (`"prod"` on `stage`, `"dev"` on `preview-*`). |
-| `BranchStackRef` | `string` | No | Explicit parent `StackReference` override. |
-| `Seed` | `*core.SeedConfig` | No | Controls eager seeding (`Disabled`, `Source`, `MaxObjects`, `MaxBytes`). |
+| `Branch` | `*core.BranchConfig` | No | Unified branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
+| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
+| `BranchStackRef` | `string` | No | Deprecated flat parent `StackReference` override (use `Branch.StackRef`). |
+| `Seed` | `*core.SeedConfig` | No | Deprecated eager seeding config (use `Branch` and `Branch.Seed`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection. |
 | `ForceDestroy` | `*bool` | No | Overrides bucket `ForceDestroy` behavior (true on `preview-*`, false on `prod`/`stage`). |
 | `Location` | `string` | No | GCS bucket location (e.g., `"US"` or `"us-central1"`). |

@@ -9,7 +9,7 @@ Complete Go API reference for OpenBase (`github.com/cloudvoyant/openbase/libs/co
 
 ## Packages
 
-- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Cross-stack lookups, resource interfaces, custom escape-hatch constructors, links, and seed config.
+- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Cross-stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`), resource interfaces (`ServiceResource`), 3-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
 - [GCP (`libs/components/gcp`)](./gcp.md) — `Account`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
 - [Vercel (`libs/components/vercel`)](./vercel.md) — `Account`, `Project`, `WebApp`, `CDNConfig`, `BlobStore`.
 - [Neon (`libs/components/neon`)](./neon.md) — `Account`, `Project`, `Database`.
@@ -40,6 +40,17 @@ func LookupShared(ctx *pulumi.Context, stackRef ...string) (*core.ScopeRef, erro
 
 Creates a Pulumi `StackReference` to a repository's shared stack. Defaults to `<org>/<project>-shared/shared`. Pass an optional `stackRef` to override.
 
+### `LookupEnv`
+
+```go
+type LookupOption func(*lookupConfig)
+func WithEnv(env string) LookupOption
+func WithStackRef(stackRef string) LookupOption
+func LookupEnv(ctx *pulumi.Context, project string, opts ...LookupOption) (*core.ScopeRef, error)
+```
+
+Creates a `core.ScopeRef` targeting another OpenBase project's environment stack on the shared Pulumi backend. Default tier mapping: `prod -> prod`, `stage -> stage`, `dev -> dev`, `preview-* -> dev`. Pass `openbase.WithEnv(...)` for coordinated cross-repo preview overrides or `openbase.WithStackRef(...)` for an explicit `<org>/<project>/<stack>` coordinate.
+
 ### `SupportedEnvironments`
 
 ```go
@@ -63,8 +74,46 @@ import "github.com/cloudvoyant/openbase/libs/components/core"
 | `AccountResource` | `OpenBaseAccount() AccountInfo`, `Link() LinkDescriptor` | Organization-level account foundations (`infra/platform`). |
 | `Resource` | `OpenBaseMeta() ResourceMeta`, `Link() LinkDescriptor` | Base contract for all project and environment resources. |
 | `StatelessResource` | Embeds `Resource` | Compute, routing, and OIDC resources without persistent state. |
-| `StatefulResource` | Embeds `Resource`, `BranchSource() string` | Persistent data stores with protection and `BranchFrom` lifecycles. |
+| `ServiceResource` | Embeds `StatelessResource`, `ServiceURL() pulumi.StringOutput`, `ServiceVisibility() Visibility` | Compute services exposing a URL and 3-tier `Visibility` (`public`, `internal`, `private`). |
+| `StatefulResource` | Embeds `Resource`, `BranchSource() string` | Persistent data stores with protection and `BranchConfig` lifecycles. |
 | `IdentityBroker` | `BrokerProvider() string`, `ResolvePrincipal(ctx, meta, sub) (PrincipalGrant, error)` | Translates external OIDC workload subjects into federated cloud principals. |
+
+### `Visibility`
+
+```go
+type Visibility string
+
+const (
+	VisibilityPublic   Visibility = "public"
+	VisibilityInternal Visibility = "internal"
+	VisibilityPrivate  Visibility = "private"
+)
+
+func ParseVisibility(raw Visibility) (Visibility, error)
+```
+
+Validates the 3-tier compute exposure contract across `gcp.CloudRunService`, `vercel.WebApp`, and `synthetic.Service` (empty defaults to `VisibilityPublic`; invalid values return `ErrInvalidVisibility`).
+
+### `LinkBindings` & `ResolveLinks`
+
+```go
+type LinkBindings struct {
+	Env     map[string]pulumi.StringOutput
+	Secrets map[string]pulumi.StringOutput
+}
+
+type LinkResolution struct {
+	Principals map[string]pulumi.StringOutput
+	Bindings   LinkBindings
+}
+
+func ResolveLinks(grantCtx LinkGrantContext, links []Resource) (LinkResolution, error)
+func MergeLinkBindings(bindings LinkBindings, callerEnv, callerSecrets map[string]pulumi.StringInput) (plain, secrets map[string]pulumi.StringOutput)
+func EnvVarPrefix(name string) string
+func PeerServiceBindings(name string, url pulumi.StringOutput) LinkBindings
+```
+
+`ResolveLinks` resolves federated principals, executes `GrantAccess`, and merges default `Bindings` emitted by linked resources (disambiguating duplicate kinds with `<UPPER_NAME>_` prefixes and rejecting same-name key collisions with `ErrDuplicateLinkBinding`). `MergeLinkBindings` overlays caller `Env` and `Secrets` so caller values always win.
 
 ### `NewCustomStateless`
 
@@ -81,6 +130,7 @@ func NewCustomStateless(ctx *pulumi.Context, name string, args *CustomStatelessA
 | `Links` | `[]Resource` | No | Upstream OpenBase resources linked to this component. |
 | `Attributes` | `map[string]pulumi.StringInput` | No | Custom key/value outputs exported into `openbaseManifest`. |
 | `GrantAccess` | `func(LinkGrantContext) error` | No | Callback invoked by `ResolveLinks` when another resource links to this component. |
+| `Bindings` | `func(LinkGrantContext) (LinkBindings, error)` | No | Callback returning default runtime `Env` and `Secrets` bindings for linked consumers. |
 
 ### `NewCustomStateful`
 
@@ -94,19 +144,26 @@ func NewCustomStateful(ctx *pulumi.Context, name string, args *CustomStatefulArg
 | `Repo` | `string` | No | Source repository slug recorded in resource tags. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Kind` | `string` | No | Resource kind stored in `openbaseManifest` (defaults to `"custom-stateful"`). |
-| `BranchFrom` | `string` | No | Parent environment stack to branch from (`"prod"` on `stage`, `"dev"` on `preview-*`). |
+| `Branch` | `*BranchConfig` | No | Unified cross-environment branching configuration (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
+| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection / backup policy. |
 | `Links` | `[]Resource` | No | Upstream OpenBase resources linked to this component. |
 | `Attributes` | `map[string]pulumi.StringInput` | No | Custom key/value outputs exported into `openbaseManifest`. |
 | `GrantAccess` | `func(LinkGrantContext) error` | No | Callback invoked by `ResolveLinks` to grant consumer access. |
+| `Bindings` | `func(LinkGrantContext) (LinkBindings, error)` | No | Callback returning default runtime `Env` and `Secrets` bindings for linked consumers. |
 
-### `SeedConfig`
+### `BranchConfig` & `SeedLimits`
 
-Shared configuration struct used by `gcp.BucketArgs.Seed` and `vercel.BlobStoreArgs.Seed` to control eager `BranchFrom` seeding on preview/stage creation:
+Unified cross-environment data lineage struct shared by `neon.DatabaseArgs.Branch`, `gcp.BucketArgs.Branch`, `vercel.BlobStoreArgs.Branch`, `synthetic.StorageArgs.Branch`, and `core.CustomStatefulArgs.Branch`:
 
-| Field (`SeedConfig`) | Type | Description |
+| Field (`BranchConfig`) | Type | Description |
 | --- | --- | --- |
-| `Disabled` | `bool` | Disables eager object seeding even when `BranchFrom` is set. |
-| `Source` | `pulumi.StringInput` | Explicit source bucket name or token override instead of reading the parent stack output. |
-| `MaxObjects` | `int` | Maximum number of objects to copy during initial seed. |
-| `MaxBytes` | `int64` | Maximum total bytes to copy during initial seed. |
+| `From` | `string` | Direct parent environment override (`"dev"`, `"stage"`, or `"prod"` distinct from target). |
+| `StageFrom` | `string` | Declarative parent environment when stack is `stage` (defaults to `"prod"` on DBs, `""` on object stores). |
+| `PreviewFrom` | `string` | Declarative parent environment when stack is `preview-*` (defaults to `"dev"`). |
+| `Disabled` | `bool` | Explicitly disables tier-default branching and eager seeding to create an empty standalone store or root branch. |
+| `StackRef` | `string` | Explicit parent Pulumi `StackReference` override (`"<org>/<project>/<parent>"`). |
+| `Source` | `pulumi.StringInput` | Explicit raw upstream native identifier override (Neon branch ID, GCS bucket name, or Blob RW token). |
+| `Seed` | `*SeedLimits` | Optional eager copy caps (`MaxObjects`, `MaxBytes`) for non-CoW storage resources. |
+
+> **Deprecated:** `core.SeedConfig` remains available as a compatibility shim for existing callers passing `Seed` on `gcp.BucketArgs` and `vercel.BlobStoreArgs`.

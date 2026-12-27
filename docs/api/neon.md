@@ -49,9 +49,10 @@ Provisions an application's shared Neon Project cluster (`core.StatefulResource`
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `ProjectName` | `string` | No | Overrides `ctx.Project()` in canonical naming. |
+| `ProjectName` | `string` | No | Overrides `ctx.Project()` in canonical naming and default Neon project name. |
 | `Repo` | `string` | No | Source repository slug. |
 | `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `NeonProjectName` | `string` | No | Explicit Neon project display name override (defaults to `<project>`; existing stacks keep their current name safely via `IgnoreChanges` when omitted). |
 | `OrgID` | `string` | No | Explicit Neon org ID override. |
 | `RegionID` | `string` | No | Neon cluster region override. |
 | `PostgresVersion` | `int` | No | Major PostgreSQL version (e.g., `16`, `17`). |
@@ -64,6 +65,7 @@ Provisions an application's shared Neon Project cluster (`core.StatefulResource`
 | Field | Type | Description |
 | --- | --- | --- |
 | `ProjectID` | `pulumi.StringOutput` | Provisioned Neon Project ID. |
+| `NeonProjectName` | `pulumi.StringOutput` | Provisioned Neon project display name. |
 | `DefaultBranchID` | `pulumi.StringOutput` | Root Neon branch ID. |
 | `RegionID` | `pulumi.StringOutput` | Provisioned Neon region ID. |
 
@@ -75,7 +77,7 @@ Provisions an application's shared Neon Project cluster (`core.StatefulResource`
 func NewDatabase(ctx *pulumi.Context, name string, args *DatabaseArgs, opts ...pulumi.ResourceOption) (*Database, error)
 ```
 
-Provisions a `core.StatefulResource` per-environment Neon PostgreSQL branch, read-write compute endpoint, role, and database. Supports instant copy-on-write branching (`prod → stage`, `dev → preview-<slug>`).
+Provisions a `core.StatefulResource` per-environment Neon PostgreSQL branch, read-write compute endpoint, role, and database. Supports instant copy-on-write branching (`prod → stage`, `dev → preview-<slug>`) via `Branch *core.BranchConfig` and emits `DATABASE_URL` and `DIRECT_URL` secret link bindings.
 
 ### `DatabaseArgs`
 
@@ -85,9 +87,10 @@ Provisions a `core.StatefulResource` per-environment Neon PostgreSQL branch, rea
 | `ProjectID` | `pulumi.StringInput` | No | Direct Neon project ID when `Project` is omitted. |
 | `DefaultBranchID` | `pulumi.StringInput` | No | Direct root branch ID when `Project` is omitted. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `BranchFrom` | `string` | No | Parent environment stack to branch from (defaults to `"prod"` on `stage` and `"dev"` on `preview-*`). |
-| `ParentBranchID` | `pulumi.StringInput` | No | Explicit parent branch ID override. |
-| `BranchStackRef` | `string` | No | Explicit parent `StackReference` override. |
+| `Branch` | `*core.BranchConfig` | No | Unified branching configuration (defaults to CoW `stage <- prod` and `preview-* <- dev`; pass `Disabled: true` to create a standalone root branch). |
+| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
+| `ParentBranchID` | `pulumi.StringInput` | No | Deprecated explicit parent branch ID override (use `Branch.Source`). |
+| `BranchStackRef` | `string` | No | Deprecated explicit parent `StackReference` override (use `Branch.StackRef`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection on the Neon branch. |
 | `DatabaseName` | `string` | No | PostgreSQL database name on root branches (defaults to `"openbase"`). |
 | `RoleName` | `string` | No | PostgreSQL role name on root branches (defaults to `"openbase_app"`). |
@@ -99,8 +102,7 @@ Provisions a `core.StatefulResource` per-environment Neon PostgreSQL branch, rea
 | Field | Type | Description |
 | --- | --- | --- |
 | `BranchID` | `pulumi.StringOutput` | Provisioned Neon branch ID. |
-| `EndpointHost` | `pulumi.StringOutput` | Neon compute endpoint hostname. |
-| `DatabaseName` | `pulumi.StringOutput` | PostgreSQL database name. |
-| `RoleName` | `pulumi.StringOutput` | PostgreSQL role name. |
-| `Password` | `pulumi.StringOutput` | Secret-wrapped PostgreSQL role password. |
-| `ConnectionString` | `pulumi.StringOutput` | Secret-wrapped pooled/direct `postgres://` connection URI. |
+| `Host` | `pulumi.StringOutput` | Direct unpooled Neon compute hostname. |
+| `PoolerHost` | `pulumi.StringOutput` | Pooled PgBouncer hostname (`-pooler`). |
+| `DatabaseURL` | `pulumi.StringOutput` | Secret-wrapped pooled PostgreSQL connection URI (`sslmode=require`). |
+| `DirectURL` | `pulumi.StringOutput` | Secret-wrapped direct unpooled PostgreSQL connection URI for migrations. |
