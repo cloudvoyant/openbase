@@ -94,6 +94,10 @@ run = "mise run //e2e/components:e2e:kinde"
 description = "Run live Vercel BlobStore and WebApp E2E suites"
 run = "mise run //e2e/components:e2e:vercel"
 
+[tasks."e2e:k8s"]
+description = "Run live local kind Kubernetes E2E suite (Envoy Gateway, Knative Serving, Calico NetworkPolicy, agent-sandbox)"
+run = "mise run //e2e/components:e2e:k8s"
+
 [tasks."e2e:apps"]
 description = "Run live full-stack Vercel+Neon+Kinde and GCP+Neon+Kinde app E2E suites"
 run = "mise run //e2e/components:e2e:apps"

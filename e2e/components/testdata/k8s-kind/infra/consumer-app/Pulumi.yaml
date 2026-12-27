@@ -1,0 +1,3 @@
+name: consumer-app
+runtime: go
+description: OpenBase kind E2E authorized consumer project
