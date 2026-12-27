@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	openbase "github.com/cloudvoyant/openbase/libs/components"
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/kinde"
 )
 
@@ -121,6 +122,51 @@ func TestKindeOidcApp(t *testing.T) {
 			if !errors.Is(errMissingOidcSrc, kinde.ErrOidcSourceRequired) {
 				t.Fatalf("expected ErrOidcSourceRequired, got %v", errMissingOidcSrc)
 			}
+		})
+	})
+}
+
+func TestKindeOidcLinkBindings(t *testing.T) {
+	t.Run("given a kinde.OidcApp linked into a consumer", func(t *testing.T) {
+		t.Run("when resolving Links, then Bindings emit OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_REDIRECT_URL, and secret OIDC_CLIENT_SECRET", func(t *testing.T) {
+			// Arrange.
+			issuerCh := make(chan string, 1)
+			clientIDCh := make(chan string, 1)
+			redirectCh := make(chan string, 1)
+			secretCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				auth, err := kinde.NewOidcApp(ctx, "auth", &kinde.OidcAppArgs{
+					IssuerURL:    pulumi.String("https://nonprod.kinde.com"),
+					ClientID:     pulumi.String("cid_123"),
+					ClientSecret: pulumi.String("csec_456"),
+					SiteURL:      pulumi.String("https://app.example.com"),
+					CallbackPath: "/api/auth/callback/oidc",
+				})
+				if err != nil {
+					return err
+				}
+				res, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.EnvDev,
+				}, []core.Resource{auth})
+				if err != nil {
+					return err
+				}
+				res.Bindings.Env["OIDC_ISSUER_URL"].ApplyT(func(v string) string { issuerCh <- v; return v })
+				res.Bindings.Env["OIDC_CLIENT_ID"].ApplyT(func(v string) string { clientIDCh <- v; return v })
+				res.Bindings.Env["OIDC_REDIRECT_URL"].ApplyT(func(v string) string { redirectCh <- v; return v })
+				res.Bindings.Secrets["OIDC_CLIENT_SECRET"].ApplyT(func(v string) string { secretCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "dev", newKindeMocks()))
+
+			// Assert.
+			requireKindeNoErr(t, err)
+			assertKindeEq(t, "OIDC_ISSUER_URL", <-issuerCh, "https://nonprod.kinde.com")
+			assertKindeEq(t, "OIDC_CLIENT_ID", <-clientIDCh, "cid_123")
+			assertKindeEq(t, "OIDC_REDIRECT_URL", <-redirectCh, "https://app.example.com/api/auth/callback/oidc")
+			assertKindeEq(t, "OIDC_CLIENT_SECRET", <-secretCh, "csec_456")
 		})
 	})
 }

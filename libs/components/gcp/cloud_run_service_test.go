@@ -145,6 +145,105 @@ func TestCloudRunService(t *testing.T) {
 	})
 }
 
+func TestCloudRunUnifiedContracts(t *testing.T) {
+	t.Run("given CloudRunService as core.ServiceResource with 3-tier Visibility and LinkBindings", func(t *testing.T) {
+		t.Run("when using VisibilityPrivate and deprecated VisibilityWorker, then both normalize to core.VisibilityPrivate with internal ingress", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+			var privSvc, workerSvc core.ServiceResource
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				p, err := gcp.NewCloudRunService(ctx, "priv-api", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Visibility:  core.VisibilityPrivate,
+				})
+				if err != nil {
+					return err
+				}
+				w, err := gcp.NewCloudRunService(ctx, "worker-api", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Visibility:  gcp.VisibilityWorker, //nolint:staticcheck // Verifies deprecated alias.
+				})
+				if err != nil {
+					return err
+				}
+				privSvc, workerSvc = p, w
+				return nil
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+
+			// Assert.
+			requireGCPNoErr(t, err)
+			if privSvc.ServiceVisibility() != core.VisibilityPrivate || workerSvc.ServiceVisibility() != core.VisibilityPrivate {
+				t.Fatalf("expected private visibility for both, got priv=%q worker=%q", privSvc.ServiceVisibility(), workerSvc.ServiceVisibility())
+			}
+			svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
+			if !ok || svcRec.inputs["ingress"].StringValue() != "INGRESS_TRAFFIC_INTERNAL_ONLY" {
+				t.Fatalf("expected INGRESS_TRAFFIC_INTERNAL_ONLY, got %+v", svcRec.inputs["ingress"])
+			}
+		})
+	})
+}
+
+func TestCloudRunLinkBindings(t *testing.T) {
+	t.Run("given CloudRunService linked to a bucket and peer service", func(t *testing.T) {
+		t.Run("when resolving Links with caller overrides, then default env vars wire automatically while caller Env wins", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "dev",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+				})
+				if err != nil {
+					return err
+				}
+				peer, err := gcp.NewCloudRunService(ctx, "billing-api", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Visibility:  core.VisibilityInternal,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Links:       []core.Resource{bkt, peer},
+					Env: map[string]pulumi.StringInput{
+						"STORAGE_BUCKET": pulumi.String("custom-override-bucket"),
+					},
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+
+			// Assert.
+			requireGCPNoErr(t, err)
+			webRec, ok := mocks.findByName("gcp:cloudrunv2/service:Service", "web-svc")
+			if !ok {
+				t.Fatal("expected web-svc Cloud Run service")
+			}
+			envVals := extractCloudRunEnvMap(webRec)
+			if envVals["STORAGE_BUCKET"] != "custom-override-bucket" {
+				t.Fatalf("expected caller override STORAGE_BUCKET, got %q", envVals["STORAGE_BUCKET"])
+			}
+			if envVals["BILLING_API_URL"] == "" || envVals["STORAGE_BUCKET_URL"] == "" || envVals["GCP_PROJECT_ID"] != "cloudvoyant-openbase" {
+				t.Fatalf("expected auto-wired LinkBindings in CloudRun env, got %+v", envVals)
+			}
+		})
+	})
+}
+
 // Private helpers ------------------------------------------------------------
 
 func assertBoundedSAAndServiceName(t *testing.T, mocks *gcpMocks, saID string) {

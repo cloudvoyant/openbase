@@ -10,6 +10,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	openbase "github.com/cloudvoyant/openbase/libs/components"
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/neon"
 )
 
@@ -123,11 +124,114 @@ func TestNeonDatabase(t *testing.T) {
 	})
 }
 
+func TestNeonProjectNamingAndBranchConfig(t *testing.T) {
+	t.Run("given neon.NewProject display name defaults and override", func(t *testing.T) {
+		t.Run("when NeonProjectName is omitted vs explicit, then new projects default to <project> and honor explicit override", func(t *testing.T) {
+			// Arrange.
+			defaultMocks := newNeonMocks()
+			overrideMocks := newNeonMocks()
+
+			// Act.
+			errDefault := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{OrgID: "org-test"})
+				return err
+			}, pulumi.WithMocks("difflab-io-shared", "shared", defaultMocks))
+
+			errOverride := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{
+					OrgID:           "org-test",
+					NeonProjectName: "difflab-custom-cluster",
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io-shared", "shared", overrideMocks))
+
+			// Assert.
+			requireNeonNoErr(t, errDefault)
+			requireNeonNoErr(t, errOverride)
+			if got := defaultMocks.lastProjectName; got != "difflab-io" {
+				t.Fatalf("default neon project name = %q, want difflab-io", got)
+			}
+			if got := overrideMocks.lastProjectName; got != "difflab-custom-cluster" {
+				t.Fatalf("override neon project name = %q, want difflab-custom-cluster", got)
+			}
+		})
+	})
+
+	t.Run("given neon.NewDatabase with unified BranchConfig and LinkBindings", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true on preview, then it creates a standalone root branch with Role and Database and emits DATABASE_URL/DIRECT_URL bindings", func(t *testing.T) {
+			// Arrange.
+			mocks := newNeonMocks()
+			dbURLCh := make(chan string, 1)
+			directURLCh := make(chan string, 1)
+			var branchSrc string
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
+					ProjectID: pulumi.String("proj-123"),
+					Branch:    &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				branchSrc = db.BranchSource()
+				res, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.Environment("preview-pr-7"),
+				}, []core.Resource{db})
+				if err != nil {
+					return err
+				}
+				res.Bindings.Secrets["DATABASE_URL"].ApplyT(func(v string) string { dbURLCh <- v; return v })
+				res.Bindings.Secrets["DIRECT_URL"].ApplyT(func(v string) string { directURLCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "preview-pr-7", mocks))
+
+			// Assert.
+			requireNeonNoErr(t, err)
+			if branchSrc != "" {
+				t.Fatalf("expected empty BranchSource when Disabled, got %q", branchSrc)
+			}
+			mocks.assertCount(t, "pulumi:pulumi:StackReference", 0)
+			mocks.assertCount(t, "neon:index/role:Role", 1)
+			mocks.assertCount(t, "neon:index/database:Database", 1)
+			if got := <-dbURLCh; !strings.Contains(got, "-pooler.neon.tech") {
+				t.Fatalf("expected pooled DATABASE_URL binding, got %q", got)
+			}
+			if got := <-directURLCh; strings.Contains(got, "-pooler") {
+				t.Fatalf("expected direct DIRECT_URL binding, got %q", got)
+			}
+		})
+
+		t.Run("when branching a secondary database from a multi-DB dev stack, then parent branchId resolves by matching manifest name", func(t *testing.T) {
+			// Arrange.
+			mocks := newNeonMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := neon.NewDatabase(ctx, "analytics", &neon.DatabaseArgs{
+					ProjectID: pulumi.String("proj-123"),
+					Branch:    &core.BranchConfig{PreviewFrom: "dev"},
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "preview-pr-8", mocks))
+
+			// Assert.
+			requireNeonNoErr(t, err)
+			if got := mocks.lastParentBranchID; got != "br-analytics-dev" {
+				t.Fatalf("parentId = %q, want br-analytics-dev", got)
+			}
+		})
+	})
+}
+
 // Private helpers ------------------------------------------------------------
 
 type neonMocks struct {
-	mu     sync.Mutex
-	counts map[string]int
+	mu                 sync.Mutex
+	counts             map[string]int
+	lastProjectName    string
+	lastParentBranchID string
 }
 
 func newNeonMocks() *neonMocks {
@@ -141,10 +245,17 @@ func (m *neonMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Pro
 	outs := a.Inputs.Copy()
 	switch a.TypeToken {
 	case "neon:index/project:Project":
+		if n, ok := a.Inputs["name"]; ok && n.IsString() {
+			m.lastProjectName = n.StringValue()
+		}
 		outs["branch"] = resource.NewObjectProperty(resource.PropertyMap{
 			"id": resource.NewStringProperty("br-main"),
 		})
 		outs["regionId"] = resource.NewStringProperty("aws-us-east-1")
+	case "neon:index/branch:Branch":
+		if p, ok := a.Inputs["parentId"]; ok && p.IsString() {
+			m.lastParentBranchID = p.StringValue()
+		}
 	case "neon:index/endpoint:Endpoint":
 		outs["host"] = resource.NewStringProperty("ep-test.neon.tech")
 		outs["hostPooler"] = resource.NewStringProperty("ep-test-pooler.neon.tech")
@@ -154,6 +265,17 @@ func (m *neonMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Pro
 			"neonDefaultRegionId": resource.NewStringProperty("aws-us-east-1"),
 			"neonProjectId":       resource.NewStringProperty("proj-from-ref"),
 			"neonDefaultBranchId": resource.NewStringProperty("br-main-ref"),
+			"branchId":            resource.NewStringProperty("br-primary-dev"),
+			core.ManifestOutputKey: resource.NewObjectProperty(resource.PropertyMap{
+				"resources": resource.NewObjectProperty(resource.PropertyMap{
+					"analytics": resource.NewObjectProperty(resource.PropertyMap{
+						"kind": resource.NewStringProperty("neon-database"),
+						"attributes": resource.NewObjectProperty(resource.PropertyMap{
+							"branchId": resource.NewStringProperty("br-analytics-dev"),
+						}),
+					}),
+				}),
+			}),
 		})
 	}
 	return a.Name + "_id", outs, nil

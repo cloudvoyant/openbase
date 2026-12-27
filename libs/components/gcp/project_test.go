@@ -200,6 +200,40 @@ func (m *gcpMocks) findFirst(typeToken string) (gcpMockRecord, bool) {
 	return gcpMockRecord{}, false
 }
 
+func (m *gcpMocks) findByName(typeToken, name string) (gcpMockRecord, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.records {
+		if r.typeToken == typeToken && r.name == name {
+			return r, true
+		}
+	}
+	return gcpMockRecord{}, false
+}
+
+func extractCloudRunEnvMap(rec gcpMockRecord) map[string]string {
+	out := map[string]string{}
+	tpl, ok := rec.inputs["template"]
+	if !ok || !tpl.IsObject() {
+		return out
+	}
+	containers := tpl.ObjectValue()["containers"]
+	if !containers.IsArray() || len(containers.ArrayValue()) == 0 {
+		return out
+	}
+	envs := containers.ArrayValue()[0].ObjectValue()["envs"]
+	if !envs.IsArray() {
+		return out
+	}
+	for _, item := range envs.ArrayValue() {
+		obj := item.ObjectValue()
+		if obj["name"].IsString() && obj["value"].IsString() {
+			out[obj["name"].StringValue()] = obj["value"].StringValue()
+		}
+	}
+	return out
+}
+
 func assertProjectNotNil(t *testing.T, s *gcp.Project) {
 	t.Helper()
 	if s.Repository == nil {

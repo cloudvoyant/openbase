@@ -212,6 +212,80 @@ func TestVercelWebApp(t *testing.T) {
 	})
 }
 
+func TestVercelWebAppUnifiedContracts(t *testing.T) {
+	t.Run("given vercel.WebApp as core.ServiceResource with Visibility and LinkBindings", func(t *testing.T) {
+		t.Run("when Visibility is unset, internal, or invalid, then WebApp exposes normalized ServiceVisibility and rejects invalid values", func(t *testing.T) {
+			// Arrange.
+			var pubSvc, intSvc core.ServiceResource
+
+			// Act.
+			errValid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				a, err := vercel.NewWebApp(ctx, "web-pub", &vercel.WebAppArgs{
+					VercelProjectID: pulumi.String("prj_123"),
+				})
+				if err != nil {
+					return err
+				}
+				b, err := vercel.NewWebApp(ctx, "web-int", &vercel.WebAppArgs{
+					VercelProjectID: pulumi.String("prj_123"),
+					Visibility:      core.VisibilityInternal,
+				})
+				if err != nil {
+					return err
+				}
+				pubSvc, intSvc = a, b
+				return nil
+			}, pulumi.WithMocks("storefront", "dev", newVercelMocks()))
+
+			errInvalid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := vercel.NewWebApp(ctx, "web-bad", &vercel.WebAppArgs{
+					VercelProjectID: pulumi.String("prj_123"),
+					Visibility:      "external-only",
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "dev", newVercelMocks()))
+
+			// Assert.
+			requireVercelNoErr(t, errValid)
+			if pubSvc.ServiceVisibility() != core.VisibilityPublic {
+				t.Fatalf("default visibility = %q, want public", pubSvc.ServiceVisibility())
+			}
+			if intSvc.ServiceVisibility() != core.VisibilityInternal {
+				t.Fatalf("internal visibility = %q, want internal", intSvc.ServiceVisibility())
+			}
+			if !errors.Is(errInvalid, core.ErrInvalidVisibility) {
+				t.Fatalf("expected ErrInvalidVisibility, got %v", errInvalid)
+			}
+		})
+
+		t.Run("when linking a gcp.Bucket into vercel.WebApp on dev, then generic LinkBindings auto-wire STORAGE_BUCKET and STORAGE_BUCKET_URL", func(t *testing.T) {
+			// Arrange.
+			mocks := newVercelMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "dev",
+					BucketNamespace: "cv-openbase",
+				})
+				if err != nil {
+					return err
+				}
+				_, err = vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
+					VercelProjectID: pulumi.String("prj_123"),
+					Links:           []core.Resource{bkt},
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+
+			// Assert (OB_ENVIRONMENT + STORAGE_BUCKET + STORAGE_BUCKET_URL).
+			requireVercelNoErr(t, err)
+			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 3)
+		})
+	})
+}
+
 // Private helpers ------------------------------------------------------------
 
 func assertStagedVercelJSON(t *testing.T, srcDir, stagedPath, origCfg string) {

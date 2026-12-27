@@ -19,7 +19,13 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatelessResource = (*WebApp)(nil)
+var _ core.ServiceResource = (*WebApp)(nil)
+
+func init() {
+	core.RegisterRemoteBindingsHandler("vercel-webapp", func(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
+		return core.PeerServiceBindings(remote.Name(), remote.Attr("url")), nil
+	})
+}
 
 // ErrProjectSourceRequired reports a missing Vercel project reference on WebAppArgs.
 var ErrProjectSourceRequired = errors.New("vercel: project or vercelProjectId is required")
@@ -74,8 +80,10 @@ type WebAppArgs struct {
 	// APIToken optionally supplies the Vercel API token for direct REST calls (such as HTTP-01 cert issuance); falls back to Pulumi vercel:apiToken config.
 	APIToken pulumi.StringInput
 	// CDN optionally configures Vercel Edge Network caching and /_vercel/image optimization via staged vercel.json merging.
-	CDN      *CDNConfig
-	Revision string
+	CDN *CDNConfig
+	// Visibility declares the 3-tier exposure contract (defaults to core.VisibilityPublic).
+	Visibility core.Visibility
+	Revision   string
 }
 
 // WebApp is the provisioned Vercel WebApp handle with scoped env vars, Deployment, and Aliases.
@@ -92,15 +100,22 @@ type WebApp struct {
 	URLs          pulumi.StringArrayOutput
 	AliasHost     pulumi.StringOutput
 	DeploymentID  pulumi.StringOutput
+	visibility    core.Visibility
 }
 
-// NewWebApp provisions a Vercel WebApp component satisfying core.StatelessResource.
+// ServiceURL returns the primary HTTPS URL of the Vercel WebApp.
+func (w *WebApp) ServiceURL() pulumi.StringOutput { return w.URL }
+
+// ServiceVisibility returns the normalized 3-tier Visibility mode of the Vercel WebApp.
+func (w *WebApp) ServiceVisibility() core.Visibility { return w.visibility }
+
+// NewWebApp provisions a Vercel WebApp component satisfying core.ServiceResource.
 func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulumi.ResourceOption) (*WebApp, error) {
 	spec, err := normalizeWebAppArgs(args)
 	if err != nil {
 		return nil, err
 	}
-	res := &WebApp{}
+	res := &WebApp{visibility: spec.Visibility}
 	meta, err := core.InitStateless(ctx, "openbase:vercel:WebApp", "vercel-webapp", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
 		Project:     spec.ProjectName,
@@ -122,12 +137,16 @@ func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulum
 			"url":          res.URL,
 			"aliasHost":    res.AliasHost,
 			"deploymentId": res.DeploymentID,
+			"visibility":   pulumi.String(string(res.visibility)).ToStringOutput(),
 		},
 		StackExports: map[string]pulumi.Input{
 			"url":          res.URL,
 			"urls":         res.URLs,
 			"aliasHost":    res.AliasHost,
 			"deploymentId": res.DeploymentID,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(meta.Name, res.URL), nil
 		},
 	})
 	return res, registerWebAppOutputs(ctx, meta, res)
@@ -139,7 +158,12 @@ func normalizeWebAppArgs(args *WebAppArgs) (WebAppArgs, error) {
 	if args == nil || (args.Project == nil && args.VercelProjectID == nil) {
 		return WebAppArgs{}, ErrProjectSourceRequired
 	}
+	vis, err := core.ParseVisibility(args.Visibility)
+	if err != nil {
+		return WebAppArgs{}, err
+	}
 	spec := *args
+	spec.Visibility = vis
 	if spec.SourceDir != "" && spec.SourceDir != "." && spec.PathPrefix == "" {
 		spec.PathPrefix = spec.SourceDir
 	}
@@ -246,7 +270,7 @@ func resolveWebAppLinks(
 	spec WebAppArgs,
 	refs webAppRefs,
 ) (webAppEnvVars, error) {
-	if _, err := core.ResolveLinks(core.LinkGrantContext{
+	resolved, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx:          ctx,
 		ConsumerName: meta.CanonicalName,
 		ConsumerMeta: meta,
@@ -260,47 +284,20 @@ func resolveWebAppLinks(
 			},
 		},
 		Brokers: spec.Brokers,
-	}, spec.Links); err != nil {
+	}, spec.Links)
+	if err != nil {
 		return webAppEnvVars{}, err
 	}
-	vars := webAppEnvVars{
-		plain:   make(map[string]pulumi.StringOutput, len(spec.Env)+2),
-		secrets: make(map[string]pulumi.StringOutput, len(spec.Secrets)),
+	plain, secrets := core.MergeLinkBindings(resolved.Bindings, spec.Env, spec.Secrets)
+	if _, exists := plain["OB_ENVIRONMENT"]; !exists {
+		plain["OB_ENVIRONMENT"] = pulumi.String(meta.Environment.String()).ToStringOutput()
 	}
-	vars.plain["OB_ENVIRONMENT"] = pulumi.String(meta.Environment.String()).ToStringOutput()
 	if spec.Revision != "" {
-		vars.plain["OB_REVISION"] = pulumi.String(spec.Revision).ToStringOutput()
-	}
-	for k, v := range spec.Env {
-		vars.plain[k] = v.ToStringOutput()
-	}
-	for k, v := range spec.Secrets {
-		vars.secrets[k] = pulumi.ToSecret(v.ToStringOutput()).(pulumi.StringOutput)
-	}
-	injectLinkedBlobEnvVars(spec.Links, &vars)
-	return vars, nil
-}
-
-func injectLinkedBlobEnvVars(links []core.Resource, vars *webAppEnvVars) {
-	for _, link := range links {
-		if link == nil {
-			continue
-		}
-		desc := link.Link()
-		if desc.Kind != "vercel-blob" {
-			continue
-		}
-		if _, exists := vars.plain["BLOB_BASE_URL"]; !exists {
-			if base, ok := desc.Attributes["blobBaseUrl"]; ok && isOutSet(base) {
-				vars.plain["BLOB_BASE_URL"] = base
-			}
-		}
-		if _, exists := vars.secrets["BLOB_READ_WRITE_TOKEN"]; !exists {
-			if tok, ok := desc.Attributes["blobReadWriteToken"]; ok && isOutSet(tok) {
-				vars.secrets["BLOB_READ_WRITE_TOKEN"] = pulumi.ToSecret(tok).(pulumi.StringOutput)
-			}
+		if _, exists := plain["OB_REVISION"]; !exists {
+			plain["OB_REVISION"] = pulumi.String(spec.Revision).ToStringOutput()
 		}
 	}
+	return webAppEnvVars{plain: plain, secrets: secrets}, nil
 }
 
 func createScopedProjectEnvVars(

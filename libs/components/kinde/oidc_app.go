@@ -14,6 +14,10 @@ import (
 
 var _ core.StatelessResource = (*OidcApp)(nil)
 
+func init() {
+	core.RegisterRemoteBindingsHandler("kinde-oidc-app", remoteOidcBindings)
+}
+
 // ErrOidcSourceRequired reports missing Project or explicit credentials on OidcAppArgs.
 var ErrOidcSourceRequired = errors.New("kinde: project or explicit environment outputs are required")
 
@@ -222,7 +226,29 @@ func buildOidcLink(meta core.ResourceMeta, res *OidcApp) core.LinkDescriptor {
 			"kindeIssuerUrl":   res.IssuerURL,
 			"kindeRedirectUrl": res.RedirectURL,
 		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"OIDC_ISSUER_URL":   res.IssuerURL,
+					"OIDC_CLIENT_ID":    res.ClientID,
+					"OIDC_REDIRECT_URL": res.RedirectURL,
+				},
+				Secrets: map[string]pulumi.StringOutput{
+					"OIDC_CLIENT_SECRET": res.ClientSecret,
+				},
+			}, nil
+		},
 	}
+}
+
+func remoteOidcBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
+	return core.LinkBindings{
+		Env: map[string]pulumi.StringOutput{
+			"OIDC_ISSUER_URL":   remote.Attr("issuerUrl"),
+			"OIDC_CLIENT_ID":    remote.Attr("clientId"),
+			"OIDC_REDIRECT_URL": remote.Attr("redirectUrl"),
+		},
+	}, nil
 }
 
 func registerOidcOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *OidcApp) error {

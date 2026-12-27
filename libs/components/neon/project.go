@@ -23,9 +23,11 @@ type ProjectInput interface {
 
 // ProjectArgs configures an application's shared Neon Project cluster in Premise's infra/shared stack.
 type ProjectArgs struct {
-	ProjectName             string
-	Repo                    string
-	Account                 AccountInput
+	ProjectName string
+	Repo        string
+	Account     AccountInput
+	// NeonProjectName overrides the display name in Neon (defaults to <project>).
+	NeonProjectName         string
 	OrgID                   string
 	RegionID                string
 	APIKey                  pulumi.StringInput
@@ -42,6 +44,7 @@ type Project struct {
 
 	Project         *neonprov.Project
 	ProjectID       pulumi.StringOutput
+	NeonProjectName pulumi.StringOutput
 	DefaultBranchID pulumi.StringOutput
 	RegionID        pulumi.StringOutput
 	apiKey          pulumi.StringInput
@@ -80,6 +83,7 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	}
 	res.Project = proj
 	res.ProjectID = proj.ID().ToStringOutput()
+	res.NeonProjectName = proj.Name
 	res.DefaultBranchID = proj.Branch.Id().Elem()
 	res.RegionID = proj.RegionId
 	populateProjectAPISettings(args, res)
@@ -160,8 +164,9 @@ func createNeonProject(
 	orgOut, regionOut := resolveNeonProjectAccountInputs(args)
 	pgVer := defaultNeonInt(args.PostgresVersion, 17)
 	retention := defaultNeonInt(args.HistoryRetentionSeconds, 86400)
+	displayName := defaultIdentifier(args.NeonProjectName, defaultIdentifier(meta.Project, meta.CanonicalName))
 	projArgs := &neonprov.ProjectArgs{
-		Name:                    pulumi.String(meta.CanonicalName),
+		Name:                    pulumi.String(displayName),
 		RegionId:                regionOut,
 		PgVersion:               pulumi.Float64(float64(pgVer)),
 		HistoryRetentionSeconds: pulumi.Float64(float64(retention)),
@@ -169,6 +174,9 @@ func createNeonProject(
 		OrgId:                   nonEmptyNeonPtrOutput(orgOut),
 	}
 	projOpts := []pulumi.ResourceOption{pulumi.Parent(parent)}
+	if args.NeonProjectName == "" {
+		projOpts = append(projOpts, pulumi.IgnoreChanges([]string{"name"}))
+	}
 	if args.ImportProjectID != "" {
 		projOpts = append(projOpts, pulumi.Import(pulumi.ID(args.ImportProjectID)))
 	}

@@ -47,7 +47,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 					BranchFrom:         "dev",
 					VercelProjectID:    pulumi.String("prj_1"),
 					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
-					Seed:               &core.SeedConfig{Source: pulumi.String("vercel_blob_rw_dev")},
+					Seed:               &core.SeedConfig{Source: pulumi.String("vercel_blob_rw_dev")}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
 				})
 				if err != nil {
 					return err
@@ -77,7 +77,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 					Environment:     "preview-pr-10",
 					BranchFrom:      "dev",
 					VercelProjectID: pulumi.String("prj_1"),
-					Seed: &core.SeedConfig{
+					Seed: &core.SeedConfig{ //nolint:staticcheck // Verifies legacy SeedConfig shim.
 						Disabled: true,
 						Source:   pulumi.String("vercel_blob_rw_dev"),
 					},
@@ -92,6 +92,45 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 			// Assert.
 			require.NoError(t, err)
 			require.Empty(t, <-seedTokCh)
+		})
+
+		t.Run("when using BranchConfig Disabled and LinkBindings, then Disabled skips seeding and Links emit BLOB_BASE_URL and BLOB_READ_WRITE_TOKEN", func(t *testing.T) {
+			// Arrange.
+			mocks := &blobTestMocks{counts: map[string]int{}}
+			baseCh := make(chan string, 1)
+			tokCh := make(chan string, 1)
+			var branchSrc string
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				store, err := NewBlobStore(ctx, "uploads", &BlobStoreArgs{
+					ProjectName:        "storefront",
+					Environment:        "preview-pr-11",
+					VercelProjectID:    pulumi.String("prj_1"),
+					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
+					Branch:             &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				branchSrc = store.BranchSource()
+				res, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.Environment("preview-pr-11"),
+				}, []core.Resource{store})
+				if err != nil {
+					return err
+				}
+				res.Bindings.Env["BLOB_BASE_URL"].ApplyT(func(v string) string { baseCh <- v; return v })
+				res.Bindings.Secrets["BLOB_READ_WRITE_TOKEN"].ApplyT(func(v string) string { tokCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "preview-pr-11", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Empty(t, branchSrc)
+			require.Equal(t, "https://abcxyz.public.blob.vercel-storage.com", <-baseCh)
+			require.Equal(t, "vercel_blob_rw_prev", <-tokCh)
 		})
 	})
 

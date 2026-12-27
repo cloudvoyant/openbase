@@ -12,15 +12,20 @@ import (
 
 var _ core.StatefulResource = (*Storage)(nil)
 
-// StorageArgs configures an offline synthetic StatefulResource component supporting BranchFrom overlays.
+// StorageArgs configures an offline synthetic StatefulResource component supporting BranchConfig overlays.
 type StorageArgs struct {
 	ProjectName string
 	Repo        string
 	Environment string
 	Kind        string
-	BranchFrom  string
-	Backup      *bool
-	Links       []core.Resource
+	// Branch configures unified cross-environment data lineage (From, StageFrom, PreviewFrom, Disabled).
+	Branch *core.BranchConfig
+	// BranchFrom is the deprecated flat parent environment override.
+	//
+	// Deprecated: Use Branch (*core.BranchConfig) instead.
+	BranchFrom string
+	Backup     *bool
+	Links      []core.Resource
 }
 
 // Storage is the deterministic offline StatefulResource handle returned by NewStorage.
@@ -37,6 +42,13 @@ func NewStorage(ctx *pulumi.Context, name string, args *StorageArgs, opts ...pul
 	if args == nil {
 		args = &StorageArgs{}
 	}
+	branchFrom := args.BranchFrom
+	if env, err := core.ResolveEnvironment(ctx, args.Environment); err == nil {
+		resolved := core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, args.ProjectName), args.Branch, core.LegacyBranchInputs{
+			BranchFrom: args.BranchFrom,
+		}, core.BranchDefaults{})
+		branchFrom = resolved.From
+	}
 	st := &Storage{}
 	meta, err := core.InitStateful(ctx, "openbase:synthetic:Storage", "synthetic-storage", st, &st.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -44,7 +56,7 @@ func NewStorage(ctx *pulumi.Context, name string, args *StorageArgs, opts ...pul
 		Repo:        args.Repo,
 		Environment: args.Environment,
 		Kind:        args.Kind,
-		BranchFrom:  args.BranchFrom,
+		BranchFrom:  branchFrom,
 		Backup:      args.Backup,
 		Links:       args.Links,
 	}, opts...)
@@ -67,6 +79,15 @@ func NewStorage(ctx *pulumi.Context, name string, args *StorageArgs, opts ...pul
 		GrantAccess: func(g core.LinkGrantContext) error {
 			st.GrantedConsumers = append(st.GrantedConsumers, fmt.Sprintf("%s:%s", g.Environment, g.ConsumerName))
 			return nil
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			env := map[string]pulumi.StringOutput{
+				"STORAGE_BUCKET": st.BucketName,
+			}
+			if fallback != "" {
+				env["STORAGE_FALLBACK_BUCKET"] = st.FallbackBucketName
+			}
+			return core.LinkBindings{Env: env}, nil
 		},
 	})
 	return st, ctx.RegisterResourceOutputs(st, pulumi.Map{

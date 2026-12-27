@@ -16,6 +16,10 @@ import (
 
 var _ core.StatefulResource = (*Database)(nil)
 
+func init() {
+	core.RegisterRemoteBindingsHandler("neon-database", remoteDatabaseBindings)
+}
+
 // ErrProjectIDRequired reports a missing Project or ProjectID on DatabaseArgs.
 var ErrProjectIDRequired = errors.New("neon: project or projectId is required")
 
@@ -29,7 +33,11 @@ type DatabaseArgs struct {
 	Environment string
 	// Kind overrides the default "neon-database" kind stored in openbaseManifest.
 	Kind string
+	// Branch configures unified cross-environment data lineage (defaults to CoW stage <- prod and preview-* <- dev; pass Disabled: true to create a standalone branch).
+	Branch *core.BranchConfig
 	// BranchFrom names the parent environment stack to branch from via Neon copy-on-write (defaults to "prod" on stage and "dev" on preview-*).
+	//
+	// Deprecated: Use Branch (*core.BranchConfig) instead.
 	BranchFrom string
 	// Backup overrides tier-default deletion protection on the Neon branch.
 	Backup *bool
@@ -42,8 +50,12 @@ type DatabaseArgs struct {
 	// DefaultBranchID sets the root Neon branch ID directly when Project is omitted.
 	DefaultBranchID pulumi.StringInput
 	// ParentBranchID overrides stack-reference lookup of the parent Neon branch ID when BranchFrom is set.
+	//
+	// Deprecated: Use Branch.Source instead.
 	ParentBranchID pulumi.StringInput
 	// BranchStackRef overrides the Pulumi StackReference name used to read the parent environment's branchId output.
+	//
+	// Deprecated: Use Branch.StackRef instead.
 	BranchStackRef string
 	// APIKey supplies the Neon API key used to call reveal_password on the Neon v2 API (inherited from Project when in-memory).
 	APIKey pulumi.StringInput
@@ -88,7 +100,7 @@ func NewDatabase(ctx *pulumi.Context, name string, args *DatabaseArgs, opts ...p
 		return nil, ErrProjectIDRequired
 	}
 	spec := *args
-	applyDefaultDBBranching(ctx, &spec)
+	branchCfg := resolveDBBranchConfig(ctx, &spec)
 	res := &Database{}
 	meta, err := core.InitStateful(ctx, "openbase:neon:Database", "neon-database", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -96,16 +108,16 @@ func NewDatabase(ctx *pulumi.Context, name string, args *DatabaseArgs, opts ...p
 		Repo:        spec.Repo,
 		Environment: spec.Environment,
 		Kind:        spec.Kind,
-		BranchFrom:  spec.BranchFrom,
+		BranchFrom:  branchCfg.From,
 		Backup:      spec.Backup,
 		Links:       spec.Links,
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	spec.BranchStackRef = core.DefaultBranchStackRef(ctx, meta.Project, meta.BranchFrom.String(), spec.BranchStackRef)
+	branchCfg.StackRef = core.DefaultBranchStackRef(ctx, meta.Project, meta.BranchFrom.String(), branchCfg.StackRef)
 	inheritNeonProjectAPISettings(&spec)
-	if err := provisionNeonBranch(ctx, name, meta, &spec, res); err != nil {
+	if err := provisionNeonBranch(ctx, name, meta, &spec, branchCfg, res); err != nil {
 		return nil, err
 	}
 	res.PublishLink(ctx, buildDatabaseLink(meta, res))
@@ -119,10 +131,19 @@ type neonParentRefs struct {
 	parentBranchID pulumi.StringOutput
 }
 
-func applyDefaultDBBranching(ctx *pulumi.Context, spec *DatabaseArgs) {
-	if env, err := core.ResolveEnvironment(ctx, spec.Environment); err == nil {
-		spec.BranchFrom = core.DefaultBranchFrom(env, spec.BranchFrom, true)
+func resolveDBBranchConfig(ctx *pulumi.Context, spec *DatabaseArgs) core.ResolvedBranch {
+	env, err := core.ResolveEnvironment(ctx, spec.Environment)
+	if err != nil {
+		return core.ResolvedBranch{From: spec.BranchFrom, StackRef: spec.BranchStackRef, Source: spec.ParentBranchID}
 	}
+	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.LegacyBranchInputs{
+		BranchFrom: spec.BranchFrom,
+		StackRef:   spec.BranchStackRef,
+		Source:     spec.ParentBranchID,
+	}, core.BranchDefaults{
+		StageFromProd:  true,
+		PreviewFromDev: true,
+	})
 }
 
 func provisionNeonBranch(
@@ -130,9 +151,10 @@ func provisionNeonBranch(
 	name string,
 	meta core.ResourceMeta,
 	spec *DatabaseArgs,
+	branchCfg core.ResolvedBranch,
 	res *Database,
 ) error {
-	refs, err := resolveNeonRefs(ctx, name, meta, spec)
+	refs, err := resolveNeonRefs(ctx, name, meta, spec, branchCfg)
 	if err != nil {
 		return err
 	}
@@ -157,9 +179,9 @@ func provisionNeonBranch(
 	return configureCredentialsAndURLs(ctx, name, meta, spec, refs.projectID, branch, ep, res)
 }
 
-func resolveNeonRefs(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec *DatabaseArgs) (neonParentRefs, error) {
+func resolveNeonRefs(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec *DatabaseArgs, branchCfg core.ResolvedBranch) (neonParentRefs, error) {
 	refs, defaultBranch := initDirectNeonRefs(spec)
-	parentBranch, err := resolveParentBranch(ctx, name, meta, spec, defaultBranch)
+	parentBranch, err := resolveParentBranch(ctx, name, meta, branchCfg, defaultBranch)
 	if err != nil {
 		return neonParentRefs{}, err
 	}
@@ -188,21 +210,24 @@ func resolveParentBranch(
 	ctx *pulumi.Context,
 	name string,
 	meta core.ResourceMeta,
-	spec *DatabaseArgs,
+	branchCfg core.ResolvedBranch,
 	defaultBranch pulumi.StringOutput,
 ) (pulumi.StringOutput, error) {
-	if spec.ParentBranchID != nil {
-		return spec.ParentBranchID.ToStringOutput(), nil
+	if branchCfg.Disabled {
+		return defaultBranch, nil
+	}
+	if branchCfg.Source != nil {
+		return branchCfg.Source.ToStringOutput(), nil
 	}
 	if meta.BranchFrom == "" {
 		return defaultBranch, nil
 	}
-	if spec.BranchStackRef != "" {
-		br, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{Name: pulumi.String(spec.BranchStackRef)})
+	if branchCfg.StackRef != "" {
+		br, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{Name: pulumi.String(branchCfg.StackRef)})
 		if err != nil {
 			return pulumi.StringOutput{}, err
 		}
-		return br.GetStringOutput(pulumi.String("branchId")), nil
+		return core.ResolveParentAttr(br, meta.Kind, name, "branchId", "branchId"), nil
 	}
 	return defaultBranch, nil
 }
@@ -339,7 +364,26 @@ func buildDatabaseLink(meta core.ResourceMeta, res *Database) core.LinkDescripto
 			"databaseUrl": res.DatabaseURL,
 			"directUrl":   res.DirectURL,
 		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Secrets: map[string]pulumi.StringOutput{
+					"DATABASE_URL": res.DatabaseURL,
+					"DIRECT_URL":   res.DirectURL,
+				},
+			}, nil
+		},
 	}
+}
+
+func remoteDatabaseBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
+	secrets := map[string]pulumi.StringOutput{}
+	if dbURL := remote.Attr("databaseUrl"); isSet(dbURL) {
+		secrets["DATABASE_URL"] = dbURL
+	}
+	if directURL := remote.Attr("directUrl"); isSet(directURL) {
+		secrets["DIRECT_URL"] = directURL
+	}
+	return core.LinkBindings{Secrets: secrets}, nil
 }
 
 func registerDatabaseOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Database) error {

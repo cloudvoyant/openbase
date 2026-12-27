@@ -45,6 +45,85 @@ func TestComponentsComposition(t *testing.T) {
 	})
 }
 
+func TestLookupEnv(t *testing.T) {
+	t.Run("given cross-project openbase.LookupEnv calls across tiers", func(t *testing.T) {
+		t.Run("when resolving default target stacks for prod, stage, dev, and preview-*, then preview maps to dev and persistent tiers map 1:1", func(t *testing.T) {
+			// Arrange.
+			cases := []struct {
+				stack   string
+				wantRef string
+			}{
+				{stack: "prod", wantRef: "organization/premise-io/prod"},
+				{stack: "stage", wantRef: "organization/premise-io/stage"},
+				{stack: "dev", wantRef: "organization/premise-io/dev"},
+				{stack: "preview-pr-42", wantRef: "organization/premise-io/dev"},
+			}
+
+			// Act / Assert.
+			for _, tc := range cases {
+				var gotRef string
+				err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+					ref, err := openbase.LookupEnv(ctx, "premise-io")
+					if err != nil {
+						return err
+					}
+					gotRef = ref.StackName()
+					return nil
+				}, pulumi.WithMocks("difflab-io", tc.stack, newScopeMocks(false)))
+				requireNoErr(t, err)
+				if gotRef != tc.wantRef {
+					t.Fatalf("LookupEnv(stack=%q) = %q, want %q", tc.stack, gotRef, tc.wantRef)
+				}
+			}
+		})
+
+		t.Run("when passing WithEnv or WithStackRef overrides, then LookupEnv targets the requested stack and rejects invalid inputs", func(t *testing.T) {
+			// Arrange.
+			var envOverrideRef, fullOverrideRef string
+
+			// Act.
+			errValid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				a, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv("preview-pr-99"))
+				if err != nil {
+					return err
+				}
+				b, err := openbase.LookupEnv(ctx, "billing-api", openbase.WithStackRef("cloudvoyant/billing-api/stage"))
+				if err != nil {
+					return err
+				}
+				envOverrideRef = a.StackName()
+				fullOverrideRef = b.StackName()
+				return nil
+			}, pulumi.WithMocks("difflab-io", "preview-pr-42", newScopeMocks(false)))
+
+			errSharedEnv := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv("shared"))
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", newScopeMocks(false)))
+
+			errBadProject := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.LookupEnv(ctx, "Bad_Project")
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", newScopeMocks(false)))
+
+			// Assert.
+			requireNoErr(t, errValid)
+			if envOverrideRef != "organization/premise-io/preview-pr-99" {
+				t.Fatalf("WithEnv ref = %q", envOverrideRef)
+			}
+			if fullOverrideRef != "cloudvoyant/billing-api/stage" {
+				t.Fatalf("WithStackRef ref = %q", fullOverrideRef)
+			}
+			if !errors.Is(errSharedEnv, core.ErrInvalidEnvironment) {
+				t.Fatalf("expected ErrInvalidEnvironment for WithEnv(shared), got %v", errSharedEnv)
+			}
+			if !errors.Is(errBadProject, core.ErrInvalidIdentifier) {
+				t.Fatalf("expected ErrInvalidIdentifier for invalid project, got %v", errBadProject)
+			}
+		})
+	})
+}
+
 // Private helpers ------------------------------------------------------------
 
 func runVercelProjectAndPreviewSpec(t *testing.T) {

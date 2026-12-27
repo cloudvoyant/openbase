@@ -61,7 +61,7 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 					Environment:     "preview-pr-42",
 					BranchFrom:      "dev",
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
+					Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
 				})
 				if err != nil {
 					return err
@@ -91,7 +91,7 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 					Environment:     "preview-pr-43",
 					BranchFrom:      "dev",
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Disabled: true},
+					Seed:            &core.SeedConfig{Disabled: true}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
 				})
 				if err != nil {
 					return err
@@ -105,6 +105,65 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, hookRegistered)
 			require.Empty(t, <-seedSrcCh)
+		})
+
+		t.Run("when using unified BranchConfig Disabled and StageFrom with LinkBindings, then branching and STORAGE_* bindings honor the unified contract", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			bucketBindingCh := make(chan string, 1)
+			urlBindingCh := make(chan string, 1)
+			projBindingCh := make(chan string, 1)
+			stageSeedSrcCh := make(chan string, 1)
+			var disabledSrc string
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				emptyPrev, err := NewBucket(ctx, "empty-uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "preview-pr-44",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+					Branch:          &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				disabledSrc = emptyPrev.BranchSource()
+				stageBkt, err := NewBucket(ctx, "stage-uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "stage",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+					Branch: &core.BranchConfig{
+						StageFrom: "prod",
+						Source:    pulumi.String("cv-openbase-storefront-prod-stage-uploads"),
+						Seed:      &core.SeedLimits{MaxObjects: 250, MaxBytes: 64 << 20},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				stageBkt.SeedSource.ApplyT(func(v string) string { stageSeedSrcCh <- v; return v })
+				resolved, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.EnvStage,
+				}, []core.Resource{stageBkt})
+				if err != nil {
+					return err
+				}
+				resolved.Bindings.Env["STORAGE_BUCKET"].ApplyT(func(v string) string { bucketBindingCh <- v; return v })
+				resolved.Bindings.Env["STORAGE_BUCKET_URL"].ApplyT(func(v string) string { urlBindingCh <- v; return v })
+				resolved.Bindings.Env["GCP_PROJECT_ID"].ApplyT(func(v string) string { projBindingCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "stage", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Empty(t, disabledSrc)
+			require.Equal(t, "cv-openbase-storefront-prod-stage-uploads", <-stageSeedSrcCh)
+			require.Equal(t, "cv-openbase-storefront-stage-stage-uploads", <-bucketBindingCh)
+			require.Equal(t, "gs://cv-openbase-storefront-stage-stage-uploads", <-urlBindingCh)
+			require.Equal(t, "cloudvoyant-openbase", <-projBindingCh)
 		})
 	})
 

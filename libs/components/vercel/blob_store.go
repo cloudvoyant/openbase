@@ -26,13 +26,25 @@ import (
 
 var _ core.StatefulResource = (*BlobStore)(nil)
 
-// BlobStoreArgs configures a per-environment Vercel BlobStore component with automatic token resolution and infra-level BranchFrom seeding.
+func init() {
+	core.RegisterRemoteBindingsHandler("vercel-blob", remoteBlobBindings)
+}
+
+// BlobStoreArgs configures a per-environment Vercel BlobStore component with automatic token resolution and infra-level BranchConfig seeding.
 type BlobStoreArgs struct {
-	ProjectName              string
-	Repo                     string
-	Environment              string
-	Kind                     string
-	BranchFrom               string
+	ProjectName string
+	Repo        string
+	Environment string
+	Kind        string
+	// Branch configures unified cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
+	Branch *core.BranchConfig
+	// BranchFrom is the deprecated flat parent environment override.
+	//
+	// Deprecated: Use Branch (*core.BranchConfig) instead.
+	BranchFrom string
+	// BranchStackRef is the deprecated flat parent stack reference override.
+	//
+	// Deprecated: Use Branch.StackRef instead.
 	BranchStackRef           string
 	Backup                   *bool
 	Links                    []core.Resource
@@ -50,7 +62,9 @@ type BlobStoreArgs struct {
 	// BlobReadWriteToken optionally overrides automatic token resolution for this store.
 	BlobReadWriteToken pulumi.StringInput
 	// Seed optionally configures eager BranchFrom blob seeding (disabled flag, source token override, and object/byte caps).
-	Seed *core.SeedConfig
+	//
+	// Deprecated: Use Branch (*core.BranchConfig) with Branch.Seed (*core.SeedLimits) instead.
+	Seed *core.SeedConfig //nolint:staticcheck // Deprecated compatibility shim for existing stacks.
 }
 
 // BlobStore is the provisioned per-environment Vercel Blob store handle with isolated storage, resolved token, and BranchFrom seeding.
@@ -77,9 +91,7 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 		args = &BlobStoreArgs{}
 	}
 	spec := *args
-	if env, err := core.ResolveEnvironment(ctx, spec.Environment); err == nil {
-		spec.BranchFrom = core.DefaultBranchFrom(env, spec.BranchFrom, false)
-	}
+	branchCfg := resolveBlobBranchConfig(ctx, spec)
 	res := &BlobStore{}
 	meta, err := core.InitStateful(ctx, "openbase:vercel:BlobStore", "vercel-blob", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -87,15 +99,15 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 		Repo:        spec.Repo,
 		Environment: spec.Environment,
 		Kind:        spec.Kind,
-		BranchFrom:  spec.BranchFrom,
+		BranchFrom:  branchCfg.From,
 		Backup:      spec.Backup,
 		Links:       spec.Links,
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	spec.BranchStackRef = core.DefaultBranchStackRef(ctx, meta.Project, meta.BranchFrom.String(), spec.BranchStackRef)
-	if err := provisionBlobStore(ctx, name, meta, spec, res); err != nil {
+	branchCfg.StackRef = core.DefaultBranchStackRef(ctx, meta.Project, meta.BranchFrom.String(), branchCfg.StackRef)
+	if err := provisionBlobStore(ctx, name, meta, spec, branchCfg, res); err != nil {
 		return nil, err
 	}
 	res.PublishLink(ctx, buildBlobLink(meta, res))
@@ -103,6 +115,21 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 }
 
 // Private helpers ------------------------------------------------------------
+
+func resolveBlobBranchConfig(ctx *pulumi.Context, spec BlobStoreArgs) core.ResolvedBranch {
+	env, err := core.ResolveEnvironment(ctx, spec.Environment)
+	if err != nil {
+		return core.ResolvedBranch{From: spec.BranchFrom, StackRef: spec.BranchStackRef}
+	}
+	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.LegacyBranchInputs{
+		BranchFrom: spec.BranchFrom,
+		StackRef:   spec.BranchStackRef,
+		Seed:       spec.Seed,
+	}, core.BranchDefaults{
+		StageFromProd:  false,
+		PreviewFromDev: true,
+	})
+}
 
 type resolvedBlobRefs struct {
 	projectID  pulumi.StringOutput
@@ -116,12 +143,13 @@ func provisionBlobStore(
 	name string,
 	meta core.ResourceMeta,
 	spec BlobStoreArgs,
+	branchCfg core.ResolvedBranch,
 	res *BlobStore,
 ) error {
 	refs := resolveBlobRefs(spec)
 	apiToken := resolveVercelAPIToken(ctx, spec.APIToken)
 
-	seedSrcTok, err := resolveBlobSeedSourceToken(ctx, name, meta, spec)
+	seedSrcTok, err := resolveBlobSeedSourceToken(ctx, name, meta, branchCfg)
 	if err != nil {
 		return err
 	}
@@ -138,7 +166,7 @@ func provisionBlobStore(
 	res.StoreID = store.ID().ToStringOutput()
 	res.BlobBaseURL = DeriveBlobBaseURL(store.ID())
 
-	seedHook, err := registerBlobSeedHook(ctx, name, meta, spec, refs, apiToken, envKey, seedSrcTok, res)
+	seedHook, err := registerBlobSeedHook(ctx, name, meta, spec, branchCfg, refs, apiToken, envKey, seedSrcTok, res)
 	if err != nil {
 		return err
 	}
@@ -301,25 +329,21 @@ func resolveBlobTokenOutput(
 	return pulumi.ToSecret(out).(pulumi.StringOutput)
 }
 
-func resolveBlobSeedSourceToken(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec BlobStoreArgs) (pulumi.StringOutput, error) {
-	var seed core.SeedConfig
-	if spec.Seed != nil {
-		seed = *spec.Seed
-	}
-	if meta.BranchFrom == "" || seed.Disabled {
+func resolveBlobSeedSourceToken(ctx *pulumi.Context, name string, meta core.ResourceMeta, branchCfg core.ResolvedBranch) (pulumi.StringOutput, error) {
+	if meta.BranchFrom == "" || branchCfg.Disabled || branchCfg.SeedDisabled {
 		return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput), nil
 	}
-	if seed.Source != nil {
-		return pulumi.ToSecret(seed.Source.ToStringOutput()).(pulumi.StringOutput), nil
+	if branchCfg.Source != nil {
+		return pulumi.ToSecret(branchCfg.Source.ToStringOutput()).(pulumi.StringOutput), nil
 	}
-	if spec.BranchStackRef != "" {
+	if branchCfg.StackRef != "" {
 		ref, err := pulumi.NewStackReference(ctx, name+"-branch-ref", &pulumi.StackReferenceArgs{
-			Name: pulumi.String(spec.BranchStackRef),
+			Name: pulumi.String(branchCfg.StackRef),
 		})
 		if err != nil {
 			return pulumi.StringOutput{}, err
 		}
-		return pulumi.ToSecret(ref.GetStringOutput(pulumi.String("blobReadWriteToken"))).(pulumi.StringOutput), nil
+		return pulumi.ToSecret(core.ResolveParentAttr(ref, meta.Kind, name, "blobReadWriteToken", "blobReadWriteToken")).(pulumi.StringOutput), nil
 	}
 	return pulumi.ToSecret(pulumi.String("")).(pulumi.StringOutput), nil
 }
@@ -329,17 +353,14 @@ func registerBlobSeedHook(
 	name string,
 	meta core.ResourceMeta,
 	spec BlobStoreArgs,
+	branchCfg core.ResolvedBranch,
 	refs resolvedBlobRefs,
 	apiToken pulumi.StringOutput,
 	envKey string,
 	seedSrcTok pulumi.StringOutput,
 	res *BlobStore,
 ) (*pulumi.ResourceHook, error) {
-	var seed core.SeedConfig
-	if spec.Seed != nil {
-		seed = *spec.Seed
-	}
-	if meta.BranchFrom == "" || seed.Disabled || !core.HasLiveMonitor() || !isOutSet(refs.projectID) {
+	if meta.BranchFrom == "" || branchCfg.Disabled || branchCfg.SeedDisabled || !core.HasLiveMonitor() || !isOutSet(refs.projectID) {
 		return nil, nil
 	}
 	type blobSeedInputs struct {
@@ -368,8 +389,8 @@ func registerBlobSeedHook(
 		return ""
 	})
 	limits := blobSeedLimits{
-		maxObjects: seed.MaxObjects,
-		maxBytes:   seed.MaxBytes,
+		maxObjects: branchCfg.MaxObjects,
+		maxBytes:   branchCfg.MaxBytes,
 	}
 	hookName := fmt.Sprintf("%s-%s-blob-seed", meta.CanonicalName, name)
 	return ctx.RegisterResourceHook(hookName, func(_ *pulumi.ResourceHookArgs) error {
@@ -503,7 +524,28 @@ func buildBlobLink(meta core.ResourceMeta, res *BlobStore) core.LinkDescriptor {
 			"blobBaseUrl":        res.BlobBaseURL,
 			"blobReadWriteToken": res.BlobReadWriteToken,
 		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"BLOB_BASE_URL": res.BlobBaseURL,
+				},
+				Secrets: map[string]pulumi.StringOutput{
+					"BLOB_READ_WRITE_TOKEN": res.BlobReadWriteToken,
+				},
+			}, nil
+		},
 	}
+}
+
+func remoteBlobBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
+	return core.LinkBindings{
+		Env: map[string]pulumi.StringOutput{
+			"BLOB_BASE_URL": remote.Attr("blobBaseUrl"),
+		},
+		Secrets: map[string]pulumi.StringOutput{
+			"BLOB_READ_WRITE_TOKEN": pulumi.ToSecret(remote.Attr("blobReadWriteToken")).(pulumi.StringOutput),
+		},
+	}, nil
 }
 
 func registerBlobOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *BlobStore) error {
