@@ -691,6 +691,81 @@ func TestServiceUnit(t *testing.T) {
 			})
 		})
 	})
+
+	t.Run("given a product graduating from the shared platform cluster to a named cluster alias", func(t *testing.T) {
+		t.Run("when swapping one line from k8s.LookupCluster(plat, \"k8s\") to k8s.LookupCluster(plat, \"k8s-difflab\"), then linked service URL switches from cluster-local DNS to cross-cluster HTTPS", func(t *testing.T) {
+			// Arrange.
+			sharedURLCh := make(chan string, 1)
+			graduatedURLCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				sharedCluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+					Org:        "cloudvoyant",
+					Kubeconfig: pulumi.String("kc-shared"),
+					BaseDomain: pulumi.String("gcp.cloudvoyant.io"),
+					Gateway:    &k8s.GatewayConfig{TLSSecretName: pulumi.String("tls-shared")},
+				})
+				if err != nil {
+					return err
+				}
+				dedicatedCluster, err := k8s.NewCluster(ctx, "k8s-difflab", &k8s.ClusterArgs{
+					Org:        "cloudvoyant",
+					Kubeconfig: pulumi.String("kc-difflab"),
+					BaseDomain: pulumi.String("difflab.gcp.cloudvoyant.io"),
+					Gateway:    &k8s.GatewayConfig{TLSSecretName: pulumi.String("tls-difflab")},
+				})
+				if err != nil {
+					return err
+				}
+				platScope := core.NewLocalAccountScopeRef("cloudvoyant/platform/platform", map[string]core.AccountResource{
+					"k8s":         sharedCluster,
+					"k8s-difflab": dedicatedCluster,
+				})
+				premiseAPI, err := k8s.NewService(ctx, "premise-api", &k8s.ServiceArgs{
+					ProjectName: "premise-io",
+					Environment: "dev",
+					Cluster:     k8s.LookupCluster(platScope, "k8s"),
+					Image:       pulumi.String("ghcr.io/cloudvoyant/premise:dev"),
+					Visibility:  k8s.VisibilityPublic,
+				})
+				if err != nil {
+					return err
+				}
+				premiseEnv := core.NewLocalResourceScopeRef("cloudvoyant/premise-io/dev", map[string]core.Resource{
+					"premise-api": premiseAPI,
+				})
+				webShared, err := k8s.NewService(ctx, "web-stage1", &k8s.ServiceArgs{
+					ProjectName: "difflab-io",
+					Environment: "dev",
+					Cluster:     k8s.LookupCluster(platScope, "k8s"),
+					Image:       pulumi.String("ghcr.io/cloudvoyant/difflab:dev"),
+					Links:       []core.Resource{k8s.LookupService(premiseEnv, "premise-api")},
+				})
+				if err != nil {
+					return err
+				}
+				webGraduated, err := k8s.NewService(ctx, "web-stage2", &k8s.ServiceArgs{
+					ProjectName: "difflab-io",
+					Environment: "dev",
+					Cluster:     k8s.LookupCluster(platScope, "k8s-difflab"),
+					Image:       pulumi.String("ghcr.io/cloudvoyant/difflab:dev"),
+					Links:       []core.Resource{k8s.LookupService(premiseEnv, "premise-api")},
+				})
+				if err != nil {
+					return err
+				}
+				webShared.ResolvedEnv["PREMISE_API_URL"].ApplyT(func(v string) string { sharedURLCh <- v; return v })
+				webGraduated.ResolvedEnv["PREMISE_API_URL"].ApplyT(func(v string) string { graduatedURLCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io", "dev", testutils.NewPulumiMocks()))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "http://premise-api.premise-io-dev.svc.cluster.local", <-sharedURLCh)
+			require.Equal(t, "https://premise-io-premise-api-dev.gcp.cloudvoyant.io", <-graduatedURLCh)
+		})
+	})
 }
 
 // Private helpers ------------------------------------------------------------

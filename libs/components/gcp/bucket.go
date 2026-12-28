@@ -46,10 +46,12 @@ type BucketArgs struct {
 	Environment string
 	Kind        string
 	// Branch configures cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
-	Branch          *core.BranchConfig
-	Backup          *bool
-	Links           []core.Resource
-	Account         AccountInput
+	Branch  *core.BranchConfig
+	Backup  *bool
+	Links   []core.Resource
+	Account AccountInput
+	// Project optionally inherits the dedicated per-product GCP project from gcp.Project or gcp.LookupProject(shared, "gcp").
+	Project         ProjectInput
 	GCPProject      pulumi.StringPtrInput
 	BucketNamespace string
 	Location        string
@@ -135,12 +137,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	}
 	spec := *args
 	branchCfg := resolveBucketBranchConfig(ctx, spec)
-	if spec.Account != nil && spec.GCPProject == nil {
-		acc := spec.Account.gcpAccountValues()
-		if isOutputSet(acc.gcpProject) {
-			spec.GCPProject = nonEmptyStrPtrOutput(acc.gcpProject)
-		}
-	}
+	spec.GCPProject = resolveBucketGCPProject(spec)
 	res := &Bucket{}
 	meta, err := core.InitStateful(ctx, "openbase:gcp:Bucket", "gcp-bucket", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -180,6 +177,29 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 // Private helpers ------------------------------------------------------------
 
 const sevenDaysSeconds = 604800
+
+func resolveBucketGCPProject(spec BucketArgs) pulumi.StringPtrInput {
+	if spec.GCPProject != nil {
+		return spec.GCPProject
+	}
+	var projOut, accOut pulumi.StringOutput
+	if spec.Project != nil {
+		projOut = spec.Project.gcpProjectValues().gcpProject
+	}
+	if spec.Account != nil {
+		accOut = spec.Account.gcpAccountValues().gcpProject
+	}
+	switch {
+	case isOutputSet(projOut) && isOutputSet(accOut):
+		return coalesceStringPtrOutput(projOut, accOut)
+	case isOutputSet(projOut):
+		return nonEmptyStrPtrOutput(projOut)
+	case isOutputSet(accOut):
+		return nonEmptyStrPtrOutput(accOut)
+	default:
+		return nil
+	}
+}
 
 func resolveBucketBranchConfig(ctx *pulumi.Context, spec BucketArgs) core.ResolvedBranch {
 	env, err := core.ResolveEnvironment(ctx, spec.Environment)
