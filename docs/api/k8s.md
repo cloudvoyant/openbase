@@ -87,6 +87,8 @@ Provisions an organization-level `core.AccountResource` (`openbase:k8s:Cluster`,
 | `OIDCIssuerURL` | `pulumi.StringInput` | Internal/staff OIDC issuer URL (separate from customer app OIDC). |
 | `OIDCClientID` | `pulumi.StringInput` | Staff OIDC client ID. |
 | `OIDCClientSecret` | `pulumi.StringInput` | Staff OIDC client secret stored in a Kubernetes `Secret` (`client-secret`). |
+| `OIDCRedirectURL` | `pulumi.StringInput` | Optional fixed OAuth2 callback URL (e.g. `"https://auth.gcp.cloudvoyant.io/oauth2/callback"`) overriding `<externalUrl>/oauth2/callback` for IdPs such as Google Workspace that disallow wildcard redirect URIs. |
+| `OIDCCookieDomain` | `pulumi.StringInput` | Optional shared parent cookie domain (e.g. `"gcp.cloudvoyant.io"`) set on Envoy Gateway `spec.oidc.cookieDomain` so a single fixed callback host authenticates all subdomains. |
 | `JWTIssuerURL` | `pulumi.StringInput` | Optional M2M/CI Bearer JWT issuer URL. |
 | `JWTJWKSURI` | `pulumi.StringInput` | Optional remote JWKS URI override (defaults to `<JWTIssuerURL>/.well-known/jwks.json`). |
 | `JWTAudiences` | `[]string` | Accepted Bearer JWT audiences. |

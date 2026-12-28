@@ -312,6 +312,8 @@ type resolvedEdgeAuth struct {
 	oidcIssuerURL    pulumi.StringOutput
 	oidcClientID     pulumi.StringOutput
 	oidcClientSecret pulumi.StringOutput
+	oidcRedirectURL  pulumi.StringOutput
+	oidcCookieDomain pulumi.StringOutput
 	jwtIssuerURL     pulumi.StringOutput
 	jwtJWKSURI       pulumi.StringOutput
 	jwtAudiences     pulumi.StringOutput
@@ -458,6 +460,8 @@ func mergeEdgeAuth(override *EdgeAuthConfig, clusterData k8sClusterData) resolve
 		oidcIssuerURL:    clusterData.oidcIssuerURL,
 		oidcClientID:     clusterData.oidcClientID,
 		oidcClientSecret: clusterData.oidcClientSecret,
+		oidcRedirectURL:  clusterData.oidcRedirectURL,
+		oidcCookieDomain: clusterData.oidcCookieDomain,
 		jwtIssuerURL:     clusterData.jwtIssuerURL,
 		jwtJWKSURI:       clusterData.jwtJWKSURI,
 		jwtAudiences:     clusterData.jwtAudiences,
@@ -482,16 +486,7 @@ func applyEdgeAuthOverrides(out *resolvedEdgeAuth, override *EdgeAuthConfig) {
 		out.bypassSecret = pulumi.ToSecret(override.BypassSecret.ToStringOutput()).(pulumi.StringOutput)
 		out.hasBypassStatic = true
 	}
-	if override.OIDCIssuerURL != nil {
-		out.oidcIssuerURL = override.OIDCIssuerURL.ToStringOutput()
-		out.hasOIDCStatic = true
-	}
-	if override.OIDCClientID != nil {
-		out.oidcClientID = override.OIDCClientID.ToStringOutput()
-	}
-	if override.OIDCClientSecret != nil {
-		out.oidcClientSecret = pulumi.ToSecret(override.OIDCClientSecret.ToStringOutput()).(pulumi.StringOutput)
-	}
+	applyOIDCEdgeAuthOverrides(out, override)
 	if override.JWTIssuerURL != nil {
 		out.jwtIssuerURL = override.JWTIssuerURL.ToStringOutput()
 		out.jwtJWKSURI = resolveJWKSURI(override.JWTIssuerURL, override.JWTJWKSURI)
@@ -504,6 +499,25 @@ func applyEdgeAuthOverrides(out *resolvedEdgeAuth, override *EdgeAuthConfig) {
 	}
 	if len(override.PublicPaths) > 0 {
 		out.publicPaths = mergeCSVOutputs(out.publicPaths, override.PublicPaths)
+	}
+}
+
+func applyOIDCEdgeAuthOverrides(out *resolvedEdgeAuth, override *EdgeAuthConfig) {
+	if override.OIDCIssuerURL != nil {
+		out.oidcIssuerURL = override.OIDCIssuerURL.ToStringOutput()
+		out.hasOIDCStatic = true
+	}
+	if override.OIDCClientID != nil {
+		out.oidcClientID = override.OIDCClientID.ToStringOutput()
+	}
+	if override.OIDCClientSecret != nil {
+		out.oidcClientSecret = pulumi.ToSecret(override.OIDCClientSecret.ToStringOutput()).(pulumi.StringOutput)
+	}
+	if override.OIDCRedirectURL != nil {
+		out.oidcRedirectURL = override.OIDCRedirectURL.ToStringOutput()
+	}
+	if override.OIDCCookieDomain != nil {
+		out.oidcCookieDomain = override.OIDCCookieDomain.ToStringOutput()
 	}
 }
 
@@ -1524,6 +1538,8 @@ func buildBrowserSecurityPolicySpec(
 	return pulumi.All(
 		authCfg.oidcIssuerURL,
 		authCfg.oidcClientID,
+		authCfg.oidcRedirectURL,
+		authCfg.oidcCookieDomain,
 		authCfg.bypassHeader,
 		externalURL,
 		authCfg.jwtIssuerURL,
@@ -1532,11 +1548,13 @@ func buildBrowserSecurityPolicySpec(
 	).ApplyT(func(vs []any) map[string]any {
 		issuer, _ := vs[0].(string)
 		clientID, _ := vs[1].(string)
-		bypassHdr, _ := vs[2].(string)
-		extURL, _ := vs[3].(string)
-		jwtIssuer, _ := vs[4].(string)
-		jwtJWKS, _ := vs[5].(string)
-		jwtAuds, _ := vs[6].(string)
+		redirectURL, _ := vs[2].(string)
+		cookieDomain, _ := vs[3].(string)
+		bypassHdr, _ := vs[4].(string)
+		extURL, _ := vs[5].(string)
+		jwtIssuer, _ := vs[6].(string)
+		jwtJWKS, _ := vs[7].(string)
+		jwtAuds, _ := vs[8].(string)
 		spec := map[string]any{
 			"targetRefs": []map[string]any{
 				{
@@ -1548,16 +1566,7 @@ func buildBrowserSecurityPolicySpec(
 			},
 		}
 		if issuer != "" && oidcSecName != "" {
-			oidcSpec := map[string]any{
-				"provider":     map[string]any{"issuer": issuer},
-				"clientID":     clientID,
-				"clientSecret": map[string]any{"name": oidcSecName},
-				"logoutPath":   "/oauth2/logout",
-			}
-			if extURL != "" {
-				oidcSpec["redirectURL"] = strings.TrimRight(extURL, "/") + "/oauth2/callback"
-			}
-			spec["oidc"] = oidcSpec
+			spec["oidc"] = buildOIDCPolicySpec(issuer, clientID, oidcSecName, redirectURL, cookieDomain, extURL)
 			return spec
 		}
 		if bypassSecName != "" {
@@ -1582,6 +1591,24 @@ func buildBrowserSecurityPolicySpec(
 		spec["jwt"] = map[string]any{"providers": []map[string]any{provider}}
 		return spec
 	})
+}
+
+func buildOIDCPolicySpec(issuer, clientID, oidcSecName, redirectURL, cookieDomain, extURL string) map[string]any {
+	oidcSpec := map[string]any{
+		"provider":     map[string]any{"issuer": issuer},
+		"clientID":     clientID,
+		"clientSecret": map[string]any{"name": oidcSecName},
+		"logoutPath":   "/oauth2/logout",
+	}
+	if customRedirect := strings.TrimSpace(redirectURL); customRedirect != "" {
+		oidcSpec["redirectURL"] = customRedirect
+	} else if extURL != "" {
+		oidcSpec["redirectURL"] = strings.TrimRight(extURL, "/") + "/oauth2/callback"
+	}
+	if domain := strings.TrimSpace(cookieDomain); domain != "" {
+		oidcSpec["cookieDomain"] = domain
+	}
+	return oidcSpec
 }
 
 func createServiceNetworkPolicy(

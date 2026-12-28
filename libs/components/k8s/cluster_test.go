@@ -151,7 +151,7 @@ func TestCluster(t *testing.T) {
 		t.Run("when LookupCluster passes an explicit alias, then it resolves that cluster's clusterId and baseDomain", func(t *testing.T) {
 			// Arrange.
 			mocks := newK8sMocks()
-			gotCh := make(chan [2]string, 1)
+			gotCh := make(chan [4]string, 1)
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -169,6 +169,13 @@ func TestCluster(t *testing.T) {
 					ClusterID:  "cluster-prod",
 					Kubeconfig: pulumi.String("kubeconfig-prod"),
 					BaseDomain: pulumi.String("prod.gcp.cloudvoyant.io"),
+					InternalAuth: &k8s.EdgeAuthConfig{
+						OIDCIssuerURL:    pulumi.String("https://accounts.google.com"),
+						OIDCClientID:     pulumi.String("google-client-id"),
+						OIDCClientSecret: pulumi.String("google-client-secret"),
+						OIDCRedirectURL:  pulumi.String("https://auth.gcp.cloudvoyant.io/oauth2/callback"),
+						OIDCCookieDomain: pulumi.String("gcp.cloudvoyant.io"),
+					},
 				})
 				if err != nil {
 					return err
@@ -178,8 +185,8 @@ func TestCluster(t *testing.T) {
 					"k8s-prod":    prod,
 				})
 				ref := k8s.LookupCluster(plat, "k8s-prod")
-				pulumi.All(ref.ClusterID, ref.BaseDomain).ApplyT(func(vs []any) string {
-					gotCh <- [2]string{vs[0].(string), vs[1].(string)}
+				pulumi.All(ref.ClusterID, ref.BaseDomain, ref.InternalAuthOIDCRedirectURL, ref.InternalAuthOIDCCookieDomain).ApplyT(func(vs []any) string {
+					gotCh <- [4]string{vs[0].(string), vs[1].(string), vs[2].(string), vs[3].(string)}
 					return ""
 				})
 				return nil
@@ -190,6 +197,8 @@ func TestCluster(t *testing.T) {
 			got := <-gotCh
 			require.Equal(t, "cluster-prod", got[0])
 			require.Equal(t, "prod.gcp.cloudvoyant.io", got[1])
+			require.Equal(t, "https://auth.gcp.cloudvoyant.io/oauth2/callback", got[2])
+			require.Equal(t, "gcp.cloudvoyant.io", got[3])
 		})
 	})
 }

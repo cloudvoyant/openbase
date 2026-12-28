@@ -380,3 +380,97 @@ func TestServiceWorkloadIdentityBucketLink(t *testing.T) {
 		})
 	})
 }
+
+func TestServiceOIDCRedirectAndCookieDomain(t *testing.T) {
+	t.Run("given Envoy Gateway OIDC browser SecurityPolicy generation", func(t *testing.T) {
+		t.Run("when OIDCRedirectURL and OIDCCookieDomain are configured on Cluster.InternalAuth via LookupCluster, then spec.oidc emits fixed redirectURL and cookieDomain", func(t *testing.T) {
+			// Arrange.
+			mocks := newK8sMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+					Org:           "cloudvoyant",
+					Kubeconfig:    pulumi.String("kc"),
+					BaseDomain:    pulumi.String("gcp.cloudvoyant.io"),
+					TLSSecretName: pulumi.String("wildcard-tls"),
+					InternalAuth: &k8s.EdgeAuthConfig{
+						OIDCIssuerURL:    pulumi.String("https://accounts.google.com"),
+						OIDCClientID:     pulumi.String("google-staff-client"),
+						OIDCClientSecret: pulumi.String("google-staff-secret"),
+						OIDCRedirectURL:  pulumi.String("https://auth.gcp.cloudvoyant.io/oauth2/callback"),
+						OIDCCookieDomain: pulumi.String("gcp.cloudvoyant.io"),
+						BypassSecret:     pulumi.String("bypass-123"),
+					},
+				})
+				if err != nil {
+					return err
+				}
+				plat := core.NewLocalAccountScopeRef("org/platform/platform", map[string]core.AccountResource{
+					"k8s": cl,
+				})
+				_, err = k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+					Cluster:    k8s.LookupCluster(plat, "k8s"),
+					Image:      pulumi.String("ghcr.io/cloudvoyant/web:pr-42"),
+					Visibility: k8s.VisibilityPublic,
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io", "preview-pr-42", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			oidc := findBrowserOIDCSpec(t, mocks)
+			require.Equal(t, "https://auth.gcp.cloudvoyant.io/oauth2/callback", oidc["redirectURL"].StringValue())
+			require.Equal(t, "gcp.cloudvoyant.io", oidc["cookieDomain"].StringValue())
+		})
+
+		t.Run("when OIDCRedirectURL and OIDCCookieDomain are omitted, then spec.oidc falls back to service externalURL callback without cookieDomain", func(t *testing.T) {
+			// Arrange.
+			mocks := newK8sMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+					Org:           "cloudvoyant",
+					Kubeconfig:    pulumi.String("kc"),
+					BaseDomain:    pulumi.String("gcp.cloudvoyant.io"),
+					TLSSecretName: pulumi.String("wildcard-tls"),
+					InternalAuth: &k8s.EdgeAuthConfig{
+						OIDCIssuerURL:    pulumi.String("https://staff.cloudvoyant.io"),
+						OIDCClientID:     pulumi.String("staff-client"),
+						OIDCClientSecret: pulumi.String("staff-secret"),
+						BypassSecret:     pulumi.String("bypass-123"),
+					},
+				})
+				if err != nil {
+					return err
+				}
+				_, err = k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+					Cluster:    cl,
+					Image:      pulumi.String("ghcr.io/cloudvoyant/web:pr-42"),
+					Visibility: k8s.VisibilityPublic,
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io", "preview-pr-42", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			oidc := findBrowserOIDCSpec(t, mocks)
+			require.Equal(t, "https://difflab-io-pr-42.gcp.cloudvoyant.io/oauth2/callback", oidc["redirectURL"].StringValue())
+			_, hasCookieDomain := oidc["cookieDomain"]
+			require.False(t, hasCookieDomain, "expected cookieDomain to be omitted when OIDCCookieDomain is empty")
+		})
+	})
+}
+
+func findBrowserOIDCSpec(t *testing.T, mocks *k8sMocks) resource.PropertyMap {
+	t.Helper()
+	policies := mocks.find("kubernetes:gateway.envoyproxy.io/v1alpha1:SecurityPolicy")
+	for _, pol := range policies {
+		if pol.Name == "web-browser-policy" {
+			return pol.Inputs["spec"].ObjectValue()["oidc"].ObjectValue()
+		}
+	}
+	t.Fatalf("web-browser-policy SecurityPolicy not found in %d policies", len(policies))
+	return nil
+}

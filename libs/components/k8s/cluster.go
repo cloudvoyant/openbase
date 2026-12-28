@@ -61,6 +61,10 @@ type EdgeAuthConfig struct {
 	OIDCClientID pulumi.StringInput
 	// OIDCClientSecret is the OIDC client secret stored in a Kubernetes Secret for Envoy Gateway.
 	OIDCClientSecret pulumi.StringInput
+	// OIDCRedirectURL optionally overrides the fixed OAuth2 callback URL (e.g. "https://auth.gcp.cloudvoyant.io/oauth2/callback") for IdPs like Google Workspace that disallow wildcard redirect URIs.
+	OIDCRedirectURL pulumi.StringInput
+	// OIDCCookieDomain optionally scopes Envoy Gateway's OIDC session cookie to a shared parent domain (e.g. "gcp.cloudvoyant.io") so one fixed callback host authenticates all subdomains.
+	OIDCCookieDomain pulumi.StringInput
 	// JWTIssuerURL is an optional M2M or CI Bearer JWT issuer URL validated via JWKS.
 	JWTIssuerURL pulumi.StringInput
 	// JWTJWKSURI optionally overrides the remote JWKS URI (defaults to "<JWTIssuerURL>/.well-known/jwks.json").
@@ -195,6 +199,10 @@ type Cluster struct {
 	InternalAuthOIDCClientID pulumi.StringOutput
 	// InternalAuthOIDCClientSecret is the secret cluster-default staff OIDC client secret.
 	InternalAuthOIDCClientSecret pulumi.StringOutput
+	// InternalAuthOIDCRedirectURL is the optional fixed OAuth2 callback URL shared across wildcard hosts.
+	InternalAuthOIDCRedirectURL pulumi.StringOutput
+	// InternalAuthOIDCCookieDomain is the optional shared parent cookie domain for OIDC session cookies.
+	InternalAuthOIDCCookieDomain pulumi.StringOutput
 	// InternalAuthJWTIssuerURL is the cluster-default M2M/CI JWT issuer URL.
 	InternalAuthJWTIssuerURL pulumi.StringOutput
 	// InternalAuthJWTJWKSURI is the cluster-default JWKS URI.
@@ -261,6 +269,10 @@ type ClusterRef struct {
 	InternalAuthOIDCClientID pulumi.StringOutput
 	// InternalAuthOIDCClientSecret is the secret cluster-default staff OIDC client secret.
 	InternalAuthOIDCClientSecret pulumi.StringOutput
+	// InternalAuthOIDCRedirectURL is the optional fixed OAuth2 callback URL shared across wildcard hosts.
+	InternalAuthOIDCRedirectURL pulumi.StringOutput
+	// InternalAuthOIDCCookieDomain is the optional shared parent cookie domain for OIDC session cookies.
+	InternalAuthOIDCCookieDomain pulumi.StringOutput
 	// InternalAuthJWTIssuerURL is the cluster-default M2M/CI JWT issuer URL.
 	InternalAuthJWTIssuerURL pulumi.StringOutput
 	// InternalAuthJWTJWKSURI is the cluster-default JWKS URI.
@@ -329,6 +341,8 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 		InternalAuthOIDCIssuerURL:    unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcIssuerUrl")),
 		InternalAuthOIDCClientID:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientId")),
 		InternalAuthOIDCClientSecret: secretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientSecret")),
+		InternalAuthOIDCRedirectURL:  unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcRedirectUrl")),
+		InternalAuthOIDCCookieDomain: unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcCookieDomain")),
 		InternalAuthJWTIssuerURL:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtIssuerUrl")),
 		InternalAuthJWTJWKSURI:       unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtJwksUri")),
 		InternalAuthJWTAudiences:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtAudiences")),
@@ -373,6 +387,8 @@ type k8sClusterData struct {
 	oidcIssuerURL        pulumi.StringOutput
 	oidcClientID         pulumi.StringOutput
 	oidcClientSecret     pulumi.StringOutput
+	oidcRedirectURL      pulumi.StringOutput
+	oidcCookieDomain     pulumi.StringOutput
 	jwtIssuerURL         pulumi.StringOutput
 	jwtJWKSURI           pulumi.StringOutput
 	jwtAudiences         pulumi.StringOutput
@@ -410,6 +426,8 @@ func (c *Cluster) k8sClusterValues() k8sClusterData {
 		oidcIssuerURL:        c.InternalAuthOIDCIssuerURL,
 		oidcClientID:         c.InternalAuthOIDCClientID,
 		oidcClientSecret:     c.InternalAuthOIDCClientSecret,
+		oidcRedirectURL:      c.InternalAuthOIDCRedirectURL,
+		oidcCookieDomain:     c.InternalAuthOIDCCookieDomain,
 		jwtIssuerURL:         c.InternalAuthJWTIssuerURL,
 		jwtJWKSURI:           c.InternalAuthJWTJWKSURI,
 		jwtAudiences:         c.InternalAuthJWTAudiences,
@@ -447,6 +465,8 @@ func (r *ClusterRef) k8sClusterValues() k8sClusterData {
 		oidcIssuerURL:        r.InternalAuthOIDCIssuerURL,
 		oidcClientID:         r.InternalAuthOIDCClientID,
 		oidcClientSecret:     r.InternalAuthOIDCClientSecret,
+		oidcRedirectURL:      r.InternalAuthOIDCRedirectURL,
+		oidcCookieDomain:     r.InternalAuthOIDCCookieDomain,
 		jwtIssuerURL:         r.InternalAuthJWTIssuerURL,
 		jwtJWKSURI:           r.InternalAuthJWTJWKSURI,
 		jwtAudiences:         r.InternalAuthJWTAudiences,
@@ -764,6 +784,8 @@ func initClusterInternalAuth(ctx *pulumi.Context, name string, spec ClusterArgs,
 	res.InternalAuthOIDCIssuerURL = optionalStringInput(auth.OIDCIssuerURL)
 	res.InternalAuthOIDCClientID = optionalStringInput(auth.OIDCClientID)
 	res.InternalAuthOIDCClientSecret = optionalSecretInput(auth.OIDCClientSecret)
+	res.InternalAuthOIDCRedirectURL = optionalStringInput(auth.OIDCRedirectURL)
+	res.InternalAuthOIDCCookieDomain = optionalStringInput(auth.OIDCCookieDomain)
 	res.InternalAuthJWTIssuerURL = optionalStringInput(auth.JWTIssuerURL)
 	res.InternalAuthJWTJWKSURI = resolveJWKSURI(auth.JWTIssuerURL, auth.JWTJWKSURI)
 	res.InternalAuthJWTAudiences = pulumi.String(strings.Join(auth.JWTAudiences, ",")).ToStringOutput()
@@ -778,6 +800,8 @@ func setEmptyInternalAuth(res *Cluster) {
 	res.InternalAuthOIDCIssuerURL = empty
 	res.InternalAuthOIDCClientID = empty
 	res.InternalAuthOIDCClientSecret = empty
+	res.InternalAuthOIDCRedirectURL = empty
+	res.InternalAuthOIDCCookieDomain = empty
 	res.InternalAuthJWTIssuerURL = empty
 	res.InternalAuthJWTJWKSURI = empty
 	res.InternalAuthJWTAudiences = empty
@@ -1008,6 +1032,8 @@ func buildClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {
 		"internalAuthOidcIssuerUrl":    res.InternalAuthOIDCIssuerURL,
 		"internalAuthOidcClientId":     res.InternalAuthOIDCClientID,
 		"internalAuthOidcClientSecret": res.InternalAuthOIDCClientSecret,
+		"internalAuthOidcRedirectUrl":  res.InternalAuthOIDCRedirectURL,
+		"internalAuthOidcCookieDomain": res.InternalAuthOIDCCookieDomain,
 		"internalAuthJwtIssuerUrl":     res.InternalAuthJWTIssuerURL,
 		"internalAuthJwtJwksUri":       res.InternalAuthJWTJWKSURI,
 		"internalAuthJwtAudiences":     res.InternalAuthJWTAudiences,
