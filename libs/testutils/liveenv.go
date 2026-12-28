@@ -78,7 +78,7 @@ func ResolveGCPProjectNumber(t *testing.T, repoRoot, gcpProject string) string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	out, err := goutils.RunCommand(ctx, repoRoot, CommandEnvOverrides(repoRoot, repoRoot, nil), "gcloud", "projects", "describe", gcpProject, "--format=value(projectNumber)")
+	out, err := goutils.RunCommand(ctx, repoRoot, CommandEnvOverrides(repoRoot, repoRoot, []string{"CLOUDSDK_BILLING_QUOTA_PROJECT=" + gcpProject}), "gcloud", "projects", "describe", gcpProject, "--format=value(projectNumber)")
 	require.NoError(t, err)
 	num := strings.TrimSpace(out)
 	require.NotEmpty(t, num, "failed to resolve GCP project number for %s", gcpProject)

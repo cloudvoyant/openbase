@@ -676,18 +676,12 @@ func createGKENodePools(
 			ImageType:      pulumi.String("COS_CONTAINERD"),
 			ResourceLabels: labels,
 			Labels: pulumi.StringMap{
-				"cloud.google.com/gke-sandbox": pulumi.String("true"),
-				"openbase.io/pool":             pulumi.String("sandbox"),
+				"openbase.io/pool": pulumi.String("sandbox"),
 			},
+			// GKE automatically applies the managed sandbox.gke.io/runtime=gvisor:NoSchedule taint and runtime label
+			// when SandboxConfig.SandboxType is "gvisor" (manually specifying sandbox.gke.io/runtime taints is rejected by GKE).
 			SandboxConfig: &container.NodePoolNodeConfigSandboxConfigArgs{
 				SandboxType: pulumi.String("gvisor"),
-			},
-			Taints: container.NodePoolNodeConfigTaintArray{
-				&container.NodePoolNodeConfigTaintArgs{
-					Key:    pulumi.String("sandbox.gke.io/runtime"),
-					Value:  pulumi.String("gvisor"),
-					Effect: pulumi.String("NO_SCHEDULE"),
-				},
 			},
 			OauthScopes: pulumi.StringArray{
 				pulumi.String("https://www.googleapis.com/auth/cloud-platform"),

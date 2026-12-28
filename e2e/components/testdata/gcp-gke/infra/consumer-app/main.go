@@ -45,11 +45,16 @@ func main() {
 			ctx.Export("bucketName", bkt.BucketName)
 		}
 
+		idleSecs := 0
+		if ctx.Stack() != "dev" {
+			idleSecs = 15
+		}
 		web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
-			Cluster:    cluster,
-			Image:      pulumi.String(os.Getenv("OPENBASE_E2E_IMAGE")),
-			Port:       8080,
-			Visibility: k8s.VisibilityPublic,
+			Cluster:           cluster,
+			Image:             pulumi.String(os.Getenv("OPENBASE_E2E_IMAGE")),
+			Port:              8080,
+			Visibility:        k8s.VisibilityPublic,
+			IdleScaleDownSecs: idleSecs,
 			EdgeAuth: &k8s.EdgeAuthConfig{
 				PublicPaths: []string{"/healthz"},
 			},

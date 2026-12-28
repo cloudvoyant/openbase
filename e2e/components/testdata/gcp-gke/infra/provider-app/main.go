@@ -28,7 +28,7 @@ func main() {
 			pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
 				Cluster:          cluster,
 				RuntimeClassName: "gvisor",
-				NodeSelector:     map[string]string{"cloud.google.com/gke-sandbox": "true"},
+				NodeSelector:     map[string]string{"openbase.io/pool": "sandbox"},
 				Tolerations: []k8s.Toleration{
 					{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
 				},

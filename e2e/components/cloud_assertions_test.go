@@ -617,7 +617,7 @@ func waitGCPForwardingRulesAndDisksCleared(t *testing.T, gcpProject, runID strin
 			t, repositoryRoot(t),
 			"gcloud", "compute", "disks", "list",
 			"--project="+gcpProject,
-			"--filter=labels.openbase-e2e-run="+runID,
+			"--filter=name~pvc- AND labels.openbase-e2e-run="+runID,
 			"--format=value(name)",
 		))
 		if fwds == "" && disks == "" {
@@ -654,6 +654,10 @@ func assertGKEOrphansAbsent(t *testing.T, gcpProject, runID, networkName string)
 		{
 			label: "networks",
 			args:  []string{"compute", "networks", "list", "--project=" + gcpProject, "--filter=name=" + networkName, "--format=json"},
+		},
+		{
+			label: "dns_zones",
+			args:  []string{"dns", "managed-zones", "list", "--project=" + gcpProject, "--filter=labels.openbase-e2e-run=" + runID, "--format=json"},
 		},
 	}
 	var transcript strings.Builder

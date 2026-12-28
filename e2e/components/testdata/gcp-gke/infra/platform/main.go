@@ -1,8 +1,10 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
+	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/artifactregistry"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
@@ -16,6 +18,7 @@ func main() {
 		runID := os.Getenv("OPENBASE_E2E_RUN")
 		expiresAt := os.Getenv("OPENBASE_E2E_EXPIRES_AT")
 		zone := envOr("OPENBASE_E2E_GKE_ZONE", gcp.DefaultGKEZone)
+		region := zone[:len(zone)-2]
 
 		ttlLabels := map[string]string{
 			"openbase-e2e":        "true",
@@ -27,7 +30,7 @@ func main() {
 			Org:              runID,
 			GCPProject:       pulumi.String(gcpProject),
 			GCPProjectNumber: gcpProjectNumber,
-			Location:         zone[:len(zone)-2],
+			Location:         region,
 			BaseDomain:       "localtest.me",
 			SkipKeyRing:      true,
 			ExtraLabels:      ttlLabels,
@@ -36,11 +39,39 @@ func main() {
 			return err
 		}
 
+		// Ephemeral Artifact Registry repo for the E2E app image (destroyed with platform).
+		repoID := runID + "-e2e-repo"
+		repo, err := artifactregistry.NewRepository(ctx, "e2e-repo", &artifactregistry.RepositoryArgs{
+			Project:      pulumi.String(gcpProject),
+			Location:     pulumi.String(region),
+			RepositoryId: pulumi.String(repoID),
+			Format:       pulumi.String("DOCKER"),
+			Description:  pulumi.String("Ephemeral OpenBase GKE E2E Docker image repository"),
+			Labels:       pulumi.ToStringMap(ttlLabels),
+		})
+		if err != nil {
+			return err
+		}
+		if gcpProjectNumber != "" {
+			_, err = artifactregistry.NewRepositoryIamMember(ctx, "e2e-repo-gke-reader", &artifactregistry.RepositoryIamMemberArgs{
+				Project:    pulumi.String(gcpProject),
+				Location:   pulumi.String(region),
+				Repository: repo.RepositoryId,
+				Role:       pulumi.String("roles/artifactregistry.reader"),
+				Member:     pulumi.String(fmt.Sprintf("serviceAccount:%s-compute@developer.gserviceaccount.com", gcpProjectNumber)),
+			}, pulumi.DependsOn([]pulumi.Resource{repo}))
+			if err != nil {
+				return err
+			}
+		}
+		repoURL := pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", region, gcpProject, repo.RepositoryId)
+
 		gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
 			Org:                runID,
 			Account:            acc,
 			Zone:               zone,
-			AppNodeMachineType: "e2-medium",
+			ACMEDNSZoneName:    fmt.Sprintf("acme-%s.gcp.cloudvoyant.io", runID),
+			AppNodeMachineType: "e2-standard-2",
 			AppMinNodes:        1,
 			AppMaxNodes:        1,
 			AppUseSpot:         true,
@@ -60,8 +91,8 @@ func main() {
 			cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
 				Org:                  runID,
 				BaseDomain:           pulumi.String("localtest.me"),
-				DefaultCPURequest:    "50m",
-				DefaultMemoryRequest: "64Mi",
+				DefaultCPURequest:    "15m",
+				DefaultMemoryRequest: "32Mi",
 				DefaultCPULimit:      "500m",
 				DefaultMemoryLimit:   "256Mi",
 				InternalAuth: &k8s.EdgeAuthConfig{
@@ -81,12 +112,16 @@ func main() {
 			ctx.Export("protectionBypassSecret", cl.ProtectionBypassSecret)
 		}
 
+		ctx.Export("repositoryUrl", repoURL)
 		ctx.Export("clusterName", gke.ClusterName)
 		ctx.Export("zone", gke.Zone)
 		ctx.Export("region", gke.Region)
 		ctx.Export("networkName", gke.NetworkName)
 		ctx.Export("subnetworkName", gke.SubnetworkName)
 		ctx.Export("workloadIdentityPool", gke.WorkloadIdentityPool)
+		ctx.Export("acmeDnsZoneName", gke.ACMEDNSZoneName)
+		ctx.Export("acmeDnsZoneId", gke.ACMEDNSZoneID)
+		ctx.Export("acmeServiceAccountEmail", gke.ACMEServiceAccountEmail)
 		ctx.Export("kubeconfig", gke.Kubeconfig)
 		return nil
 	})

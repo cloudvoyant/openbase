@@ -86,7 +86,7 @@ description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-o
 usage = '''
 flag "--dry-run" help="List expired E2E resources without deleting them"
 flag "--json" help="Emit structured JSON report"
-option "--gcp-project <project>" help="Target sandbox GCP project (default: cloudvoyant-openbase)"
+flag "--gcp-project <project>" help="Target sandbox GCP project (default: cloudvoyant-openbase)"
 '''
 run = '''
 set -eu

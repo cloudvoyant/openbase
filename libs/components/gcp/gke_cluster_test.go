@@ -138,11 +138,9 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.True(t, sbNC["spot"].BoolValue())
 			require.Equal(t, "COS_CONTAINERD", sbNC["imageType"].StringValue())
 			require.Equal(t, "gvisor", sbNC["sandboxConfig"].ObjectValue()["sandboxType"].StringValue())
-			taints := sbNC["taints"].ArrayValue()
-			require.Len(t, taints, 1)
-			require.Equal(t, "sandbox.gke.io/runtime", taints[0].ObjectValue()["key"].StringValue())
-			require.Equal(t, "gvisor", taints[0].ObjectValue()["value"].StringValue())
-			require.Equal(t, "NO_SCHEDULE", taints[0].ObjectValue()["effect"].StringValue())
+			require.Equal(t, "sandbox", sbNC["labels"].ObjectValue()["openbase.io/pool"].StringValue())
+			_, hasManualTaints := sbNC["taints"]
+			require.False(t, hasManualTaints, "GKE manages sandbox.gke.io/runtime taint automatically and rejects manual specification")
 		})
 
 		t.Run("when ACMEDNSZoneName is set, then an isolated Cloud DNS zone is bound keylessly to cert-manager via Workload Identity", func(t *testing.T) {
