@@ -239,16 +239,55 @@ pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
 
 Each `SandboxPool` bundles an isolated `Namespace`, `LimitRange`, `ResourceQuota` (`pods: <MaxSandboxes>`), least-privilege `sandbox-runner` `ServiceAccount` (`automountServiceAccountToken: false`, zero access to `secrets`), default-deny ingress + egress-restricted `NetworkPolicy` blocking `169.254.0.0/16` (`169.254.169.254`) and RFC1918 cluster CIDRs, and an `extensions.agents.x-k8s.io/v1beta1` `SandboxTemplate`. Linking `pool` into a service binds `SANDBOX_NAMESPACE`, `SANDBOX_TEMPLATE_NAME`, `SANDBOX_IDLE_TTL_SECS`, and `SANDBOX_MAX_COUNT`.
 
-## 6. Multi-cluster management and graduation path
+## 6. Per-product GCP isolation and shared-cluster log routing
 
-Start with one shared cluster in `infra/platform` to share control-plane and Load Balancer costs, then scale out without rewriting application stacks:
+Products running on a shared platform GKE cluster (such as `devops-466002`) can still isolate storage, secrets, container images, and pod logs inside their own GCP project (such as `difflab-io`).
 
 ```mermaid
 flowchart LR
-  S1["Stage 1: Shared Cluster\ninfra/platform exports 'k8s'\nNamespace isolation + Cost Allocation"] --> S2["Stage 2: Platform Cluster Aliases\ninfra/platform exports 'k8s-nonprod' + 'k8s-prod'\nExplicit k8s.LookupCluster(plat, alias)"]
-  S2 --> S3["Stage 3: Dedicated Project Cluster\nApp infra/shared owns k8s.NewCluster\nIdentical k8s.NewService code"]
+  subgraph Host["Platform GCP Project: devops-466002"]
+    GKE["Shared GKE Cluster\nNamespace: difflab-io-<env>"]
+    Sink["Cloud Logging Sink ($0/mo)\nFilter: k8s_container ^difflab-io-\nHost ProjectExclusion"]
+    GKE --> Sink
+  end
+
+  subgraph Product["Product GCP Project: difflab-io"]
+    Proj["gcp.NewProject (infra/shared)\nImportProjectID / ManageGCPProject\nProtect(true) + RetainOnDelete(true)"]
+    Bkt["gcp.NewBucket (infra/env)\nProject: gcp.LookupProject(shared, 'gcp')"]
+    Logs["Cloud Logging _Default Bucket"]
+    Proj --> Bkt
+  end
+
+  Sink -->|"roles/logging.bucketWriter"| Logs
+  GKE -.->|"Cross-project Workload Identity\n(zero static JSON keys)"| Bkt
 ```
 
-1. **Multiple platform aliases:** Register separate `k8s.NewCluster` calls in `infra/platform` (for example `"k8s-nonprod"` on `nonprod.based.cloudvoyant.io` and `"k8s-prod"` on `prod.based.cloudvoyant.io`, each with its own wildcard `A` record pointing to its `PublicGateway` IP while sharing `OIDC.CookieDomain: "based.cloudvoyant.io"`), and resolve each explicitly via `k8s.LookupCluster(plat, "k8s-prod")`. Omitting the alias when multiple clusters exist fails fast with `core.ErrAmbiguousResource`.
-2. **Project-owned clusters:** Large products or enterprise tenants can call `k8s.NewCluster` directly in `infra/shared` and pass the returned `*k8s.Cluster` into `k8s.NewService` with zero API changes.
-3. **Automatic cluster-aware `Links`:** Every `k8s.Service` exports its owning `clusterId` in `openbaseManifest`. When two linked services share the same `clusterId`, `Links` injects cluster-local DNS (`$0` egress). When they run on different clusters, `Links` automatically switches to the target service's HTTPS Gateway URL and rejects cross-cluster links to `VisibilityPrivate` services with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview`.
+1. **Manage or adopt the product GCP project in `infra/shared`:** Enable `ManageGCPProject: true` (new project) or `ImportProjectID: "difflab-io"` (existing project) plus `RouteClusterLogsFromAccount: true`. OpenBase inherits `OrgID` and `BillingAccount` from `gcp.LookupAccount(plat, "gcp")`, protects the project with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`, enables default product APIs (`storage`, `secretmanager`, `artifactregistry`, `logging`, `iam`), and routes `<project>-*` container logs into the product's `_Default` log bucket while excluding them from the host project to prevent double billing.
+2. **Target the product project from `infra/env`:** Pass `Project: gcp.LookupProject(shared, "gcp")` into `gcp.NewBucket` and link the bucket into `k8s.NewService` using cloud-agnostic `ServiceAccountAnnotations` (`iam.gke.io/gcp-service-account`) and `IdentityFederations` (`core.IdentityBroker`). OpenBase binds `roles/storage.objectAdmin` onto the product bucket and injects `STORAGE_BUCKET`, `STORAGE_BUCKET_URL`, and `GCP_PROJECT_ID` automatically with zero static JSON keys.
+
+## 7. Multi-cluster management and graduation path
+
+Start with one shared cluster in `infra/platform` to share control-plane and Load Balancer costs, then graduate any product to a dedicated cluster with a 1-line change in `infra/env/main.go` and zero rewrites to services or `Links`.
+
+```mermaid
+flowchart LR
+  S1["Stage 1: Shared Platform Cluster\ninfra/platform exports 'k8s' (devops-466002)\nProduct GCP project + RouteClusterLogsFromAccount=true\nSame-cluster Links -> cluster-local DNS ($0)"] --> S2["Stage 2: Named Platform Cluster Alias\ninfra/platform exports 'k8s-difflab'\n1-line swap: k8s.LookupCluster(plat, 'k8s-difflab')\nCross-cluster Links -> HTTPS Gateway URL"]
+  S2 --> S3["Stage 3: Project-Owned GKE Cluster\ninfra/shared owns GKE inside product GCP project\nSet RouteClusterLogsFromAccount=false (native logs)\nIdentical k8s.NewService + Links code"]
+```
+
+### Graduating a product step by step
+
+1. **Option A — Named cluster alias in `infra/platform`:** Register separate `k8s.NewCluster` calls in `infra/platform/main.go` (for example `"k8s-nonprod"` on `nonprod.based.cloudvoyant.io` and `"k8s-prod"` on `prod.based.cloudvoyant.io`, or `"k8s-difflab"`, each with its own wildcard `A` record pointing to its `PublicGateway` IP while sharing `OIDC.CookieDomain: "based.cloudvoyant.io"`). In the product's `infra/env/main.go`, change one line:
+   ```go
+   // Before (shared platform cluster):
+   cluster := k8s.LookupCluster(plat, "k8s")
+
+   // After (dedicated named platform cluster alias):
+   cluster := k8s.LookupCluster(plat, "k8s-difflab")
+   ```
+   Omitting the alias when multiple clusters exist fails fast with `core.ErrAmbiguousResource`.
+2. **Option B — Project-owned GKE cluster inside the product's GCP project:** Provision a dedicated GKE cluster inside `infra/shared/main.go` targeting the product's `gcp.NewProject`, and export it via `k8s.NewCluster(ctx, "k8s", ...)`. Switch `infra/env/main.go` to `k8s.LookupCluster(shared, "k8s")`.
+3. **Remove the cross-project log sink once logs are native:** When a product runs on a GKE cluster inside its own GCP project, pod logs land natively in the product's Cloud Logging `_Default` bucket. Set `RouteClusterLogsFromAccount: false` on `gcp.NewProject` in `infra/shared/main.go` to cleanly remove the host-project sink, writer IAM binding, and host exclusion filter.
+4. **Automatic same-cluster vs. cross-cluster `Links` routing:** Every `k8s.Service` publishes its `clusterId` in `openbaseManifest`.
+   - **Same `clusterId`:** `Links` injects cluster-local DNS (`http://<svc>.<ns>.svc.cluster.local`, zero egress cost).
+   - **Different `clusterId`:** `Links` automatically switches to the target service's HTTPS Gateway URL without touching application code, and fails fast with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview` if you attempt to link a `k8s.VisibilityPrivate` service across clusters.

@@ -56,6 +56,13 @@ authProj := kinde.LookupProject(shared, "auth")
   ```go
   shared, err := openbase.LookupShared(ctx, "acme/storefront-shared/shared")
   ```
+- **Per-product GCP project propagation:** `gcp.LookupProject(shared, "gcp")` exports `GCPProject` and `GCPProjectNumber` from `openbaseManifest`. Pass `Project: gcpProj` into `gcp.NewBucket` (and future project-owned `gcp.NewGKECluster` components) so buckets, secrets, and storage bindings stay in the product's GCP project even when workloads run on the shared platform cluster:
+  ```go
+  artifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+  	Account: gcp.LookupAccount(plat, "gcp"), // fallback if shared has not adopted a product project yet
+  	Project: gcp.LookupProject(shared, "gcp"),
+  })
+  ```
 
 ## 4. Look up another project's environment stack (`LookupEnv`)
 
@@ -90,20 +97,52 @@ billingEnv, err := openbase.LookupEnv(ctx, "billing-api",
 
 ## 5. Look up cross-stack resources and Kubernetes services for `Links` (`<pkg>.Lookup<Resource>`)
 
+Separate repositories wire both peer Kubernetes services and cross-project GCP resources through `openbase.LookupEnv`, `k8s.LookupService`, `IdentityFederations`, and `Links`:
+
+```mermaid
+flowchart LR
+  subgraph HostGKE["Shared Platform GKE (devops-466002)"]
+    PAPI["premise-io-<env>\npremise-api"]
+    DWeb["difflab-io-<env>\nweb (K8s ServiceAccount)"]
+    DWeb -->|"k8s.LookupService\nCluster-local DNS ($0 egress)"| PAPI
+  end
+
+  subgraph ProductGCP["Product GCP Project (difflab-io)"]
+    DBkt["gcp.NewBucket\nProject: gcp.LookupProject(shared, 'gcp')"]
+  end
+
+  DWeb -->|"Cross-project GKE Workload Identity\nroles/storage.objectAdmin + GCP_PROJECT_ID"| DBkt
+```
+
 To link a Kubernetes service from another project's environment stack resolved via `openbase.LookupEnv`, use `k8s.LookupService`:
 
 ```go
 premiseEnv, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
 premiseAPI := k8s.LookupService(premiseEnv, "premise-api")
 
+artifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+	Project: gcp.LookupProject(shared, "gcp"), // lives in difflab-io GCP project
+})
+
+webID, err := gcp.NewFederatedIdentity(ctx, "web-id", &gcp.FederatedIdentityArgs{
+	GCPProject: gcp.LookupProject(shared, "gcp").GCPProject.ToStringPtrOutput(),
+})
+
 web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 	Cluster: k8s.LookupCluster(plat, "k8s"),
 	Image:   webImage,
-	Links:   []core.Resource{premiseAPI}, // cluster-local DNS on same clusterId; HTTPS Gateway URL across clusters
+	ServiceAccountAnnotations: map[string]pulumi.StringInput{
+		"iam.gke.io/gcp-service-account": webID.ServiceAccountEmail,
+	},
+	IdentityFederations: []core.IdentityBroker{webID},
+	// Links binds PREMISE_API_URL (cluster-local DNS on same clusterId; HTTPS across clusters)
+	// and grants cross-project GKE Workload Identity roles/storage.objectAdmin on artifacts.
+	Links: []core.Resource{premiseAPI, artifacts},
 })
 ```
 
-`k8s.LookupService` inspects each service's `clusterId` in `openbaseManifest`: same-cluster links resolve to cluster-local DNS (`$0` egress), cross-cluster links automatically switch to the target service's HTTPS Gateway URL, and cross-cluster links to `k8s.VisibilityPrivate` services fail fast with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview`.
+- **Cross-project service discovery:** `k8s.LookupService` inspects each service's `clusterId` in `openbaseManifest`. Same-cluster links inject cluster-local DNS (`$0` egress). Cross-cluster links switch automatically to the target service's HTTPS Gateway URL and reject `k8s.VisibilityPrivate` targets with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview`.
+- **Cross-project Workload Identity:** `libs/components/k8s` stays strictly cloud-agnostic. Pass `ServiceAccountAnnotations` (`iam.gke.io/gcp-service-account`) and `IdentityFederations` (`core.IdentityBroker`) on `k8s.ServiceArgs` so `gcp.NewBucket` grants `roles/storage.objectAdmin` to the brokered identity in `difflab-io` and injects `STORAGE_BUCKET`, `STORAGE_BUCKET_URL`, and `GCP_PROJECT_ID=difflab-io` with zero static JSON keys.
 
 To link other resources exported by `infra/shared` or by another project's environment stack, use the provider's typed lookup helper:
 

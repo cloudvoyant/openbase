@@ -27,16 +27,67 @@ gcloud auth application-default login
 
 In CI (GitHub Actions), authenticate via GCP Workload Identity Federation so no static service-account JSON keys are stored in secrets.
 
-In `infra/platform/main.go`, register each GCP project/account with `gcp.NewAccount`:
+In `infra/platform/main.go`, register your platform GCP account with `gcp.NewAccount`. Supply optional `OrgID` and `BillingAccount` values so application `infra/shared` stacks can create or adopt dedicated per-product GCP projects without repeating billing metadata:
 
 ```go
 gcpAcc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-	Org:        "acme",
-	Project:    "acme-cloud",
-	Region:     "us-central1",
-	BaseDomain: "gcp.acme.io",
+	Org:                    "cloudvoyant",
+	GCPProject:             pulumi.String("devops-466002"),
+	GCPProjectNumber:       "486452932134",
+	OrgID:                  "835144495",
+	BillingAccount:         "012DEE-8FDFF0-2C02F1",
+	BillingExportDatasetID: "billing_export", // optional: manages protected BigQuery dataset for Cloud Billing + GKE Cost Allocation
+	Location:               "us-east1",
+	BaseDomain:             "gcp.cloudvoyant.io",
 })
 ```
+
+> **1-click BigQuery Billing Export setup:** Google Cloud does not expose an API for toggling Cloud Billing Export to BigQuery. When you set `BillingExportDatasetID` (or `ImportBillingExportDatasetID`, such as `"devops-466002:billing_export"`), OpenBase enables `bigquery.googleapis.com`, provisions or adopts the protected BigQuery dataset with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`, and exports `billingExportSetupUrl` (`https://console.cloud.google.com/billing/<BillingAccount>/export`) so an operator can finish the 1-click Console binding.
+
+### Per-product GCP projects (`infra/shared`)
+
+Products can isolate their GCS buckets, Secret Manager secrets, Artifact Registry repositories, and Cloud Logging buckets inside a dedicated GCP project while still sharing the platform GKE cluster in `devops-466002`.
+
+```mermaid
+flowchart LR
+  subgraph Platform["Platform GCP Project: devops-466002"]
+    Acc["gcp.NewAccount\nOrgID + BillingAccount"]
+    GKE["Shared GKE Cluster\nNamespaces: difflab-io-*"]
+    Sink["Cloud Logging Sink ($0/mo)\nFilter: k8s_container ^difflab-io-\nHost Exclusion (no double billing)"]
+    GKE --> Sink
+  end
+
+  subgraph Product["Product GCP Project: difflab-io"]
+    Proj["gcp.NewProject\nManageGCPProject / ImportProjectID\nProtect(true) + RetainOnDelete(true)\nAPIs: storage, secretmanager,\nartifactregistry, logging, iam"]
+    AR["Artifact Registry"]
+    Bkt["gcp.NewBucket\nProject: gcp.LookupProject(shared, 'gcp')"]
+    Sec["Secret Manager"]
+    Logs["Cloud Logging _Default Bucket"]
+    Proj --> AR
+    Proj --> Bkt
+    Proj --> Sec
+  end
+
+  Acc -->|"Inherits OrgID + BillingAccount"| Proj
+  Sink -->|"roles/logging.bucketWriter"| Logs
+  GKE -.->|"Cross-project Workload Identity"| Bkt
+```
+
+Set `ManageGCPProject: true` to provision a new product project, or set `ImportProjectID` to adopt an existing GCP project (such as `"difflab-io"`). OpenBase always guards managed `organizations.Project` resources with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)` so stack teardown can never delete a live GCP project.
+
+```go
+// infra/shared/main.go — adopt existing "difflab-io" GCP project and route shared-cluster pod logs
+gcpProj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
+	Account:                     gcp.LookupAccount(plat, "gcp"),
+	ImportProjectID:             "difflab-io", // or ManageGCPProject: true for a brand-new project
+	Location:                    "us-east1",
+	RouteClusterLogsFromAccount: true, // $0/mo sink + target bucketWriter IAM + host exclusion filter
+}, pulumi.Protect(true))
+```
+
+- **Default APIs:** When managing or importing a product project, `gcp.NewProject` enables `storage`, `secretmanager`, `artifactregistry`, `logging`, and `iam` automatically (override via `Services`).
+- **Folder placement:** Pass `FolderID` to place a new project under a GCP folder instead of the inherited `OrgID`.
+- **Zero-cost log routing:** `RouteClusterLogsFromAccount: true` creates a host-project `logging.ProjectSink` filtering `resource.type="k8s_container" AND resource.labels.namespace_name=~"^<project>-"`, grants the sink writer `roles/logging.bucketWriter` on the product project, and installs a matching host `logging.ProjectExclusion` so logs are billed only once in the product project.
 
 ## Vercel (`vercel`)
 
