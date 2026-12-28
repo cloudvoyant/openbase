@@ -9,12 +9,12 @@ date: '2026-12-26'
 
 ## Context and Problem Statement
 
-OpenBase (`github.com/cloudvoyant/openbase/libs/components`) grew organically across GCP, Vercel, Neon, Kinde, and Synthetic providers. Before adding Kubernetes (`libs/components/k8s`, see [ADR 0001](../0001-kubernetes-primitives-and-gke-cluster/ADR.md)) and deploying multi-repo SaaS stacks (`cloudvoyant/premise-io` and `cloudvoyant/difflab-io`), five API inconsistencies create unnecessary boilerplate and mental overhead:
+OpenBase (`github.com/cloudvoyant/openbase/libs/components`) grew organically across GCP, Vercel, Neon, Kinde, and Synthetic providers. Before adding Kubernetes (`libs/components/k8s`, see [ADR 0001](../0001-kubernetes-primitives-and-gke-cluster/ADR.md)) and deploying hosted SaaS stacks (such as `cloudvoyant/difflab-io` and multi-repo organizations), five API inconsistencies create unnecessary boilerplate and mental overhead:
 
 1. **Asymmetric branching (`BranchFrom` vs. `Seed`):** `neon.DatabaseArgs` uses flat `BranchFrom`, `BranchStackRef`, and `ParentBranchID` fields (`stage <- prod`, `preview-* <- dev`), whereas `gcp.BucketArgs` and `vercel.BlobStoreArgs` combine flat `BranchFrom`/`BranchStackRef` with a separate `Seed *core.SeedConfig` (`preview-* <- dev` only). There is no single uniform struct to configure, inspect, or disable branching across stateful resources.
 2. **IAM-only `Links` without runtime bindings:** `core.LinkDescriptor` (`libs/components/core/links.go`) supports `GrantAccess` (IAM) and raw `Attributes`, forcing `vercel.WebApp` to hardcode special-case `vercel-blob` env injection and forcing `difflab-io/infra/env/main.go` to hand-provision a GCP `ServiceAccount`, static JSON private key, and manual `DIFFLAB_STORAGE_*` env/secret vars just to use a `gcp.Bucket`.
 3. **Fragmented Service and `Visibility` models:** `gcp.CloudRunService` defines `VisibilityPublic` / `VisibilityInternal` / `VisibilityWorker`, `synthetic.Service` has no `Visibility`, and `vercel.WebApp` handles protection separately.
-4. **Missing cross-project environment lookup:** `openbase.LookupPlatform` and `openbase.LookupShared` resolve org and same-project stacks, but separate SaaS repositories sharing one Pulumi backend (such as `premise-io` and `difflab-io`) cannot look up each other's matching environment stacks (`dev -> dev`, `preview-* -> dev`, `prod -> prod`).
+4. **Missing cross-project environment lookup:** `openbase.LookupPlatform` and `openbase.LookupShared` resolve org and same-project stacks, but separate SaaS repositories sharing one Pulumi backend (such as `provider-app` and `consumer-app`) cannot look up each other's matching environment stacks (`dev -> dev`, `preview-* -> dev`, `prod -> prod`).
 5. **Verbose Neon project naming:** `neon.NewProject` defaults the Neon project name to `meta.CanonicalName` (for example `difflab-io-db` instead of `difflab-io`) and lacks a display-name override field like `vercel.ProjectArgs.VercelProjectName`.
 
 If we add `libs/components/k8s` before unifying these core contracts, Kubernetes primitives will either fork away from existing providers or freeze today's inconsistencies into a larger public Go API.
@@ -134,7 +134,7 @@ Add `openbase.LookupEnv(ctx, project, opts...)` in `libs/components` alongside `
 
 ##### Pros
 
-- Separate SaaS repos sharing one Pulumi state backend (`cloudvoyant/premise-io` and `cloudvoyant/difflab-io`) link across project boundaries in two lines without hardcoding stack reference strings.
+- Separate SaaS repos sharing one Pulumi state backend (for example `provider-app` and `consumer-app`) link across project boundaries in two lines without hardcoding stack reference strings.
 - Preview stacks in a consumer repo never fail looking for a nonexistent preview stack in a provider repo unless explicitly opted in via `WithEnv`.
 - Cleaner Neon project names (`difflab-io` instead of `difflab-io-db`) matching `vercel.Project`.
 
@@ -271,9 +271,9 @@ gcsPrivateKey := extractServiceAccountPrivateKey(saKey.PrivateKey)
 		Branch:  &core.BranchConfig{Disabled: true},
 	})
 
-// Cross-project lookup across separate SaaS repos (dev->dev, preview-*->dev, prod->prod).
-premiseEnv, _ := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
-premiseAPI := k8s.LookupService(premiseEnv, "premise-api")
+// Optional cross-project lookup across separate SaaS repos (dev->dev, preview-*->dev, prod->prod).
+providerEnv, _ := openbase.LookupEnv(ctx, "provider-app", openbase.WithEnv(cfg.Get("providerEnv")))
+providerAPI := k8s.LookupService(providerEnv, "provider-api")
 
 // Links wire BOTH IAM (Workload Identity / WIF / NetworkPolicy) AND default runtime env/secrets.
 // Explicit Env/Secrets entries override link defaults when needed.
@@ -282,7 +282,7 @@ web, _ := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 	Image:      webImage,
 	Port:       3000,
 	Visibility: core.VisibilityPublic,
-	Links:      []core.Resource{db, artifacts, auth, premiseAPI},
+	Links:      []core.Resource{db, artifacts, auth, providerAPI},
 	Secrets:    map[string]pulumi.StringInput{"SESSION_SECRET": sessionSecret},
 })
 ```
@@ -396,7 +396,7 @@ sequenceDiagram
 | `gcp-bucket` (`artifacts`) | `STORAGE_BUCKET`, `STORAGE_BUCKET_URL`, `GCP_PROJECT_ID` | — | `roles/storage.objectAdmin` via WIF / GKE Workload Identity |
 | `vercel-blob` | `BLOB_BASE_URL` | `BLOB_READ_WRITE_TOKEN` | Vercel project store connection |
 | `kinde-oidc-app` (`auth`) | `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID`, `OIDC_REDIRECT_URL` | `OIDC_CLIENT_SECRET` | None required |
-| Peer `ServiceResource` (`premise-api`) | `PREMISE_API_URL` (cluster-local if same `clusterId`, HTTPS otherwise) | — | Cloud Run IAM invoker or K8s `NetworkPolicy` |
+| Peer `ServiceResource` (`sandbox-api` or cross-project `provider-api`) | `SANDBOX_API_URL` / `PROVIDER_API_URL` (cluster-local if same `clusterId`, HTTPS otherwise) | — | Cloud Run IAM invoker or K8s `NetworkPolicy` |
 
 When multiple resources of the same kind are linked (for example two `neon.Database` instances named `"db"` and `"analytics"`), bindings are prefixed by normalized resource name (`ANALYTICS_DATABASE_URL`) or overridden explicitly via `Env`/`Secrets` so keys never collide silently.
 
@@ -410,7 +410,7 @@ When multiple resources of the same kind are linked (for example two `neon.Datab
 
 - Every stateful resource shares one `core.BranchConfig` contract; every compute service shares one `core.ServiceResource` + 3-tier `core.Visibility` contract.
 - Linking resources in `Links` removes manual IAM + env/secret boilerplate across `gcp`, `vercel`, and `k8s`.
-- Cross-repo SaaS stacks (`premise-io` and `difflab-io`) connect cleanly via `openbase.LookupEnv` with safe `preview-* -> dev` fallback.
+- Cross-repo SaaS stacks connect cleanly via `openbase.LookupEnv` with safe `preview-* -> dev` fallback.
 
 ### Negative Consequences
 
@@ -425,6 +425,7 @@ When multiple resources of the same kind are linked (for example two `neon.Datab
 
 - `2026-12-26`: Added declarative `StageFrom` / `PreviewFrom` fields on `core.BranchConfig`, 5 concrete `infra/env/main.go` Go usage examples, and the step-by-step DB (CoW) vs. bucket (`AfterCreate` seed hook) preview branching sequence diagram. Status remains `proposed`.
 - `2026-12-27`: Implemented in `DIFF-344` across `libs/components`, `core`, `neon`, `gcp`, `vercel`, `kinde`, and `synthetic` with backward-compatible shims and live `pulumi preview` verification on `cloudvoyant/platform` and `cloudvoyant/difflab-io`. Status updated to `accepted`.
+- `2026-12-28`: Replaced stale `premise-io` cross-project examples with general `provider-app`/`consumer-app` examples (keeping `openbase.LookupEnv` and `Links` contracts unchanged). Status remains `accepted`.
 
 ## References
 

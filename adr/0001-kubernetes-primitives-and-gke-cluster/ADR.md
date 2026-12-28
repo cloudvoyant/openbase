@@ -70,7 +70,7 @@ Implement `libs/components/k8s` on `pulumi-kubernetes` (`Apache-2.0`) as three h
 
 - Keeps application stacks small and uniform: every web app, API, WebSocket hub, or gRPC/ConnectRPC backend uses one `k8s.NewService` primitive with first-class 3-tier `Visibility` (`public` via Envoy Gateway, `internal` via Envoy Gateway `SecurityPolicy` / optional `InternalGateway` with separate staff/CI auth, and `private` via Knative `cluster-local` + `NetworkPolicy`), matching `gcp.CloudRunService` and `synthetic.Service`.
 - Hides raw 1:1 Kubernetes boilerplate (`Namespace`, `Gateway`, `Secret`, `ServiceAccount`, Workload Identity annotations, `HTTPRoute`, `NetworkPolicy`) inside platform and environment boundaries while still exposing the underlying provider and Namespace as an escape hatch.
-- Runs `difflab-web`, `premise-api`, and `premise-web` uniformly on `k8s.NewService` across every SaaS environment (`minScale: 1` on `dev`/`stage`/`prod`, `minScale: 0` on `preview-*` for `$0` idle agent previews).
+- Runs `difflab-web`, `difflab-sandbox-api`, and other application services uniformly on `k8s.NewService` across every SaaS environment (`minScale: 1` on `dev`/`stage`/`prod`, `minScale: 0` on `preview-*` for `$0` idle agent previews).
 - Delegates sandbox Pod lifecycle, persistent volumes, hibernation, warm pools, and garbage collection to upstream Kubernetes SIG Apps (`kubernetes-sigs/agent-sandbox`).
 - Keeps OSS self-hosting simple (containers + `docker-compose.yml`) without imposing Knative or OpenBase on external enterprise clusters.
 
@@ -353,12 +353,12 @@ type GKEClusterArgs struct {
 - `2026-12-26`: Added cross-project environment lookup (`openbase.LookupEnv` with `prod->prod`, `stage->stage`, `dev->dev`, `preview-*->dev` default + `WithEnv` override), `k8s.LookupService` returning a linkable `*k8s.ServiceRef`, and `AllowedProjects` label-based cross-namespace `NetworkPolicy` so separate SaaS repos (such as `premise-io` and `difflab-io`) connect cleanly across project boundaries. Status remains `proposed`.
 - `2026-12-26`: Clarified multi-cluster graduation path via named `k8s.LookupCluster` aliases in `infra/platform` (or project-owned clusters in `infra/shared`) and cluster-aware `Links` resolution (same `clusterId` -> cluster-local DNS; different `clusterId` -> HTTPS Gateway URL, rejecting cross-cluster `VisibilityPrivate` links at `pulumi preview`). Status remains `proposed`.
 - `2026-12-27`: Documented the follow-up `k8s.NewStaticSite` pattern (bucket-backed static uploads served through a single shared lightweight nginx/static-origin pod + Envoy Gateway `HTTPRoute`/`SecurityPolicy` with zero Docker builds and zero per-site pods) while keeping Waves 1–4 focused on the 3 core K8s primitives. Status remains `proposed`.
+- `2026-12-28`: Updated hosted `difflab-io` blueprint examples to deploy `difflab-web`, `difflab-sandbox-api` (ConnectRPC), and `k8s.NewSandboxPool` together inside `cloudvoyant/difflab-io/infra/env/main.go` (after canceling the separate Premise sandbox batch `P-CLO-116` so Difflab stays self-contained in v1), keeping `openbase.LookupEnv`, `k8s.LookupService`, and `AllowedProjects` as general multi-repo OpenBase capabilities. Status remains `proposed`.
 
 ## References
 
 - Solution architecture and Go stack blueprints (`platform`, `shared`, `env`): [solution-architecture.md](./solution-architecture.md)
 - OpenBase interface unification: [DIFF-344](https://linear.app/cloudvoyant/issue/DIFF-344/unify-openbase-component-branching-sharedenv-resource-interfaces-and)
-- Companion Premise ADR: `cloudvoyant/premise:adr/0006-sandbox-control-plane-and-runner-service/ADR.md`
 - Companion Difflab ADR: `difflab-io/difflab:adr/0009-premise-sandbox-delegation-and-persistence-split/ADR.md`
 - Deferred stateful K8s projects: `based pg` (`P-DIFF-129`), `based storage` (`P-CLO-124`)
 - Upstream K8s agent sandbox SIG Apps project: `kubernetes-sigs/agent-sandbox` (Apache-2.0)

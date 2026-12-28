@@ -30,33 +30,25 @@ flowchart LR
     Sec["GCP Secret Manager\nShared Integration Shells"]
   end
 
-  subgraph Tier3A["Tier 3A: premise-io infra/env (dev, stage, prod, preview-*)"]
-    PNS["Auto Namespace: premise-io-<env>"]
-    PDB["neon.NewDatabase"]
-    Ops["k8s.NewService: premise-web\nVisibility: internal"]
-    API["k8s.NewService: premise-api\nProtocol: h2c, AllowedProjects: difflab-io"]
-    Pool["k8s.NewSandboxPool\ngVisor Namespace + SandboxTemplate"]
-    PNS -.-> Ops
-    PNS -.-> API
-    PDB --> API
-    Pool --> API
-  end
-
-  subgraph Tier3B["Tier 3B: difflab-io infra/env (dev, stage, prod, preview-*)"]
+  subgraph Tier3["Tier 3: difflab-io infra/env (dev, stage, prod, preview-*)"]
     DNS2["Auto Namespace: difflab-io-<env>"]
     DDB["neon.NewDatabase"]
     Bkt["gcp.NewBucket (Workload Identity)"]
+    Pool["k8s.NewSandboxPool\ngVisor Namespace + SandboxTemplate"]
+    SbxAPI["k8s.NewService: difflab-sandbox-api\nProtocol: h2c, Visibility: private"]
     Web["k8s.NewService: difflab-web\nVisibility: public"]
     DNS2 -.-> Web
+    DNS2 -.-> SbxAPI
     DDB --> Web
+    DDB --> SbxAPI
     Bkt --> Web
+    Pool --> SbxAPI
+    SbxAPI -->|"Same-stack Links\n(cluster-local DNS)"| Web
   end
 
   K8s -->|"openbase.LookupPlatform"| Tier2
-  K8s -->|"openbase.LookupPlatform"| API
-  K8s -->|"openbase.LookupPlatform"| Web
-  Tier2 -->|"openbase.LookupShared"| Tier3B
-  API -->|"openbase.LookupEnv + k8s.LookupService\n(dev->dev, preview-*->dev)"| Web
+  K8s -->|"openbase.LookupPlatform"| Tier3
+  Tier2 -->|"openbase.LookupShared"| Tier3
 ```
 
 | Tier | Pulumi Program | Stacks | Runs When | What It Owns |
@@ -272,7 +264,7 @@ func main() {
 
 		gcpAcc := gcp.LookupAccount(plat, "gcp")
 
-		// Shared Docker image repository for difflab-web (and premise-api in premise-io).
+		// Shared Docker image repository for difflab-web and difflab-sandbox-api.
 		if _, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
 			Account: gcpAcc,
 		}, pulumi.Protect(true)); err != nil {
@@ -289,12 +281,11 @@ func main() {
 		// Shared Kinde NonProd (dev + preview-*) and Prod (stage + prod) OIDC apps.
 		// NonProd automatically registers https://difflab-*.gcp.cloudvoyant.io/api/auth/callback/oidc.
 		if _, err := kinde.NewProject(ctx, "auth", &kinde.ProjectArgs{
-			Account:          kinde.LookupAccount(plat, "kinde"),
-			BaseDomain:       "gcp.cloudvoyant.io",
-			ProdDomain:       "difflab.io",
-			StageDomain:      "stage.difflab.io",
-			ExtraProdDomains: []string{"premise.difflab.io"},
-			CallbackPath:     "/api/auth/callback/oidc",
+			Account:      kinde.LookupAccount(plat, "kinde"),
+			BaseDomain:   "gcp.cloudvoyant.io",
+			ProdDomain:   "difflab.io",
+			StageDomain:  "stage.difflab.io",
+			CallbackPath: "/api/auth/callback/oidc",
 		}, pulumi.Protect(true)); err != nil {
 			return err
 		}
@@ -306,114 +297,9 @@ func main() {
 }
 ```
 
-### 3. Separate SaaS environment stacks and cross-project lookups
+### 3. Client app environment stack: `difflab-io/infra/env/main.go`
 
-Each SaaS repository owns its own `infra/shared` and `infra/env` stacks. For example, `cloudvoyant/premise-io` deploys `premise-api` (which serves the static `@sveltejs/adapter-static` `premise-web` console via `//go:embed` — zero separate Node SSR pod) and `SandboxPool`, while `cloudvoyant/difflab-io` deploys `difflab-web` and connects to `premise-api` through `openbase.LookupEnv(ctx, "premise-io")` and `k8s.LookupService`. (For standalone static sites like docs or marketing pages, the planned `k8s.NewStaticSite` follow-up uploads `dist/` to GCS/VersityGW and serves all sites + previews through a single shared lightweight nginx/static-origin pod + Envoy `HTTPRoute`.)
-
-```mermaid
-flowchart LR
-  subgraph PremiseRepo["cloudvoyant/premise-io (infra/env)"]
-    PDev["premise-io/dev\nNamespace: premise-io-dev\npremise-api (AllowedProjects: difflab-io)"]
-    PPR["premise-io/preview-pr-99\nNamespace: premise-io-preview-pr-99"]
-    PProd["premise-io/prod\nNamespace: premise-io-prod"]
-  end
-
-  subgraph DifflabRepo["cloudvoyant/difflab-io (infra/env)"]
-    DDev["difflab-io/dev"]
-    DPR["difflab-io/preview-pr-42"]
-    DProd["difflab-io/prod"]
-  end
-
-  DDev -->|"default: dev -> dev"| PDev
-  DPR -->|"default: preview-* -> dev"| PDev
-  DPR -.->|"WithEnv(preview-pr-99) for cross-repo PR test"| PPR
-  DProd -->|"default: prod -> prod"| PProd
-```
-
-| Caller Stack (`difflab-io`) | Default Target (`openbase.LookupEnv(ctx, "premise-io")`) | Coordinated Cross-Repo Override |
-| --- | --- | --- |
-| `prod` | `premise-io/prod` | None |
-| `stage` | `premise-io/stage` | None |
-| `dev` | `premise-io/dev` | None |
-| `preview-pr-42` | `premise-io/dev` | `openbase.WithEnv("preview-pr-99")` (for example from Pulumi config `premiseEnv`) |
-
-#### Provider repo: `premise-io/infra/env/main.go`
-
-```go
-package main
-
-import (
-	openbase "github.com/cloudvoyant/openbase/libs/components"
-	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
-	"github.com/cloudvoyant/openbase/libs/components/neon"
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
-	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
-)
-
-func main() {
-	pulumi.Run(func(ctx *pulumi.Context) error {
-		cfg := config.New(ctx, "")
-		plat, err := openbase.LookupPlatform(ctx, cfg.Get("platformStack"))
-		if err != nil {
-			return err
-		}
-		shared, err := openbase.LookupShared(ctx)
-		if err != nil {
-			return err
-		}
-
-		cluster := k8s.LookupCluster(plat, "k8s")
-
-		db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
-			Project: neon.LookupProject(shared, "db"),
-			APIKey:  cfg.RequireSecret("neonApiKey"),
-		})
-		if err != nil {
-			return err
-		}
-
-		sandboxPool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
-			Cluster:          cluster,
-			RuntimeClassName: "gvisor",
-			BaseImage:        pulumi.String(cfg.Require("sandboxImage")),
-			MaxSandboxes:     10,
-			IdleTTLSecs:      900,
-		})
-		if err != nil {
-			return err
-		}
-
-		// Label-based NetworkPolicy lets difflab-io pods in the matching tier
-		// (plus difflab-io previews when running in dev) reach premise-api over cluster-local DNS.
-		// Serves ConnectRPC on /premise.v1.* and the embedded static premise-web SPA on /*.
-		premiseAPI, err := k8s.NewService(ctx, "premise-api", &k8s.ServiceArgs{
-			Cluster:         cluster,
-			Image:           pulumi.String(cfg.Require("premiseApiImage")),
-			Port:            8080,
-			Protocol:        "h2c",
-			Visibility:      k8s.VisibilityPublic,
-			AllowedProjects: []string{"difflab-io"},
-			CPURequest:      "150m",
-			MemoryRequest:   "256Mi",
-			Links:           []core.Resource{db, sandboxPool},
-			Secrets: map[string]pulumi.StringInput{
-				"PREMISE_JWT_SECRET": cfg.RequireSecret("premiseJwtSecret"),
-			},
-		})
-		if err != nil {
-			return err
-		}
-
-		ctx.Export("premiseApiUrl", premiseAPI.URL)
-		return nil
-	})
-}
-```
-
-#### Consumer repo: `difflab-io/infra/env/main.go`
-
-One Go program drives `dev`, `stage`, `prod`, and `preview-*` without declaring a separate environment resource and without re-declaring Premise services. It resolves `premise-api` from `premise-io`'s matching environment stack through `openbase.LookupEnv` and `k8s.LookupService`.
+One Go program drives `dev`, `stage`, `prod`, and `preview-*` without declaring a separate environment resource. In v1, `cloudvoyant/difflab-io` stays self-contained by deploying `difflab-web`, its TypeScript/Bun ConnectRPC sandbox service (`difflab-sandbox-api` behind `proto/sandbox/v1/*.proto`), and `k8s.NewSandboxPool` together in one stack, wired through OpenBase `Links`. (For standalone static sites like docs or marketing pages, the planned `k8s.NewStaticSite` follow-up uploads `dist/` to GCS/VersityGW and serves all sites + previews through a single shared lightweight nginx/static-origin pod + Envoy `HTTPRoute`.)
 
 ```go
 package main
@@ -441,14 +327,6 @@ func main() {
 			return err
 		}
 
-		// Cross-project env lookup: prod->prod, stage->stage, dev->dev, preview-*->dev
-		// (override via Pulumi config "premiseEnv" for coordinated cross-repo PR tests).
-		premiseEnv, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
-		if err != nil {
-			return err
-		}
-		premiseAPI := k8s.LookupService(premiseEnv, "premise-api")
-
 		cluster := k8s.LookupCluster(plat, "k8s")
 		gcpAcc := gcp.LookupAccount(plat, "gcp")
 
@@ -475,8 +353,38 @@ func main() {
 			return err
 		}
 
+		sandboxPool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
+			Cluster:          cluster,
+			RuntimeClassName: "gvisor",
+			BaseImage:        pulumi.String(cfg.Require("sandboxImage")),
+			MaxSandboxes:     10,
+			IdleTTLSecs:      900,
+		})
+		if err != nil {
+			return err
+		}
+
+		// Dedicated TypeScript/Bun ConnectRPC sandbox service (proto/sandbox/v1/*.proto, zero SSH).
+		// Exposed cluster-locally to difflab-web (or externally if remote local runners connect via Gateway).
+		sandboxAPI, err := k8s.NewService(ctx, "sandbox-api", &k8s.ServiceArgs{
+			Cluster:       cluster,
+			Image:         pulumi.String(cfg.Require("sandboxApiImage")),
+			Port:          8080,
+			Protocol:      "h2c",
+			Visibility:    k8s.VisibilityPrivate,
+			CPURequest:    "150m",
+			MemoryRequest: "256Mi",
+			Links:         []core.Resource{db, sandboxPool},
+			Secrets: map[string]pulumi.StringInput{
+				"SANDBOX_CALLBACK_SECRET": cfg.RequireSecret("sandboxCallbackSecret"),
+			},
+		})
+		if err != nil {
+			return err
+		}
+
 		// Main customer web app (public in prod; auto-protected on preview-*).
-		// Links bind DATABASE_URL, GCS Workload Identity IAM, Kinde OIDC, and cross-project PREMISE_API_URL.
+		// Links bind DATABASE_URL, GCS Workload Identity IAM, Kinde OIDC, and SANDBOX_API_URL.
 		web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 			Cluster:       cluster,
 			Image:         pulumi.String(cfg.Require("webImage")),
@@ -487,7 +395,7 @@ func main() {
 			EdgeAuth: &k8s.EdgeAuthConfig{
 				PublicPaths: []string{"/api/webhooks/", "/api/healthz"},
 			},
-			Links: []core.Resource{db, artifacts, auth, premiseAPI},
+			Links: []core.Resource{db, artifacts, auth, sandboxAPI},
 			Secrets: map[string]pulumi.StringInput{
 				"SESSION_SECRET": cfg.RequireSecret("sessionSecret"),
 			},
@@ -497,11 +405,59 @@ func main() {
 		}
 
 		ctx.Export("webUrl", web.URL)
-		ctx.Export("premiseApiUrl", premiseAPI.URL)
+		ctx.Export("sandboxApiUrl", sandboxAPI.URL)
 		ctx.Export("protectionBypassSecret", cluster.ProtectionBypassSecret)
 		return nil
 	})
 }
+```
+
+### 4. Cross-project service lookups (general multi-repo pattern)
+
+When an organization splits services across separate SaaS repositories sharing one OpenBase state backend (for example `provider-app` and `consumer-app`), OpenBase links them across project boundaries with `openbase.LookupEnv`, `k8s.LookupService`, and `AllowedProjects` label-based `NetworkPolicy` — without hardcoding stack references or duplicating service declarations.
+
+```mermaid
+flowchart LR
+  subgraph ProviderRepo["provider-app (infra/env)"]
+    PDev["provider-app/dev\nNamespace: provider-app-dev\nprovider-api (AllowedProjects: consumer-app)"]
+    PPR["provider-app/preview-pr-99\nNamespace: provider-app-preview-pr-99"]
+    PProd["provider-app/prod\nNamespace: provider-app-prod"]
+  end
+
+  subgraph ConsumerRepo["consumer-app (infra/env)"]
+    DDev["consumer-app/dev"]
+    DPR["consumer-app/preview-pr-42"]
+    DProd["consumer-app/prod"]
+  end
+
+  DDev -->|"default: dev -> dev"| PDev
+  DPR -->|"default: preview-* -> dev"| PDev
+  DPR -.->|"WithEnv(preview-pr-99) for cross-repo PR test"| PPR
+  DProd -->|"default: prod -> prod"| PProd
+```
+
+| Caller Stack (`consumer-app`) | Default Target (`openbase.LookupEnv(ctx, "provider-app")`) | Coordinated Cross-Repo Override |
+| --- | --- | --- |
+| `prod` | `provider-app/prod` | None |
+| `stage` | `provider-app/stage` | None |
+| `dev` | `provider-app/dev` | None |
+| `preview-pr-42` | `provider-app/dev` | `openbase.WithEnv("preview-pr-99")` (for example from Pulumi config `providerEnv`) |
+
+```go
+// In provider-app/infra/env/main.go:
+providerAPI, _ := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
+	Cluster:         cluster,
+	Image:           providerImage,
+	Port:            8080,
+	Protocol:        "h2c",
+	Visibility:      k8s.VisibilityPrivate,
+	AllowedProjects: []string{"consumer-app"},
+})
+
+// In consumer-app/infra/env/main.go:
+providerEnv, _ := openbase.LookupEnv(ctx, "provider-app", openbase.WithEnv(cfg.Get("providerEnv")))
+providerAPI := k8s.LookupService(providerEnv, "provider-api")
+// Pass providerAPI in Links: []core.Resource{..., providerAPI}
 ```
 
 ### How one `infra/env/main.go` behaves across every environment
@@ -519,7 +475,7 @@ Teams start with one shared zonal cluster in `infra/platform` to keep the free G
 
 ```mermaid
 flowchart LR
-  S1["Stage 1: One Shared Cluster\ninfra/platform exports k8s\nNamespace isolation + GKE Cost Allocation"] --> S2["Stage 2: Multi-Cluster Platform Aliases\ninfra/platform exports k8s-nonprod + k8s-prod\n(or k8s-premise + k8s-difflab in separate GCP projects)"]
+  S1["Stage 1: One Shared Cluster\ninfra/platform exports k8s\nNamespace isolation + GKE Cost Allocation"] --> S2["Stage 2: Multi-Cluster Platform Aliases\ninfra/platform exports k8s-nonprod + k8s-prod\n(or per-product clusters in separate GCP projects)"]
   S2 --> S3["Stage 3: Project-Owned or BYO Cluster\nProject infra/shared calls gcp.NewGKECluster\nor k8s.NewCluster directly"]
 ```
 
