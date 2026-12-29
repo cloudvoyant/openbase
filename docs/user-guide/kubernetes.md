@@ -118,7 +118,54 @@ When Gateway auth is active, OpenBase emits ordered `HTTPRoute` rules targeting 
 - **Escape hatch (`DisableKnative: true`):** Renders a standard `apps/v1` `Deployment` and `ClusterIP` `v1` `Service` for clusters without Knative Serving.
 - **Direct escape hatches:** Every `*k8s.Service` exports `.Provider` and `.Namespace` so raw `pulumi-kubernetes` resources can live beside it in the same stack.
 
-## 3. Cross-project linking
+## 3. Calling services from outside the cluster
+
+### One-time cluster DNS setup
+
+`k8s.NewCluster` creates `PublicGateway`, which causes Envoy Gateway to provision a Kubernetes `LoadBalancer` Service with an external IP. Point a wildcard DNS `A` record for `*.<BaseDomain>` (for example `*.gcp.cloudvoyant.io`, plus any fixed `OIDC.RedirectURL` host such as `auth.gcp.cloudvoyant.io`) at that Gateway IP. When `Gateway.TLSClusterIssuer` or `Gateway.TLSSecretName` is set, HTTPS is terminated automatically for every service hostname.
+
+### Direct requests by `Visibility`
+
+```bash
+# Public service (dev/stage/prod)
+curl https://difflab-io-dev.gcp.cloudvoyant.io/healthz
+
+# Protected preview-* or internal service (CI / scripts using platform protectionBypassSecret)
+curl -H "x-openbase-protection-bypass: $OPENBASE_BYPASS_SECRET" \
+  https://difflab-io-pr-42.gcp.cloudvoyant.io/
+
+# Authenticated public API or gRPC (h2c) service (Bearer JWT from Kinde or M2M issuer)
+curl --http2 -H "Authorization: Bearer $ACCESS_TOKEN" \
+  https://difflab-io-grpc-api-dev.gcp.cloudvoyant.io/
+
+# Private service (local debugging only — unreachable from external Gateways)
+kubectl port-forward -n difflab-io-dev svc/private-api 8080:80
+```
+
+- **Browser access (`preview-*` and `VisibilityInternal`):** Open the `https://<hostname>` URL in a browser to sign in through `Cluster.InternalAuth.OIDC` (for example Google Workspace). When `OIDC.CookieDomain` is set to your shared parent domain, one login covers all `*.<BaseDomain>` services.
+- **External consumers via `Links`:** When a `vercel.WebApp` or a `k8s.Service` on a different cluster links a `public`, `authenticated`, or `internal` service, `Links` automatically injects its `ExternalURL` (`https://<hostname>`). Linking a `VisibilityPrivate` service from outside its cluster fails fast during `pulumi preview` with `k8s.ErrCrossClusterPrivateLink`.
+
+### Calling and proxying with the `based` CLI
+
+The `based` CLI (`apps/based`, adding `based service` and `based k8s` commands) automates external access using `openbaseManifest` so you do not have to copy kubeconfigs or bypass secrets manually:
+
+```bash
+# Inspect service URLs, visibility, namespace, and Gateway auth status
+based service ls --project difflab-io --env dev
+
+# Send an authenticated request (auto-injects protectionBypassSecret, or pass --jwt / --unauth)
+based service curl web / --env preview-pr-42
+based service curl grpc-api / --jwt "$ACCESS_TOKEN"
+
+# Local proxy: auto port-forwards private services, or runs a local bypass-injecting proxy for internal/preview services
+based service proxy private-api --env dev --port 8080
+based service proxy ops-internal --env dev --port 8081
+
+# Export the platform cluster kubeconfig for direct kubectl access
+based k8s kubeconfig --platform
+```
+
+## 4. Cross-project linking
 
 Separate OpenBase repositories sharing a Pulumi backend connect cleanly with `openbase.LookupEnv` and `k8s.LookupService`:
 
@@ -145,7 +192,7 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 - `openbase.LookupEnv` maps `prod -> prod`, `stage -> stage`, `dev -> dev`, and `preview-* -> dev` by default (with `openbase.WithEnv("preview-pr-99")` for coordinated cross-repo preview testing).
 - When both services share a cluster, `Links` binds cluster-local DNS (`http://<name>.<namespace>.svc.cluster.local`); across different clusters, `Links` binds the external Gateway URL and rejects `VisibilityPrivate` targets with `ErrCrossClusterPrivateLink`.
 
-## 4. Isolated agent sandbox pools (`k8s.NewSandboxPool`)
+## 5. Isolated agent sandbox pools (`k8s.NewSandboxPool`)
 
 Provision isolated agent execution namespaces backed by `kubernetes-sigs/agent-sandbox`:
 
@@ -165,7 +212,7 @@ pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
 
 Each `SandboxPool` bundles an isolated `Namespace`, `LimitRange`, `ResourceQuota` (`pods: <MaxSandboxes>`), least-privilege `sandbox-runner` `ServiceAccount` (`automountServiceAccountToken: false`, zero access to `secrets`), default-deny ingress + egress-restricted `NetworkPolicy` blocking `169.254.0.0/16` (`169.254.169.254`) and RFC1918 cluster CIDRs, and an `extensions.agents.x-k8s.io/v1beta1` `SandboxTemplate`. Linking `pool` into a service binds `SANDBOX_NAMESPACE`, `SANDBOX_TEMPLATE_NAME`, `SANDBOX_IDLE_TTL_SECS`, and `SANDBOX_MAX_COUNT`.
 
-## 5. Multi-cluster management and graduation path
+## 6. Multi-cluster management and graduation path
 
 Start with one shared cluster in `infra/platform` to share control-plane and Load Balancer costs, then scale out without rewriting application stacks:
 
