@@ -88,9 +88,9 @@ based service ls --project difflab-io --env preview-pr-42
 
 ```text
 SERVICE   VISIBILITY     NAMESPACE                 GATEWAY AUTH        URL
-grpc-api  authenticated  difflab-io-preview-pr-42  gateway-auth        https://grpc-pr-42.k8s.cloudvoyant.io
-ops       internal       difflab-io-preview-pr-42  internal-protected  https://ops-pr-42.k8s.cloudvoyant.io
-web       public         difflab-io-preview-pr-42  preview-protected   https://difflab-io-pr-42.k8s.cloudvoyant.io
+grpc-api  authenticated  difflab-io-preview-pr-42  gateway-auth        https://grpc-pr-42.based.cloudvoyant.io
+ops       internal       difflab-io-preview-pr-42  internal-protected  https://ops-pr-42.based.cloudvoyant.io
+web       public         difflab-io-preview-pr-42  preview-protected   https://difflab-io-pr-42.based.cloudvoyant.io
 worker    private        difflab-io-preview-pr-42  cluster-only        http://worker.difflab-io-preview-pr-42.svc.cluster.local
 ```
 
@@ -126,7 +126,7 @@ Use `based service proxy` to open a local endpoint for browser testing, local fr
 ```sh
 # Internal or protected preview-* service: starts a local reverse proxy injecting x-openbase-protection-bypass
 based service proxy ops --project difflab-io --env preview-pr-42 --port 8080
-# Proxying ops (internal) -> http://127.0.0.1:8080 (upstream: https://ops-pr-42.k8s.cloudvoyant.io, auth: x-openbase-protection-bypass)
+# Proxying ops (internal) -> http://127.0.0.1:8080 (upstream: https://ops-pr-42.based.cloudvoyant.io, auth: x-openbase-protection-bypass)
 
 # Private cluster-local service: wraps kubectl port-forward automatically using platform kubeconfig
 based service proxy worker --project difflab-io --env preview-pr-42 --port 8081
