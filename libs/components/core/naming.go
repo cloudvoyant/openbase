@@ -113,3 +113,20 @@ func sanitizeSlug(raw string) string {
 	}
 	return s
 }
+
+func sanitizeEnvVarPrefix(name string) string {
+	var b strings.Builder
+	prevUnderscore := true
+	for _, r := range strings.ToUpper(strings.TrimSpace(name)) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			prevUnderscore = false
+			continue
+		}
+		if !prevUnderscore {
+			b.WriteByte('_')
+			prevUnderscore = true
+		}
+	}
+	return strings.Trim(b.String(), "_")
+}

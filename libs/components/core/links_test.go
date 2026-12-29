@@ -56,6 +56,7 @@ func TestLinksAndTags(t *testing.T) {
 			require.Equal(t, "orders-preview-pr-7-api", <-grantedCh)
 			require.Equal(t, "db.internal", <-attrCh)
 		})
+
 		t.Run("when linking duplicate kinds with caller overrides", func(t *testing.T) {
 			// Arrange.
 			primaryDBCh := make(chan string, 1)
@@ -150,6 +151,7 @@ func TestLinksAndTags(t *testing.T) {
 			require.ErrorIs(t, err, core.ErrDuplicateLinkBinding)
 		})
 	})
+
 	t.Run("given core.Visibility parsing", func(t *testing.T) {
 		t.Run("when empty, public, internal, or private is passed, then ParseVisibility returns the normalized Visibility", func(t *testing.T) {
 			// Arrange / Act / Assert.

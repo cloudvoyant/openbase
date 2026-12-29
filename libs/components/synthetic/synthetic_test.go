@@ -75,6 +75,7 @@ func TestSyntheticComponents(t *testing.T) {
 				t.Fatalf("granted = %v, want %v", granted, wantGrants)
 			}
 		})
+
 		t.Run("when linking branched storage and a private peer service via BranchConfig and Visibility", func(t *testing.T) {
 			// Arrange.
 			autoBucketCh := make(chan string, 1)

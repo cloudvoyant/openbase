@@ -39,7 +39,7 @@ flowchart LR
     Merge --> Runtime["Container / Deployment\nEnv & Secret Mounts"]
 ```
 
-- `libs/components/core/links.go` owns `Subject`, `PrincipalGrant`, `IdentityBroker`, `LinkGrantContext`, `LinkBindings`, `LinkDescriptor`, `LinkResolution`, `ResolveLinks`, `MergeLinkBindings`, `EnvVarPrefix`, `PeerServiceBindings`, and `ErrDuplicateLinkBinding`.
+- `libs/components/core/links.go` owns `Subject`, `PrincipalGrant`, `IdentityBroker`, `LinkGrantContext`, `LinkBindings`, `LinkDescriptor`, `LinkResolution`, `ResolveLinks`, `MergeLinkBindings`, `PeerServiceBindings`, and `ErrDuplicateLinkBinding`.
 - `libs/components/core/scope.go` owns `ScopeRef`, `ManifestAttr`, `RemoteResource`, `RegisterRemoteGrantHandler`, and `RecordStackExports` so cross-stack lookups resolve from `openbaseManifest`.
 - Provider packages (`gcp`, `vercel`, `neon`, `kinde`, `synthetic`) publish `LinkDescriptor` via `res.PublishLink(ctx, desc)` and expose typed `<pkg>.Lookup<Resource>(scope, name)` handles implementing `core.Resource`.
 
@@ -58,7 +58,7 @@ sequenceDiagram
     loop For each resource in Links
         Resolver->>Producer: 4. desc.GrantAccess(grantCtx with Principals)
         Resolver->>Producer: 5. desc.Bindings(grantCtx)
-        Resolver->>Resolver: 6. Disambiguate colliding keys via EnvVarPrefix(name)
+        Resolver->>Resolver: 6. Disambiguate colliding keys via normalized resource prefix
     end
     Resolver-->>Consumer: 7. LinkResolution{Principals, Bindings}
     Consumer->>Consumer: 8. MergeLinkBindings(Bindings, callerEnv, callerSecrets)
@@ -115,7 +115,7 @@ func MergeLinkBindings(bindings LinkBindings, callerEnv, callerSecrets map[strin
 ### Collision resolution and caller precedence
 
 - **First-resource canonical claim:** When multiple linked resources emit the same key (for example two `neon.Database` instances named `"db"` and `"analytics"`), the first resource in `Links` claims the unprefixed key (`DATABASE_URL`, `DIRECT_URL`).
-- **Automatic name prefixing:** Subsequent resources colliding on an existing key receive `<EnvVarPrefix(name)>_<KEY>` (`ANALYTICS_DATABASE_URL`, `ANALYTICS_DIRECT_URL`), where `EnvVarPrefix` uppercases ASCII letters/digits and normalizes non-alphanumeric separators to `_`.
+- **Automatic name prefixing:** Subsequent resources colliding on an existing key receive `<UPPER_NAME>_<KEY>` (`ANALYTICS_DATABASE_URL`, `ANALYTICS_DIRECT_URL`), normalized in `core/naming.go` by uppercasing ASCII letters/digits and collapsing non-alphanumeric separators to `_`.
 - **Duplicate collision guardrail:** Linking two resources whose normalized names also collide on the same key returns `core.ErrDuplicateLinkBinding` during `pulumi preview`.
 - **Cross-visibility override:** In `core.MergeLinkBindings`, a caller `Env` entry overwrites any linked `Env` key and deletes any linked `Secrets` key of the same name; a caller `Secrets` entry overwrites any linked `Secrets` key and deletes any linked `Env` key of the same name.
 

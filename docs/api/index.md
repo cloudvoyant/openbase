@@ -109,7 +109,6 @@ type LinkResolution struct {
 
 func ResolveLinks(grantCtx LinkGrantContext, links []Resource) (LinkResolution, error)
 func MergeLinkBindings(bindings LinkBindings, callerEnv, callerSecrets map[string]pulumi.StringInput) (plain, secrets map[string]pulumi.StringOutput)
-func EnvVarPrefix(name string) string
 func PeerServiceBindings(name string, url pulumi.StringOutput) LinkBindings
 ```
 

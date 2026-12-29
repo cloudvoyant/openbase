@@ -115,27 +115,9 @@ func MergeLinkBindings(
 	return plain, secrets
 }
 
-// EnvVarPrefix normalizes a resource name (such as "premise-api") into an uppercase env var prefix ("PREMISE_API").
-func EnvVarPrefix(name string) string {
-	var b strings.Builder
-	prevUnderscore := true
-	for _, r := range strings.ToUpper(strings.TrimSpace(name)) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-			prevUnderscore = false
-			continue
-		}
-		if !prevUnderscore {
-			b.WriteByte('_')
-			prevUnderscore = true
-		}
-	}
-	return strings.Trim(b.String(), "_")
-}
-
 // PeerServiceBindings builds the standard <NAME>_URL default binding for a linked peer ServiceResource.
 func PeerServiceBindings(name string, url pulumi.StringOutput) LinkBindings {
-	prefix := EnvVarPrefix(name)
+	prefix := sanitizeEnvVarPrefix(name)
 	if prefix == "" || !isStringOutputSet(url) {
 		return LinkBindings{}
 	}
@@ -211,7 +193,7 @@ func resolveBindingTargetKey(resName, key string, claimed map[string]string) (st
 	if _, exists := claimed[key]; !exists {
 		return key, nil
 	}
-	prefix := EnvVarPrefix(resName)
+	prefix := sanitizeEnvVarPrefix(resName)
 	if prefix == "" || strings.HasPrefix(key, prefix+"_") {
 		return "", fmt.Errorf("%w: %q (resource %q)", ErrDuplicateLinkBinding, key, resName)
 	}

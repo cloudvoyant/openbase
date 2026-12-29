@@ -123,6 +123,7 @@ func TestKindeOidcApp(t *testing.T) {
 				t.Fatalf("expected ErrOidcSourceRequired, got %v", errMissingOidcSrc)
 			}
 		})
+
 		t.Run("when linking an OidcApp into a consumer", func(t *testing.T) {
 			// Arrange.
 			issuerCh := make(chan string, 1)

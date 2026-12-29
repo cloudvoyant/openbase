@@ -209,6 +209,7 @@ func TestVercelWebApp(t *testing.T) {
 			mocks.assertCount(t, "vercel:index/deployment:Deployment", 1)
 			mocks.assertCount(t, "vercel:index/alias:Alias", 1)
 		})
+
 		t.Run("when Visibility is unset or internal", func(t *testing.T) {
 			// Arrange.
 			var pubSvc, intSvc core.ServiceResource
