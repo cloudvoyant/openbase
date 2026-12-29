@@ -21,8 +21,8 @@
 
 ### File layout
 
-- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place typed package-private Kubernetes CRD wrappers one-per-file under `<provider>/internal/crds/`, reusable test harness utilities in `libs/testutils`, and shared Go or Pulumi output helpers in `libs/goutils` (prefer Go standard library utilities over custom wrappers).
-- [Proposed] Group exported declarations under `// Public API` before unexported helpers under `// Private helpers` in handwritten Go files.
+- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place typed package-private Kubernetes CRD wrappers one-per-file under `<provider>/internal/crds/`, reusable test harness utilities in `libs/testutils`, general Go helpers in `libs/goutils`, and `[Proposed]` Pulumi SDK output extensions in `libs/goutils/pulumix` (`pulumix.*`) (prefer Go standard library utilities over custom wrappers).
+- [Proposed] Order declarations under `// Public API` as constants and errors, then all exported types/structs, then exported constructors, lookups, and methods, followed by unexported helpers under `// Private helpers` in handwritten Go files.
 
 ## Style
 

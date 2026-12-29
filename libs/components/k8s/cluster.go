@@ -20,6 +20,7 @@ import (
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/k8s/internal/crds"
 	"github.com/cloudvoyant/openbase/libs/goutils"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
@@ -237,16 +238,16 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	res.ProtectionBypassHeader = pulumi.String(DefaultBypassHeaderName).ToStringOutput()
 	res.ProtectionBypassSecret = empty
 	res.data = k8sClusterData{
-		kubeconfig:           goutils.OptionalSecretStringOutput(spec.Kubeconfig),
+		kubeconfig:           pulumix.OptionalSecretString(spec.Kubeconfig),
 		contextName:          pulumi.String(spec.Context).ToStringOutput(),
 		gatewayClassName:     pulumi.String(cfg.gwClass).ToStringOutput(),
 		internalGatewayName:  res.PublicGatewayName,
 		internalBaseDomain:   cfg.internalDomain,
 		tlsSecretName:        cfg.tlsSecret,
-		defaultCPURequest:    pulumi.String(goutils.DefaultString(cfg.limits.CPURequest, DefaultCPURequest)).ToStringOutput(),
-		defaultMemoryRequest: pulumi.String(goutils.DefaultString(cfg.limits.MemoryRequest, DefaultMemoryRequest)).ToStringOutput(),
-		defaultCPULimit:      pulumi.String(goutils.DefaultString(cfg.limits.CPULimit, DefaultCPULimit)).ToStringOutput(),
-		defaultMemoryLimit:   pulumi.String(goutils.DefaultString(cfg.limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput(),
+		defaultCPURequest:    pulumi.String(goutils.OrDefault(cfg.limits.CPURequest, DefaultCPURequest)).ToStringOutput(),
+		defaultMemoryRequest: pulumi.String(goutils.OrDefault(cfg.limits.MemoryRequest, DefaultMemoryRequest)).ToStringOutput(),
+		defaultCPULimit:      pulumi.String(goutils.OrDefault(cfg.limits.CPULimit, DefaultCPULimit)).ToStringOutput(),
+		defaultMemoryLimit:   pulumi.String(goutils.OrDefault(cfg.limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput(),
 		oidcIssuerURL:        empty, oidcClientID: empty, oidcClientSecret: empty, oidcRedirectURL: empty, oidcCookieDomain: empty,
 		jwtIssuerURL: empty, jwtJWKSURI: empty, jwtAudiences: empty, publicPaths: empty,
 		allowedProjectsKnown: true,
@@ -350,13 +351,13 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	}
 	providerKey := "k8s"
 	if len(name) > 0 {
-		providerKey = goutils.DefaultString(name[0], "k8s")
+		providerKey = goutils.OrDefault(name[0], "k8s")
 	}
 	attr := func(key string, fallback ...string) pulumi.StringOutput {
-		return goutils.UnsecretStringOutput(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+		return pulumix.Unsecret(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
 	}
 	secAttr := func(key string, fallback ...string) pulumi.StringOutput {
-		return goutils.SecretStringOutput(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+		return pulumix.Secret(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
 	}
 	clusterID := attr("clusterId")
 	baseDomain := attr("baseDomain", "k8sBaseDomain")
@@ -397,7 +398,7 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 			jwtJWKSURI:           attr("internalAuthJwtJwksUri"),
 			jwtAudiences:         attr("internalAuthJwtAudiences"),
 			publicPaths:          attr("internalAuthPublicPaths"),
-			hasInternalAuthOut:   goutils.BoolStringOutput(attr("hasInternalAuth"), false),
+			hasInternalAuthOut:   pulumix.BoolFromString(attr("hasInternalAuth"), false),
 			allowedProjectsOut:   attr("allowedProjects"),
 		},
 	}
@@ -439,8 +440,8 @@ func normalizeClusterConfig(info core.AccountInfo, args ClusterArgs) normalizedC
 	return normalizedClusterConfig{
 		gw:               gw,
 		limits:           limits,
-		gwNS:             goutils.DefaultString(gw.Namespace, DefaultGatewayNamespace),
-		gwClass:          goutils.DefaultString(gw.ClassName, DefaultGatewayClassName),
+		gwNS:             goutils.OrDefault(gw.Namespace, DefaultGatewayNamespace),
+		gwClass:          goutils.OrDefault(gw.ClassName, DefaultGatewayClassName),
 		pubGWName:        core.BoundedName(info.Name+"-public", 63),
 		intGWName:        core.BoundedName(info.Name+"-internal", 63),
 		baseDomain:       baseDomain,
@@ -456,7 +457,7 @@ func normalizeClusterInput(name string, args *ClusterArgs) (ClusterArgs, string)
 	if args != nil {
 		spec = *args
 	}
-	return spec, goutils.DefaultString(name, "k8s")
+	return spec, goutils.OrDefault(name, "k8s")
 }
 
 func initClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, res *Cluster) error {
@@ -465,7 +466,7 @@ func initClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, res *Cl
 	}
 	populateClusterAuthFields(auth, res)
 	if auth.Bypass != nil && auth.Bypass.Secret != nil {
-		res.ProtectionBypassSecret = goutils.SecretStringOutput(auth.Bypass.Secret.ToStringOutput())
+		res.ProtectionBypassSecret = pulumix.Secret(auth.Bypass.Secret.ToStringOutput())
 		return nil
 	}
 	pw, err := random.NewRandomPassword(ctx, name+"-bypass-secret", &random.RandomPasswordArgs{
@@ -476,7 +477,7 @@ func initClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, res *Cl
 		return err
 	}
 	res.BypassPassword = pw
-	res.ProtectionBypassSecret = goutils.SecretStringOutput(pw.Result)
+	res.ProtectionBypassSecret = pulumix.Secret(pw.Result)
 	return nil
 }
 
@@ -529,15 +530,15 @@ func populateClusterAuthFields(auth *AuthConfig, res *Cluster) {
 	}
 	if oidc := auth.OIDC; oidc != nil {
 		res.hasOIDCAuth = oidc.IssuerURL != nil
-		res.data.oidcIssuerURL = goutils.OptionalStringOutput(oidc.IssuerURL)
-		res.data.oidcClientID = goutils.OptionalStringOutput(oidc.ClientID)
-		res.data.oidcClientSecret = goutils.OptionalSecretStringOutput(oidc.ClientSecret)
-		res.data.oidcRedirectURL = goutils.OptionalStringOutput(oidc.RedirectURL)
-		res.data.oidcCookieDomain = goutils.OptionalStringOutput(oidc.CookieDomain)
+		res.data.oidcIssuerURL = pulumix.OptionalString(oidc.IssuerURL)
+		res.data.oidcClientID = pulumix.OptionalString(oidc.ClientID)
+		res.data.oidcClientSecret = pulumix.OptionalSecretString(oidc.ClientSecret)
+		res.data.oidcRedirectURL = pulumix.OptionalString(oidc.RedirectURL)
+		res.data.oidcCookieDomain = pulumix.OptionalString(oidc.CookieDomain)
 	}
 	if jwt := auth.JWT; jwt != nil {
 		res.hasJWTAuth = jwt.IssuerURL != nil
-		res.data.jwtIssuerURL = goutils.OptionalStringOutput(jwt.IssuerURL)
+		res.data.jwtIssuerURL = pulumix.OptionalString(jwt.IssuerURL)
 		res.data.jwtJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
 		res.data.jwtAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
 	}
@@ -612,7 +613,7 @@ func resolveContainerResources(explicit *ResourceLimits, data k8sClusterData) re
 		if trimmed := strings.TrimSpace(val); trimmed != "" {
 			return pulumi.String(trimmed).ToStringOutput()
 		}
-		return goutils.NonEmptyStringOutput(clusterOut, fallback)
+		return pulumix.OrDefaultString(clusterOut, fallback)
 	}
 	return resolvedResources{
 		cpuReq: pick(l.CPURequest, data.defaultCPURequest, DefaultCPURequest),
@@ -628,7 +629,7 @@ func (c *Cluster) k8sClusterValues() k8sClusterData {
 	}
 	out := c.data
 	out.local = c
-	out.providerKey = goutils.DefaultString(c.OpenBaseAccount().Name, "k8s")
+	out.providerKey = goutils.OrDefault(c.OpenBaseAccount().Name, "k8s")
 	out.clusterID = c.ClusterID
 	out.gatewayNamespace = c.GatewayNamespace
 	out.publicGatewayName = c.PublicGatewayName
@@ -661,7 +662,7 @@ func checkClusterProjectAllowed(project string, data k8sClusterData) error {
 }
 
 func enforceRemoteClusterProjectAllowed(project string, data k8sClusterData, passThrough pulumi.StringOutput) pulumi.StringOutput {
-	if data.allowedProjectsKnown || !goutils.IsStringOutputSet(data.allowedProjectsOut) {
+	if data.allowedProjectsKnown || !pulumix.IsSet(data.allowedProjectsOut) {
 		return passThrough
 	}
 	return pulumi.All(data.allowedProjectsOut, passThrough).ApplyT(func(vs []any) (string, error) {
@@ -711,10 +712,10 @@ func resolveClusterProvider(ctx *pulumi.Context, data k8sClusterData) (*kubernet
 	memoMu.Unlock()
 
 	provArgs := &kubernetes.ProviderArgs{}
-	if goutils.IsStringOutputSet(data.kubeconfig) {
+	if pulumix.IsSet(data.kubeconfig) {
 		provArgs.Kubeconfig = data.kubeconfig
 	}
-	if goutils.IsStringOutputSet(data.contextName) {
+	if pulumix.IsSet(data.contextName) {
 		provArgs.Context = data.contextName
 	}
 	prov, err := kubernetes.NewProvider(ctx, core.BoundedName("openbase-k8s-provider-"+data.providerKey, 63), provArgs)

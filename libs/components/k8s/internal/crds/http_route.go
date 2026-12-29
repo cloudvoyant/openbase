@@ -11,6 +11,7 @@ import (
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/goutils"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
@@ -107,7 +108,7 @@ func buildHTTPRouteRules(args HTTPRouteArgs) pulumi.Output {
 			newHTTPRouteRule("default", []map[string]any{{"path": map[string]any{"type": "PathPrefix", "value": "/"}}}, backend),
 		})
 	}
-	hasBypassOut := goutils.UnsecretStringOutput(args.BypassSecret).ApplyT(func(s string) bool {
+	hasBypassOut := pulumix.Unsecret(args.BypassSecret).ApplyT(func(s string) bool {
 		return strings.TrimSpace(s) != ""
 	}).(pulumi.BoolOutput)
 	return pulumi.All(args.BypassHeader, hasBypassOut, args.JWTIssuerURL, args.PublicPaths).ApplyT(func(vs []any) []map[string]any {
@@ -131,7 +132,7 @@ func assembleAuthRules(backend routeBackend, header, defaultHeader string, hasBy
 	if hasBypass {
 		rules = append(rules, newHTTPRouteRule("bypass", []map[string]any{{
 			"path":    map[string]any{"type": "PathPrefix", "value": "/"},
-			"headers": []map[string]any{{"type": "RegularExpression", "name": goutils.DefaultString(header, defaultHeader), "value": ".+"}},
+			"headers": []map[string]any{{"type": "RegularExpression", "name": goutils.OrDefault(header, defaultHeader), "value": ".+"}},
 		}}, backend))
 	}
 	if !needsBrowser {

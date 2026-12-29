@@ -80,7 +80,7 @@ func NewSandboxTemplate(
 	if len(args.Tolerations) > 0 {
 		tols := make([]map[string]any, 0, len(args.Tolerations))
 		for _, t := range args.Tolerations {
-			op := goutils.DefaultString(t.Operator, "Equal")
+			op := goutils.OrDefault(t.Operator, "Equal")
 			entry := map[string]any{"key": t.Key, "operator": op}
 			if op == "Equal" && t.Value != "" {
 				entry["value"] = t.Value

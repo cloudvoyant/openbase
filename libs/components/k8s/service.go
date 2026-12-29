@@ -17,6 +17,7 @@ import (
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/k8s/internal/crds"
 	"github.com/cloudvoyant/openbase/libs/goutils"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
@@ -183,12 +184,6 @@ type Service struct {
 	visibility core.Visibility
 }
 
-// ServiceURL returns the primary service endpoint URL.
-func (s *Service) ServiceURL() pulumi.StringOutput { return s.URL }
-
-// ServiceVisibility returns the normalized Visibility mode.
-func (s *Service) ServiceVisibility() core.Visibility { return s.visibility }
-
 // ServiceRef represents a k8s.Service resolved from another stack via openbase.LookupEnv and k8s.LookupService.
 type ServiceRef struct {
 	pulumi.ResourceState
@@ -209,49 +204,6 @@ type ServiceRef struct {
 	Namespace pulumi.StringOutput
 
 	remote *core.RemoteResource
-}
-
-// OpenBaseMeta returns synthetic metadata for the looked-up peer Kubernetes service.
-func (r *ServiceRef) OpenBaseMeta() core.ResourceMeta {
-	if r == nil {
-		return core.ResourceMeta{}
-	}
-	if r.remote != nil {
-		return r.remote.OpenBaseMeta()
-	}
-	return core.ResourceMeta{Name: r.Name, Kind: "k8s-service"}
-}
-
-// Link returns a cluster-aware LinkDescriptor that injects InternalURL on matching clusterId, ExternalURL across clusters, and rejects cross-cluster private links.
-func (r *ServiceRef) Link() core.LinkDescriptor {
-	if r == nil {
-		return core.LinkDescriptor{}
-	}
-	return core.LinkDescriptor{
-		Name: r.Name,
-		Kind: "k8s-service",
-		Attributes: map[string]pulumi.StringOutput{
-			"url": r.URL, "externalUrl": r.ExternalURL, "internalUrl": r.InternalURL,
-			"visibility": r.Visibility, "clusterId": r.ClusterID, "namespace": r.Namespace,
-		},
-		Bindings: func(g core.LinkGrantContext) (core.LinkBindings, error) {
-			return resolveClusterAwareServiceBindings(r.Name, r.ClusterID, r.Visibility, r.InternalURL, r.ExternalURL, r.URL, g)
-		},
-	}
-}
-
-// LookupService resolves a k8s.Service exported in another project's environment stack (via openbase.LookupEnv).
-func LookupService(envScope *core.ScopeRef, name string) *ServiceRef {
-	if envScope == nil || strings.TrimSpace(name) == "" {
-		return nil
-	}
-	remote := envScope.Resource(name, core.WithRemoteKind("k8s-service"))
-	return &ServiceRef{
-		Name: name, URL: remote.Attr("url"), ExternalURL: remote.Attr("externalUrl"),
-		InternalURL: remote.Attr("internalUrl"), Visibility: remote.Attr("visibility"),
-		ClusterID: remote.Attr("clusterId"), Namespace: remote.Attr("namespace"),
-		remote: remote,
-	}
 }
 
 // NewService provisions a Kubernetes application Service satisfying core.ServiceResource.
@@ -352,6 +304,55 @@ func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pul
 		return nil, err
 	}
 	return res, nil
+}
+
+// LookupService resolves a k8s.Service exported in another project's environment stack (via openbase.LookupEnv).
+func LookupService(envScope *core.ScopeRef, name string) *ServiceRef {
+	if envScope == nil || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	remote := envScope.Resource(name, core.WithRemoteKind("k8s-service"))
+	return &ServiceRef{
+		Name: name, URL: remote.Attr("url"), ExternalURL: remote.Attr("externalUrl"),
+		InternalURL: remote.Attr("internalUrl"), Visibility: remote.Attr("visibility"),
+		ClusterID: remote.Attr("clusterId"), Namespace: remote.Attr("namespace"),
+		remote: remote,
+	}
+}
+
+// ServiceURL returns the primary service endpoint URL.
+func (s *Service) ServiceURL() pulumi.StringOutput { return s.URL }
+
+// ServiceVisibility returns the normalized Visibility mode.
+func (s *Service) ServiceVisibility() core.Visibility { return s.visibility }
+
+// OpenBaseMeta returns synthetic metadata for the looked-up peer Kubernetes service.
+func (r *ServiceRef) OpenBaseMeta() core.ResourceMeta {
+	if r == nil {
+		return core.ResourceMeta{}
+	}
+	if r.remote != nil {
+		return r.remote.OpenBaseMeta()
+	}
+	return core.ResourceMeta{Name: r.Name, Kind: "k8s-service"}
+}
+
+// Link returns a cluster-aware LinkDescriptor that injects InternalURL on matching clusterId, ExternalURL across clusters, and rejects cross-cluster private links.
+func (r *ServiceRef) Link() core.LinkDescriptor {
+	if r == nil {
+		return core.LinkDescriptor{}
+	}
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "k8s-service",
+		Attributes: map[string]pulumi.StringOutput{
+			"url": r.URL, "externalUrl": r.ExternalURL, "internalUrl": r.InternalURL,
+			"visibility": r.Visibility, "clusterId": r.ClusterID, "namespace": r.Namespace,
+		},
+		Bindings: func(g core.LinkGrantContext) (core.LinkBindings, error) {
+			return resolveClusterAwareServiceBindings(r.Name, r.ClusterID, r.Visibility, r.InternalURL, r.ExternalURL, r.URL, g)
+		},
+	}
 }
 
 // Private helpers ------------------------------------------------------------
@@ -486,7 +487,7 @@ func createGatewayRouting(
 	if spec.Visibility == VisibilityInternal {
 		gwName = clusterData.internalGatewayName
 	}
-	gwNS := goutils.NonEmptyStringOutput(clusterData.gatewayNamespace, DefaultGatewayNamespace)
+	gwNS := pulumix.OrDefaultString(clusterData.gatewayNamespace, DefaultGatewayNamespace)
 
 	var routeDeps []pulumi.Resource
 	var knativeBackendName, knativeRewriteHost string
@@ -711,7 +712,7 @@ func buildExplicitGatewayAuth(cfg *AuthConfig) resolvedGatewayAuth {
 func mergeClusterGatewayAuth(spec ServiceArgs, clusterData k8sClusterData, hasExplicit bool) resolvedGatewayAuth {
 	out := resolvedGatewayAuth{
 		active: true, isRemoteCluster: !clusterData.hasInternalAuthKnown,
-		bypassHeader: goutils.NonEmptyStringOutput(clusterData.bypassHeader, DefaultBypassHeaderName),
+		bypassHeader: pulumix.OrDefaultString(clusterData.bypassHeader, DefaultBypassHeaderName),
 		bypassSecret: clusterData.bypassSecret, oidcIssuerURL: clusterData.oidcIssuerURL, oidcClientID: clusterData.oidcClientID,
 		oidcClientSecret: clusterData.oidcClientSecret, oidcRedirectURL: clusterData.oidcRedirectURL, oidcCookieDomain: clusterData.oidcCookieDomain,
 		jwtIssuerURL: clusterData.jwtIssuerURL, jwtJWKSURI: clusterData.jwtJWKSURI, jwtAudiences: clusterData.jwtAudiences,
@@ -743,7 +744,7 @@ func applyAuthConfig(out *resolvedGatewayAuth, cfg *AuthConfig) {
 			out.bypassHeader = pulumi.String(cfg.Bypass.HeaderName).ToStringOutput()
 		}
 		if cfg.Bypass.Secret != nil {
-			out.bypassSecret = goutils.SecretStringOutput(cfg.Bypass.Secret.ToStringOutput())
+			out.bypassSecret = pulumix.Secret(cfg.Bypass.Secret.ToStringOutput())
 			out.hasBypassStatic = true
 		}
 	}
@@ -767,7 +768,7 @@ func applyOIDCOverrides(out *resolvedGatewayAuth, oidc *OIDCAuthConfig) {
 		out.oidcClientID = oidc.ClientID.ToStringOutput()
 	}
 	if oidc.ClientSecret != nil {
-		out.oidcClientSecret = goutils.SecretStringOutput(oidc.ClientSecret.ToStringOutput())
+		out.oidcClientSecret = pulumix.Secret(oidc.ClientSecret.ToStringOutput())
 	}
 	if oidc.RedirectURL != nil {
 		out.oidcRedirectURL = oidc.RedirectURL.ToStringOutput()
@@ -791,7 +792,7 @@ func applyJWTOverrides(out *resolvedGatewayAuth, jwt *JWTAuthConfig) {
 }
 
 func mergeCSVOutputs(base pulumi.StringOutput, extra []string) pulumi.StringOutput {
-	if !goutils.IsStringOutputSet(base) {
+	if !pulumix.IsSet(base) {
 		return pulumi.String(strings.Join(extra, ",")).ToStringOutput()
 	}
 	return base.ApplyT(func(s string) string {
@@ -877,7 +878,7 @@ func resolveServiceHostname(name string, meta core.ResourceMeta, spec ServiceArg
 	if spec.Visibility == VisibilityInternal {
 		domainOut = clusterData.internalBaseDomain
 	}
-	if !goutils.IsStringOutputSet(domainOut) {
+	if !pulumix.IsSet(domainOut) {
 		return pulumi.String("").ToStringOutput()
 	}
 	return domainOut.ApplyT(func(base string) (string, error) {
@@ -912,7 +913,7 @@ func createJWTSecurityPolicy(
 	if authCfg.hasJWTStatic {
 		return apply()
 	}
-	if authCfg.isRemoteCluster && goutils.IsStringOutputSet(authCfg.jwtIssuerURL) {
+	if authCfg.isRemoteCluster && pulumix.IsSet(authCfg.jwtIssuerURL) {
 		authCfg.jwtIssuerURL.ApplyT(func(issuer string) (string, error) {
 			if strings.TrimSpace(issuer) == "" {
 				return "", nil
@@ -946,7 +947,7 @@ func resolveClusterAwareServiceBindings(
 	g core.LinkGrantContext,
 ) (core.LinkBindings, error) {
 	consumerClusterID, hasConsumerCluster := g.Subject.Claims["clusterId"]
-	if !hasConsumerCluster || !goutils.IsStringOutputSet(consumerClusterID) {
+	if !hasConsumerCluster || !pulumix.IsSet(consumerClusterID) {
 		resolved := pulumi.All(targetVis, primaryURL).ApplyT(func(vs []any) (string, error) {
 			vis, _ := vs[0].(string)
 			u, _ := vs[1].(string)
@@ -979,7 +980,7 @@ func (a resolvedGatewayAuth) policyFlags() (needBypass, needBrowser bool) {
 	if !a.active {
 		return false, false
 	}
-	return a.hasBypassStatic || (a.isRemoteCluster && goutils.IsStringOutputSet(a.bypassSecret)),
+	return a.hasBypassStatic || (a.isRemoteCluster && pulumix.IsSet(a.bypassSecret)),
 		a.hasOIDCStatic || a.isRemoteCluster
 }
 

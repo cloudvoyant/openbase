@@ -26,6 +26,34 @@ type BypassSecurityPolicyArgs struct {
 	DefaultHeader string
 }
 
+// JWTSecurityPolicyArgs configures an Envoy Gateway JWT SecurityPolicy targeting an HTTPRoute section.
+type JWTSecurityPolicyArgs struct {
+	// Name, Namespace, RouteName identify the SecurityPolicy and target HTTPRoute.
+	Name, Namespace, RouteName string
+	// Labels are Kubernetes labels attached to the SecurityPolicy metadata.
+	Labels pulumi.StringMap
+	// IssuerURL, JWKSURI, Audiences configure remote JWKS Bearer token validation.
+	IssuerURL, JWKSURI, Audiences pulumi.StringOutput
+}
+
+// BrowserSecurityPolicyArgs configures an Envoy Gateway OIDC (or fail-closed apiKeyAuth/JWT) SecurityPolicy.
+type BrowserSecurityPolicyArgs struct {
+	// Name, Namespace, RouteName identify the SecurityPolicy and target HTTPRoute.
+	Name, Namespace, RouteName string
+	// Labels are Kubernetes labels attached to the SecurityPolicy metadata.
+	Labels pulumi.StringMap
+	// BypassSecretName and OIDCSecretName reference the Secrets backing apiKeyAuth and OIDC.
+	BypassSecretName, OIDCSecretName string
+	// DefaultBypassHeader is the fallback header name for apiKeyAuth.
+	DefaultBypassHeader string
+	// ExternalURL is used to derive the default /oauth2/callback redirect URL when OIDCRedirectURL is empty.
+	ExternalURL pulumi.StringOutput
+	// OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain configure browser OIDC login.
+	OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain pulumi.StringOutput
+	// BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences configure fail-closed fallback auth when OIDC is unset.
+	BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences pulumi.StringOutput
+}
+
 // NewBypassSecurityPolicy creates an Envoy Gateway SecurityPolicy enforcing API-key bypass header auth.
 func NewBypassSecurityPolicy(
 	ctx *pulumi.Context,
@@ -40,16 +68,6 @@ func NewBypassSecurityPolicy(
 		}
 	})
 	return newSecurityPolicy(ctx, logicalName, args.Name, args.Namespace, args.Labels, spec, opts...)
-}
-
-// JWTSecurityPolicyArgs configures an Envoy Gateway JWT SecurityPolicy targeting an HTTPRoute section.
-type JWTSecurityPolicyArgs struct {
-	// Name, Namespace, RouteName identify the SecurityPolicy and target HTTPRoute.
-	Name, Namespace, RouteName string
-	// Labels are Kubernetes labels attached to the SecurityPolicy metadata.
-	Labels pulumi.StringMap
-	// IssuerURL, JWKSURI, Audiences configure remote JWKS Bearer token validation.
-	IssuerURL, JWKSURI, Audiences pulumi.StringOutput
 }
 
 // NewJWTSecurityPolicy creates an Envoy Gateway SecurityPolicy enforcing Bearer JWT validation.
@@ -69,24 +87,6 @@ func NewJWTSecurityPolicy(
 		}
 	})
 	return newSecurityPolicy(ctx, logicalName, args.Name, args.Namespace, args.Labels, spec, opts...)
-}
-
-// BrowserSecurityPolicyArgs configures an Envoy Gateway OIDC (or fail-closed apiKeyAuth/JWT) SecurityPolicy.
-type BrowserSecurityPolicyArgs struct {
-	// Name, Namespace, RouteName identify the SecurityPolicy and target HTTPRoute.
-	Name, Namespace, RouteName string
-	// Labels are Kubernetes labels attached to the SecurityPolicy metadata.
-	Labels pulumi.StringMap
-	// BypassSecretName and OIDCSecretName reference the Secrets backing apiKeyAuth and OIDC.
-	BypassSecretName, OIDCSecretName string
-	// DefaultBypassHeader is the fallback header name for apiKeyAuth.
-	DefaultBypassHeader string
-	// ExternalURL is used to derive the default /oauth2/callback redirect URL when OIDCRedirectURL is empty.
-	ExternalURL pulumi.StringOutput
-	// OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain configure browser OIDC login.
-	OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain pulumi.StringOutput
-	// BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences configure fail-closed fallback auth when OIDC is unset.
-	BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences pulumi.StringOutput
 }
 
 // NewBrowserSecurityPolicy creates an Envoy Gateway SecurityPolicy enforcing OIDC or fail-closed fallback auth on the browser rule.
@@ -162,7 +162,7 @@ func routeSectionTarget(routeName, section string) []map[string]any {
 func apiKeyAuthSpec(secretName, header, defaultHeader string) map[string]any {
 	return map[string]any{
 		"credentialRefs": []map[string]any{{"group": "", "kind": "Secret", "name": secretName}},
-		"extractFrom":    []map[string]any{{"headers": []string{goutils.DefaultString(header, defaultHeader)}}},
+		"extractFrom":    []map[string]any{{"headers": []string{goutils.OrDefault(header, defaultHeader)}}},
 	}
 }
 

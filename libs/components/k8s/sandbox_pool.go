@@ -24,62 +24,6 @@ var (
 	_ core.Resource          = (*SandboxPoolRef)(nil)
 )
 
-// SandboxPoolRef provides typed, linkable cross-stack access to a k8s.SandboxPool exported in openbaseManifest.
-type SandboxPoolRef struct {
-	pulumi.ResourceState
-
-	// Name is the logical sandbox pool name in the referenced environment stack.
-	Name string
-	// Namespace is the isolated sandbox Kubernetes Namespace read from openbaseManifest.
-	Namespace pulumi.StringOutput
-	// TemplateName is the SandboxTemplate name read from openbaseManifest.
-	TemplateName pulumi.StringOutput
-	// IdleTTLSecs is the idle TTL string read from openbaseManifest.
-	IdleTTLSecs pulumi.StringOutput
-	// MaxSandboxes is the ResourceQuota pod cap string read from openbaseManifest.
-	MaxSandboxes pulumi.StringOutput
-}
-
-// LookupSandboxPool resolves a linkable k8s.SandboxPool by alias name from an openbase.LookupEnv ScopeRef.
-func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
-	if scope == nil {
-		return nil
-	}
-	alias := []string{name}
-	return &SandboxPoolRef{
-		Name:         name,
-		Namespace:    scope.ManifestAttr("k8s-sandbox-pool", alias, "namespace"),
-		TemplateName: scope.ManifestAttr("k8s-sandbox-pool", alias, "templateName"),
-		IdleTTLSecs:  scope.ManifestAttr("k8s-sandbox-pool", alias, "idleTtlSecs"),
-		MaxSandboxes: scope.ManifestAttr("k8s-sandbox-pool", alias, "maxSandboxes"),
-	}
-}
-
-// OpenBaseMeta returns minimal metadata for the looked-up SandboxPool handle.
-func (r *SandboxPoolRef) OpenBaseMeta() core.ResourceMeta {
-	return core.ResourceMeta{Name: r.Name, Kind: "k8s-sandbox-pool"}
-}
-
-// Link returns the SANDBOX_* runtime bindings for the looked-up SandboxPool.
-func (r *SandboxPoolRef) Link() core.LinkDescriptor {
-	return core.LinkDescriptor{
-		Name: r.Name,
-		Kind: "k8s-sandbox-pool",
-		Attributes: map[string]pulumi.StringOutput{
-			"namespace": r.Namespace, "templateName": r.TemplateName,
-			"idleTtlSecs": r.IdleTTLSecs, "maxSandboxes": r.MaxSandboxes,
-		},
-		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
-			return core.LinkBindings{
-				Env: map[string]pulumi.StringOutput{
-					"SANDBOX_NAMESPACE": r.Namespace, "SANDBOX_TEMPLATE_NAME": r.TemplateName,
-					"SANDBOX_IDLE_TTL_SECS": r.IdleTTLSecs, "SANDBOX_MAX_COUNT": r.MaxSandboxes,
-				},
-			}, nil
-		},
-	}
-}
-
 const (
 	// DefaultSandboxMaxCount is the default ResourceQuota pod limit for a SandboxPool.
 	DefaultSandboxMaxCount = 10
@@ -173,6 +117,22 @@ type SandboxPool struct {
 	MaxSandboxes int
 	// IdleTTLSecs is the configured idle TTL in seconds.
 	IdleTTLSecs int
+}
+
+// SandboxPoolRef provides typed, linkable cross-stack access to a k8s.SandboxPool exported in openbaseManifest.
+type SandboxPoolRef struct {
+	pulumi.ResourceState
+
+	// Name is the logical sandbox pool name in the referenced environment stack.
+	Name string
+	// Namespace is the isolated sandbox Kubernetes Namespace read from openbaseManifest.
+	Namespace pulumi.StringOutput
+	// TemplateName is the SandboxTemplate name read from openbaseManifest.
+	TemplateName pulumi.StringOutput
+	// IdleTTLSecs is the idle TTL string read from openbaseManifest.
+	IdleTTLSecs pulumi.StringOutput
+	// MaxSandboxes is the ResourceQuota pod cap string read from openbaseManifest.
+	MaxSandboxes pulumi.StringOutput
 }
 
 // NewSandboxPool provisions an isolated Kubernetes sandbox pool satisfying core.StatelessResource.
@@ -324,6 +284,46 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 		return nil, err
 	}
 	return res, nil
+}
+
+// LookupSandboxPool resolves a linkable k8s.SandboxPool by alias name from an openbase.LookupEnv ScopeRef.
+func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &SandboxPoolRef{
+		Name:         name,
+		Namespace:    scope.ManifestAttr("k8s-sandbox-pool", alias, "namespace"),
+		TemplateName: scope.ManifestAttr("k8s-sandbox-pool", alias, "templateName"),
+		IdleTTLSecs:  scope.ManifestAttr("k8s-sandbox-pool", alias, "idleTtlSecs"),
+		MaxSandboxes: scope.ManifestAttr("k8s-sandbox-pool", alias, "maxSandboxes"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up SandboxPool handle.
+func (r *SandboxPoolRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "k8s-sandbox-pool"}
+}
+
+// Link returns the SANDBOX_* runtime bindings for the looked-up SandboxPool.
+func (r *SandboxPoolRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "k8s-sandbox-pool",
+		Attributes: map[string]pulumi.StringOutput{
+			"namespace": r.Namespace, "templateName": r.TemplateName,
+			"idleTtlSecs": r.IdleTTLSecs, "maxSandboxes": r.MaxSandboxes,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"SANDBOX_NAMESPACE": r.Namespace, "SANDBOX_TEMPLATE_NAME": r.TemplateName,
+					"SANDBOX_IDLE_TTL_SECS": r.IdleTTLSecs, "SANDBOX_MAX_COUNT": r.MaxSandboxes,
+				},
+			}, nil
+		},
+	}
 }
 
 // Private helpers ------------------------------------------------------------
