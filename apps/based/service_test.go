@@ -72,6 +72,17 @@ func TestServiceCommands(t *testing.T) {
 								"clusterId": "org-k8s"
 							}
 						},
+						"grpc-api": {
+							"kind": "k8s-service",
+							"attributes": {
+								"url": "https://grpc-pr-42.gcp.cloudvoyant.io",
+								"externalUrl": "https://grpc-pr-42.gcp.cloudvoyant.io",
+								"internalUrl": "http://grpc-api.difflab-io-preview-pr-42.svc.cluster.local",
+								"visibility": "authenticated",
+								"namespace": "difflab-io-preview-pr-42",
+								"clusterId": "org-k8s"
+							}
+						},
 						"ops": {
 							"kind": "k8s-service",
 							"attributes": {
@@ -119,7 +130,7 @@ func TestServiceCommands(t *testing.T) {
 			}, r
 		}
 
-		t.Run("when running based service ls, then public preview, internal, and private services show accurate edge-auth status", func(t *testing.T) {
+		t.Run("when running based service ls, then public preview, authenticated, internal, and private services show accurate Gateway auth status", func(t *testing.T) {
 			// Arrange
 			opts, _ := makeOpts(nil, nil)
 			cmd := NewRootCommand(opts)
@@ -134,8 +145,9 @@ func TestServiceCommands(t *testing.T) {
 			require.NoError(t, err)
 			text := out.String()
 			require.Contains(t, text, "SERVICE")
-			require.Contains(t, text, "EDGE AUTH")
+			require.Contains(t, text, "GATEWAY AUTH")
 			require.Contains(t, text, "preview-protected")
+			require.Contains(t, text, "gateway-auth")
 			require.Contains(t, text, "internal-protected")
 			require.Contains(t, text, "cluster-only")
 		})

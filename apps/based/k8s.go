@@ -19,6 +19,9 @@ import (
 // DefaultKindClusterName is the default local kind cluster name managed by `based k8s`.
 const DefaultKindClusterName = "openbase-local"
 
+// ErrConflictingClusterFlags reports passing both --local and --platform.
+var ErrConflictingClusterFlags = errors.New("based: pass either --local or --platform, not both")
+
 // K8sClusterStatus summarizes cluster health returned by `based k8s status`.
 type K8sClusterStatus struct {
 	Target          string              `json:"target"`
@@ -40,9 +43,6 @@ type K8sGatewaySummary struct {
 	Address    string `json:"address,omitempty"`
 	Programmed bool   `json:"programmed"`
 }
-
-// ErrConflictingClusterFlags reports passing both --local and --platform.
-var ErrConflictingClusterFlags = errors.New("based: pass either --local or --platform, not both")
 
 // Private helpers ------------------------------------------------------------
 

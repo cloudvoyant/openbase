@@ -2,7 +2,7 @@
 
 The OpenBase command-line interface for shared-backend discovery, `openbaseManifest` lookups, authenticated service probing and proxying, and local `kind` Kubernetes clusters.
 
-`based` reads `PULUMI_BACKEND_URL` (or your logged-in Pulumi backend / `Pulumi.yaml`) and `openbaseManifest` stack outputs directly, so developers and CI jobs can inspect and reach `public`, `internal`, and `private` services across repositories without extra config files.
+`based` reads `PULUMI_BACKEND_URL` (or your logged-in Pulumi backend / `Pulumi.yaml`) and `openbaseManifest` stack outputs directly, so developers and CI jobs can inspect and reach `public`, `authenticated`, `internal`, and `private` services across repositories without extra config files.
 
 ## Install
 
@@ -52,17 +52,17 @@ Secret-like attributes (`kubeconfig`, `*secret*`, `*password*`, `*token*`, `conn
 Inspect, curl, and proxy deployed OpenBase services:
 
 ```sh
-# List services with visibility, namespace, edge-auth mode, and URL
+# List services with visibility, namespace, Gateway auth status, and URL
 based service ls --project difflab-io --env preview-pr-42
 
-# Verify Envoy Gateway blocks unauthenticated traffic on internal or preview-* routes
+# Verify Envoy Gateway blocks unauthenticated traffic on authenticated, internal, or preview-* routes
 based service curl ops /healthz --project difflab-io --env preview-pr-42 --unauth
 
 # Send an authenticated request (auto-injects x-openbase-protection-bypass from openbaseManifest)
 based service curl ops /healthz --project difflab-io --env preview-pr-42
 
-# Authenticate with a Bearer JWT instead of the bypass secret
-ob svc curl ops /healthz --project difflab-io --env dev --jwt "$TOKEN"
+# Authenticate with a Bearer JWT (e.g. VisibilityAuthenticated API or gRPC service)
+ob svc curl grpc-api /healthz --project difflab-io --env dev --jwt "$TOKEN"
 
 # Expose an internal or preview-protected service on localhost (auto-injects bypass header)
 based service proxy ops --project difflab-io --env preview-pr-42 --port 8080

@@ -22,21 +22,21 @@ import (
 
 // Public API -----------------------------------------------------------------
 
+// ErrPrivateServiceNoExternalURL reports attempting to curl a private cluster-local service directly.
+var ErrPrivateServiceNoExternalURL = errors.New("based: private service has no external URL")
+
 // ServiceEntry describes one OpenBase service resolved from openbaseManifest.
 type ServiceEntry struct {
 	Name        string `json:"name"`
 	Kind        string `json:"kind"`
 	Visibility  string `json:"visibility"`
 	Namespace   string `json:"namespace,omitempty"`
-	EdgeAuth    string `json:"edgeAuth"`
+	GatewayAuth string `json:"gatewayAuth"`
 	URL         string `json:"url"`
 	ExternalURL string `json:"externalUrl,omitempty"`
 	InternalURL string `json:"internalUrl,omitempty"`
 	ClusterID   string `json:"clusterId,omitempty"`
 }
-
-// ErrPrivateServiceNoExternalURL reports attempting to curl a private cluster-local service directly.
-var ErrPrivateServiceNoExternalURL = errors.New("based: private service has no external URL")
 
 // Private helpers ------------------------------------------------------------
 
@@ -102,7 +102,7 @@ func newServiceListCommand(opts *CLIOptions) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "ls",
 		Aliases: []string{"list"},
-		Short:   "List deployed services with visibility, namespace, edge-auth status, and URL",
+		Short:   "List deployed services with visibility, namespace, Gateway auth status, and URL",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			stackRef, _, env, err := opts.resolveStackCoordinate(cmd.Context(), scope.project, scope.env, scope.stack)
 			if err != nil {
@@ -139,7 +139,7 @@ func newServiceCurlCommand(opts *CLIOptions) *cobra.Command {
 		},
 	}
 	addServiceScopeFlags(cmd, &f.serviceScopeFlags)
-	cmd.Flags().BoolVar(&f.unauth, "unauth", false, "Omit bypass/JWT headers and stop on redirects to verify edge blocking")
+	cmd.Flags().BoolVar(&f.unauth, "unauth", false, "Omit bypass/JWT headers and stop on redirects to verify Gateway auth blocking")
 	cmd.Flags().StringVarP(&f.method, "method", "X", http.MethodGet, "HTTP request method")
 	cmd.Flags().StringArrayVarP(&f.headers, "header", "H", nil, "Additional HTTP header (Key: Value)")
 	cmd.Flags().StringVarP(&f.data, "data", "d", "", "Optional HTTP request body")
@@ -192,7 +192,7 @@ func extractServices(m Manifest, env string) []ServiceEntry {
 			Kind:        res.Kind,
 			Visibility:  vis,
 			Namespace:   res.Attributes["namespace"],
-			EdgeAuth:    resolveEdgeAuthLabel(vis, env, res.Attributes),
+			GatewayAuth: resolveGatewayAuthLabel(vis, env, res.Attributes),
 			URL:         primaryURL,
 			ExternalURL: res.Attributes["externalUrl"],
 			InternalURL: res.Attributes["internalUrl"],
@@ -214,8 +214,8 @@ func isServiceResource(res ManifestResource) bool {
 	}
 }
 
-func resolveEdgeAuthLabel(visibility, env string, attrs map[string]string) string {
-	if explicit := attrs["edgeAuth"]; explicit != "" {
+func resolveGatewayAuthLabel(visibility, env string, attrs map[string]string) string {
+	if explicit := firstNonEmpty(attrs["gatewayAuth"], attrs["edgeAuth"]); explicit != "" {
 		return explicit
 	}
 	switch visibility {
@@ -223,6 +223,8 @@ func resolveEdgeAuthLabel(visibility, env string, attrs map[string]string) strin
 		return "cluster-only"
 	case "internal":
 		return "internal-protected"
+	case "authenticated":
+		return "gateway-auth"
 	default:
 		if strings.HasPrefix(env, "preview-") && attrs["protectPreviews"] != "false" {
 			return "preview-protected"
@@ -237,7 +239,7 @@ func renderServicesTable(w io.Writer, services []ServiceEntry) error {
 		return err
 	}
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	if _, err := fmt.Fprintln(tw, "SERVICE\tVISIBILITY\tNAMESPACE\tEDGE AUTH\tURL"); err != nil {
+	if _, err := fmt.Fprintln(tw, "SERVICE\tVISIBILITY\tNAMESPACE\tGATEWAY AUTH\tURL"); err != nil {
 		return err
 	}
 	for _, s := range services {
@@ -245,7 +247,7 @@ func renderServicesTable(w io.Writer, services []ServiceEntry) error {
 		if ns == "" {
 			ns = "-"
 		}
-		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Visibility, ns, s.EdgeAuth, s.URL); err != nil {
+		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Visibility, ns, s.GatewayAuth, s.URL); err != nil {
 			return err
 		}
 	}

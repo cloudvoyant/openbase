@@ -10,7 +10,7 @@ Every OpenBase Pulumi stack exports a structured `openbaseManifest` into your or
 ```mermaid
 flowchart LR
   CLI["based / ob CLI"] -->|"PULUMI_BACKEND_URL\n+ openbaseManifest"| Backend["Shared Pulumi State Backend\n(platform, shared, dev, stage, prod, preview-*)"]
-  CLI -->|"based service curl / proxy"| Svc["Public, Internal, and Private Services\n(Envoy Gateway SecurityPolicy / kubectl port-forward)"]
+  CLI -->|"based service curl / proxy"| Svc["Public, Authenticated, Internal, and Private Services\n(Envoy Gateway SecurityPolicy / kubectl port-forward)"]
   CLI -->|"based k8s up / status / down"| Kind["Local kind Cluster\n(Envoy Gateway + optional Calico / Knative / agent-sandbox)"]
 ```
 
@@ -80,25 +80,26 @@ If multiple resources match `--kind` (for example `k8s-nonprod` and `k8s-prod` i
 
 ## 4. Inspect, curl, and proxy services (`based service` / `ob svc`)
 
-### List services and edge-auth status
+### List services and Gateway auth status
 
 ```sh
 based service ls --project difflab-io --env preview-pr-42
 ```
 
 ```text
-SERVICE  VISIBILITY  NAMESPACE                 EDGE AUTH           URL
-ops      internal    difflab-io-preview-pr-42  internal-protected  https://ops-pr-42.gcp.cloudvoyant.io
-web      public      difflab-io-preview-pr-42  preview-protected   https://difflab-io-pr-42.gcp.cloudvoyant.io
-worker   private     difflab-io-preview-pr-42  cluster-only        http://worker.difflab-io-preview-pr-42.svc.cluster.local
+SERVICE   VISIBILITY     NAMESPACE                 GATEWAY AUTH        URL
+grpc-api  authenticated  difflab-io-preview-pr-42  gateway-auth        https://grpc-pr-42.k8s.cloudvoyant.io
+ops       internal       difflab-io-preview-pr-42  internal-protected  https://ops-pr-42.k8s.cloudvoyant.io
+web       public         difflab-io-preview-pr-42  preview-protected   https://difflab-io-pr-42.k8s.cloudvoyant.io
+worker    private        difflab-io-preview-pr-42  cluster-only        http://worker.difflab-io-preview-pr-42.svc.cluster.local
 ```
 
-### Probe endpoints with automatic edge auth or `--unauth`
+### Probe endpoints with automatic Gateway auth or `--unauth`
 
 `based service curl` resolves the target URL and `protectionBypassSecret` from `openbaseManifest` (checking `OPENBASE_PROTECTION_BYPASS`, the stack's outputs, and the owning `k8s-cluster` in `platform`) and injects `x-openbase-protection-bypass` automatically:
 
 ```sh
-# 1. Confirm Envoy Gateway blocks unauthenticated traffic on internal or preview-* routes
+# 1. Confirm Envoy Gateway blocks unauthenticated traffic on authenticated, internal, or preview-* routes
 based service curl ops /api/healthz --project difflab-io --env preview-pr-42 --unauth
 # HTTP/2 302 Found (or 401 Unauthorized when OIDC is not attached)
 # location: https://staff-oidc.cloudvoyant.io/oauth2/auth?...
@@ -108,8 +109,8 @@ based service curl ops /api/healthz --project difflab-io --env preview-pr-42
 # HTTP/2 200 OK
 # {"status":"ok","service":"ops","env":"preview-pr-42"}
 
-# 3. Authenticate with a Bearer JWT instead of the bypass header
-ob svc curl ops /api/healthz --project difflab-io --env dev --jwt "$CI_M2M_JWT"
+# 3. Authenticate with a Bearer JWT (e.g. VisibilityAuthenticated API or gRPC service)
+ob svc curl grpc-api /api/healthz --project difflab-io --env dev --jwt "$ACCESS_TOKEN"
 
 # 4. Send POST payloads with custom headers and print all response headers (-i)
 based service curl web /api/webhook --project difflab-io --env preview-pr-42 \
@@ -125,7 +126,7 @@ Use `based service proxy` to open a local endpoint for browser testing, local fr
 ```sh
 # Internal or protected preview-* service: starts a local reverse proxy injecting x-openbase-protection-bypass
 based service proxy ops --project difflab-io --env preview-pr-42 --port 8080
-# Proxying ops (internal) -> http://127.0.0.1:8080 (upstream: https://ops-pr-42.gcp.cloudvoyant.io, auth: x-openbase-protection-bypass)
+# Proxying ops (internal) -> http://127.0.0.1:8080 (upstream: https://ops-pr-42.k8s.cloudvoyant.io, auth: x-openbase-protection-bypass)
 
 # Private cluster-local service: wraps kubectl port-forward automatically using platform kubeconfig
 based service proxy worker --project difflab-io --env preview-pr-42 --port 8081
