@@ -103,15 +103,15 @@ mise run e2e:live     # All live cloud suites
 - **Cross-repo live infra testing & coordinated preview overrides:** separate OpenBase projects (`provider-app`, `consumer-app`, `unauthorized-app`) sharing one Pulumi backend and GKE cluster prove `dev -> dev`, `preview-pr-42 -> dev` default fallback, coordinated cross-repo PR override (`openbase.WithEnv("preview-pr-99")` targeting `provider-app/preview-pr-99`), Dataplane v2 `NetworkPolicy` blocking of `unauthorized-app`, and clean preview teardown leaving `dev` healthy.
 - Live gVisor `SandboxPool` isolation (`0 -> 1` Spot node scale-up, `dmesg` showing `Starting gVisor...`, blocked GCP metadata `169.254.169.254` and internal app namespaces, `kubectl auth can-i` denying secret reads, and `ResourceQuota` cap rejection).
 
-### Zero-orphan teardown, TTL labels, and `e2e:sweep`
+### Zero-orphan teardown, TTL labels, and `e2e:clean-orphaned-sandboxes`
 
 - `LiveStackHarness` enforces a **20-minute destroy timeout** (`testutils.GKEDestroyTimeout`) for GKE stacks, destroys K8s workload/Gateway/Namespace stacks and waits for GCP Forwarding Rules and Persistent Disks to finish deprovisioning *before* destroying the GKE cluster, and runs `OnCleanupVerify` `gcloud` absence assertions (`clusters`, `forwarding-rules`, `addresses`, `disks`, and custom `networks` all `[]`).
 - Every E2E GCP resource is stamped with `openbase-e2e=true`, `openbase-e2e-run=<slug>`, and `openbase-expires-at=<unix-epoch>` (default 90-minute TTL via `testutils.E2ETTLLabels`).
-- Run `mise run e2e:sweep` (backed by the repo-internal `e2e/cmd/sweep` script) to delete any expired sandbox resources left by crashed or `SIGKILL`ed runs. The reaper hard-refuses `devops-466002` and `*neokit*` projects:
+- Run `mise run e2e:clean-orphaned-sandboxes` (a lightweight bash Mise task in `e2e/components/mise.toml`) to delete any expired sandbox resources left by crashed or `SIGKILL`ed runs. It hard-refuses `devops-466002`, `*neokit*`, and `*prod*` projects:
 
 ```sh
-mise run e2e:sweep --dry-run
-mise run e2e:sweep
+mise run e2e:clean-orphaned-sandboxes --dry-run
+mise run e2e:clean-orphaned-sandboxes
 ```
 
 Pass `--keep` (`mise run e2e gcp --keep`) to retain stacks for debugging, and clean them up afterward with `mise run e2e:cleanup`.

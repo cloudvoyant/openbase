@@ -38,7 +38,7 @@ if [ "${usage_fast:-false}" = "true" ]; then
 fi
 mise run //apps/based:test
 mise run //libs/components:test
-go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/... ./e2e/cmd/...
+go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/...
 go test -c -o /dev/null ./e2e/components
 go test -c -o /dev/null ./e2e/based
 '''
@@ -81,26 +81,22 @@ fi
 exec mise run //e2e/components:e2e:cleanup
 '''
 
-[tasks."e2e:sweep"]
-description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
+[tasks."e2e:clean-orphaned-sandboxes"]
+description = "Delete expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
 usage = '''
 flag "--dry-run" help="List expired E2E resources without deleting them"
-flag "--json" help="Emit structured JSON report"
 flag "--gcp-project <project>" help="Target sandbox GCP project (default: cloudvoyant-openbase)"
 '''
 run = '''
 set -eu
-set -- run ./e2e/cmd/sweep
+set --
 if [ "${usage_dry_run:-false}" = "true" ]; then
   set -- "$@" --dry-run
-fi
-if [ "${usage_json:-false}" = "true" ]; then
-  set -- "$@" --json
 fi
 if [ -n "${usage_gcp_project:-}" ]; then
   set -- "$@" --gcp-project "$usage_gcp_project"
 fi
-exec go "$@"
+exec mise run //e2e/components:e2e:clean-orphaned-sandboxes -- "$@"
 '''
 
 [tasks."e2e:offline"]

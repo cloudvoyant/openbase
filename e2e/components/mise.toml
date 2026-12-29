@@ -288,9 +288,113 @@ run = "mise run //e2e/components:e2e gcp"
 description = "Run live GKE + K8s E2E suite on cloudvoyant-openbase using smallest Spot instances"
 run = "mise run //e2e/components:e2e gcp_gke"
 
-[tasks."e2e:sweep"]
-description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
-run = "go run ../../e2e/cmd/sweep"
+[tasks."e2e:clean-orphaned-sandboxes"]
+description = "Delete expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
+usage = '''
+flag "--dry-run" help="List expired E2E resources without deleting them"
+flag "--gcp-project <project>" help="Target sandbox GCP project (default: cloudvoyant-openbase)"
+'''
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT="${usage_gcp_project:-${OPENBASE_TEST_GCP_PROJECT:-cloudvoyant-openbase}}"
+DRY_RUN="${usage_dry_run:-false}"
+NOW="$(date -u +%s)"
+
+case "$(printf '%s' "$PROJECT" | tr '[:upper:]' '[:lower:]')" in
+  ""|devops-466002|*neokit*|*prod*)
+    echo "e2e:clean-orphaned-sandboxes: refusing to sweep protected GCP project: $PROJECT" >&2
+    exit 1
+    ;;
+esac
+
+MATCHED=0
+reap() {
+  local kind="$1" name="$2"
+  shift 2
+  MATCHED=$((MATCHED + 1))
+  if [ "$DRY_RUN" = "true" ]; then
+    echo "  - [would-delete] ${kind} ${name}"
+  else
+    "$@" >/dev/null
+    echo "  - [deleted] ${kind} ${name}"
+  fi
+}
+
+EXPIRED_NETS=""
+# 1. Expired GKE clusters
+while IFS=$'\t' read -r name loc net; do
+  [ -n "$name" ] || continue
+  [ -n "$net" ] && EXPIRED_NETS="${EXPIRED_NETS} ${net##*/}"
+  reap "gke-cluster" "$name" gcloud container clusters delete "$name" --location="$loc" --project="$PROJECT" --quiet
+done < <(gcloud container clusters list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select((.resourceLabels["openbase-e2e"] // "") == "true" and ((.resourceLabels["openbase-expires-at"] // "0") | tonumber) <= $now)
+  | [.name, .location, (.network // "")] | @tsv')
+
+# 2. Expired forwarding rules & static IPs
+while IFS=$'\t' read -r name region; do
+  [ -n "$name" ] || continue
+  if [ -n "$region" ]; then
+    reap "forwarding-rule" "$name" gcloud compute forwarding-rules delete "$name" --region="${region##*/}" --project="$PROJECT" --quiet
+  else
+    reap "forwarding-rule" "$name" gcloud compute forwarding-rules delete "$name" --global --project="$PROJECT" --quiet
+  fi
+done < <(gcloud compute forwarding-rules list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select((.labels["openbase-e2e"] // "") == "true" and ((.labels["openbase-expires-at"] // "0") | tonumber) <= $now)
+  | [.name, (.region // "")] | @tsv')
+
+while IFS=$'\t' read -r name region; do
+  [ -n "$name" ] || continue
+  if [ -n "$region" ]; then
+    reap "static-ip" "$name" gcloud compute addresses delete "$name" --region="${region##*/}" --project="$PROJECT" --quiet
+  else
+    reap "static-ip" "$name" gcloud compute addresses delete "$name" --global --project="$PROJECT" --quiet
+  fi
+done < <(gcloud compute addresses list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select((.labels["openbase-e2e"] // "") == "true" and ((.labels["openbase-expires-at"] // "0") | tonumber) <= $now)
+  | [.name, (.region // "")] | @tsv')
+
+# 3. Expired unattached persistent disks
+while IFS=$'\t' read -r name zone; do
+  [ -n "$name" ] || continue
+  reap "persistent-disk" "$name" gcloud compute disks delete "$name" --zone="${zone##*/}" --project="$PROJECT" --quiet
+done < <(gcloud compute disks list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select(((.users // []) | length) == 0 and (.labels["openbase-e2e"] // "") == "true" and ((.labels["openbase-expires-at"] // "0") | tonumber) <= $now)
+  | [.name, (.zone // "")] | @tsv')
+
+# 4. Firewalls, subnetworks, and custom VPCs belonging to expired clusters
+for net in $EXPIRED_NETS; do
+  [ "$net" = "default" ] && continue
+  while IFS= read -r fw; do
+    [ -n "$fw" ] || continue
+    reap "firewall-rule" "$fw" gcloud compute firewall-rules delete "$fw" --project="$PROJECT" --quiet
+  done < <(gcloud compute firewall-rules list --project="$PROJECT" --format=json 2>/dev/null | jq -r --arg net "$net" '.[] | select((.network // "") | endswith("/" + $net)) | .name')
+  while IFS=$'\t' read -r sub region; do
+    [ -n "$sub" ] || continue
+    reap "subnetwork" "$sub" gcloud compute networks subnets delete "$sub" --region="${region##*/}" --project="$PROJECT" --quiet
+  done < <(gcloud compute networks subnets list --project="$PROJECT" --format=json 2>/dev/null | jq -r --arg net "$net" '.[] | select((.network // "") | endswith("/" + $net)) | [.name, (.region // "")] | @tsv')
+  reap "vpc-network" "$net" gcloud compute networks delete "$net" --project="$PROJECT" --quiet
+done
+
+# 5. Expired Cloud DNS managed zones
+while IFS= read -r zone; do
+  [ -n "$zone" ] || continue
+  reap "dns-zone" "$zone" gcloud dns managed-zones delete "$zone" --project="$PROJECT" --quiet
+done < <(gcloud dns managed-zones list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select((.labels["openbase-e2e"] // "") == "true" and ((.labels["openbase-expires-at"] // "0") | tonumber) <= $now) | .name')
+
+# 6. Expired GCS buckets
+while IFS= read -r bkt; do
+  [ -n "$bkt" ] || continue
+  reap "gcs-bucket" "$bkt" gcloud storage rm --all-versions -r "gs://${bkt}"
+done < <(gcloud storage buckets list --project="$PROJECT" --format=json 2>/dev/null | jq -r --argjson now "$NOW" '
+  .[] | select((.labels["openbase-e2e"] // "") == "true" and ((.labels["openbase-expires-at"] // "0") | tonumber) <= $now) | .name')
+
+MODE="apply"
+[ "$DRY_RUN" = "true" ] && MODE="dry-run"
+echo "e2e:clean-orphaned-sandboxes (${MODE}) project=${PROJECT} now=${NOW} matched=${MATCHED}"
+'''
 
 [tasks."e2e:neon"]
 description = "Run live Neon Database E2E suite"

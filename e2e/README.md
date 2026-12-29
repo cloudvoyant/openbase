@@ -50,8 +50,8 @@ mise run e2e:cleanup
 mise run e2e:cleanup -- vercel_neon_kinde_app
 
 # Sweep any expired openbase-e2e=true sandbox resources in cloudvoyant-openbase (dry-run or apply)
-mise run e2e:sweep --dry-run
-mise run e2e:sweep
+mise run e2e:clean-orphaned-sandboxes --dry-run
+mise run e2e:clean-orphaned-sandboxes
 ```
 
 ## Sandbox credentials

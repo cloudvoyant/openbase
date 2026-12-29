@@ -51,7 +51,7 @@ type RunManifest struct {
 	UpdatedAt             string            `json:"updatedAt"`
 }
 
-// E2ETTLLabels builds canonical GCP resource labels stamping E2E ownership and Unix-epoch expiration for e2e:sweep.
+// E2ETTLLabels builds canonical GCP resource labels stamping E2E ownership and Unix-epoch expiration for e2e:clean-orphaned-sandboxes.
 func E2ETTLLabels(runID string, ttl time.Duration, now ...time.Time) map[string]string {
 	base := time.Now().UTC()
 	if len(now) > 0 && !now[0].IsZero() {
@@ -241,7 +241,7 @@ func (h *LiveStackHarness) SetDestroyTimeout(d time.Duration) {
 	}
 }
 
-// RecordE2ETTL records the E2E run ID and Unix-epoch expiration in run-manifest.json for e2e:sweep.
+// RecordE2ETTL records the E2E run ID and Unix-epoch expiration in run-manifest.json for e2e:clean-orphaned-sandboxes.
 func (h *LiveStackHarness) RecordE2ETTL(runID string, expiresAt time.Time) {
 	h.E2ERunID = strings.TrimSpace(runID)
 	if !expiresAt.IsZero() {
