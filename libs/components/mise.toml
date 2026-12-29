@@ -49,7 +49,7 @@ run = "golangci-lint fmt --diff"
 run = "echo \"env-pull: nothing to pull\""
 
 [tasks."publish"]
-run = "OPENBASE_SKIP_LABELS=kind go test ./..."
+run = "echo \"publish: Go module is published via Git tag\""
 
 [tasks."publish:rc"]
-run = "OPENBASE_SKIP_LABELS=kind go test ./..."
+run = "echo \"publish:rc: Go module prerelease is published via Git tag\""
