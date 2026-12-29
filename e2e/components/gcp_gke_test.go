@@ -58,12 +58,11 @@ func TestGCPGKE(t *testing.T) {
 		})
 
 		t.Run("when deploying public, internal, private, preview, and Workload Identity GCS services", func(t *testing.T) {
-			// Act — deploy provider-app, consumer-app, and unauthorized-app stacks across dev and preview-*.
+			// Act — deploy provider-app and consumer-app stacks across dev and preview-*.
 			env.deployStack(t, "provider-app", "dev", []string{"OPENBASE_E2E_PROVIDER_REV=dev-a1b2"})
 			env.deployStack(t, "provider-app", "preview-pr-99", []string{"OPENBASE_E2E_PROVIDER_REV=pr99-c3d4"})
 			env.deployStack(t, "consumer-app", "dev", nil)
 			env.deployStack(t, "consumer-app", "preview-pr-42", nil)
-			env.deployStack(t, "unauthorized-app", "dev", nil)
 
 			env.waitKsvcReady(t, "provider-app-dev", "provider-api")
 			env.waitKsvcReady(t, "provider-app-dev", "ops-internal")
@@ -71,7 +70,6 @@ func TestGCPGKE(t *testing.T) {
 			env.waitKsvcReady(t, "provider-app-preview-pr-99", "provider-api")
 			env.waitKsvcReady(t, "consumer-app-dev", "web")
 			env.waitKsvcReady(t, "consumer-app-preview-pr-42", "web")
-			env.waitKsvcReady(t, "unauthorized-app-dev", "web")
 
 			gwPort := env.startGatewayPortForward(t)
 
@@ -140,7 +138,6 @@ func TestGCPGKE(t *testing.T) {
 				consumerDevHost := env.stackOutput(t, "consumer-app", "dev", "webHost")
 				consumerPreviewHost := env.stackOutput(t, "consumer-app", "preview-pr-42", "webHost")
 				providerPreviewHost := env.stackOutput(t, "provider-app", "preview-pr-99", "providerApiHost")
-				unauthDevHost := env.stackOutput(t, "unauthorized-app", "dev", "webHost")
 				bypassHdr := map[string]string{"x-openbase-protection-bypass": env.bypassSecret}
 				var matrix strings.Builder
 
@@ -172,10 +169,10 @@ func TestGCPGKE(t *testing.T) {
 				require.Equal(t, http.StatusOK, c3.StatusCode, "body=%s", c3.Body)
 				require.Contains(t, c3.Body, "pr99-c3d4")
 
-				// Case 4: unauthorized-app/dev blocked by Dataplane v2 NetworkPolicy.
-				c4 := env.probeGateway(t, gwPort, unauthDevHost, "/call-upstream", nil)
-				fmt.Fprintf(&matrix, "4. unauthorized-app/dev -> %d %s\n", c4.StatusCode, strings.TrimSpace(c4.Body))
-				require.Equal(t, http.StatusBadGateway, c4.StatusCode, "body=%s", c4.Body)
+				// Case 4: unauthorized-app/dev rejected by ClusterArgs.AllowedProjects.
+				c4Err := env.deployStackExpectErr(t, "unauthorized-app", "dev", nil)
+				fmt.Fprintf(&matrix, "4. unauthorized-app/dev -> rejected (%s)\n", strings.TrimSpace(c4Err))
+				require.Contains(t, c4Err, "project is not allowed on this cluster")
 
 				// Case 5: preview teardown leaves provider-app/dev healthy.
 				env.destroyStack(t, "consumer-app", "preview-pr-42")
@@ -190,7 +187,7 @@ func TestGCPGKE(t *testing.T) {
 					"dev_to_dev":           c1.StatusCode,
 					"preview_to_dev":       c2.StatusCode,
 					"preview_override":     c3.StatusCode,
-					"unauthorized_blocked": c4.StatusCode,
+					"unauthorized_blocked": true,
 					"post_teardown_dev":    c5.StatusCode,
 				})
 			})
@@ -607,6 +604,19 @@ func (e *gkeE2EEnv) deployStack(t *testing.T, project, stack string, extraEnv []
 	e.recordDeployed(project, stack)
 	out, err := goutils.RunCommandCombined(ctx, dir, envMap, "pulumi", "up", "--stack", stack, "--yes", "--non-interactive", "--skip-preview")
 	require.NoError(t, err, "pulumi up %s/%s failed:\n%s", project, stack, out)
+}
+
+func (e *gkeE2EEnv) deployStackExpectErr(t *testing.T, project, stack string, extraEnv []string) string {
+	t.Helper()
+	dir := filepath.Join(e.workspaceDir, "infra", project)
+	envMap := testutils.CommandEnvOverrides(repositoryRoot(t), dir, e.basePulumiEnv(extraEnv))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	_, _ = goutils.RunCommandCombined(ctx, dir, envMap, "pulumi", "login", e.backendURL)
+	_, _ = goutils.RunCommandCombined(ctx, dir, envMap, "pulumi", "stack", "init", stack, "--non-interactive")
+	out, err := goutils.RunCommandCombined(ctx, dir, envMap, "pulumi", "up", "--stack", stack, "--yes", "--non-interactive", "--skip-preview")
+	require.Error(t, err, "expected pulumi up %s/%s to fail:\n%s", project, stack, out)
+	return out
 }
 
 func (e *gkeE2EEnv) destroyStack(t *testing.T, project, stack string) {

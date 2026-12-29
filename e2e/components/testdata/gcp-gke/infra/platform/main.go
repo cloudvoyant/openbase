@@ -93,12 +93,15 @@ func main() {
 		// Register k8s.Cluster when OPENBASE_E2E_WIRE_K8S=1 (after platform add-ons are installed on the fresh GKE cluster).
 		if os.Getenv("OPENBASE_E2E_WIRE_K8S") == "1" {
 			cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
-				Org:                  runID,
-				BaseDomain:           pulumi.String("localtest.me"),
-				DefaultCPURequest:    "15m",
-				DefaultMemoryRequest: "32Mi",
-				DefaultCPULimit:      "500m",
-				DefaultMemoryLimit:   "256Mi",
+				Org:             runID,
+				BaseDomain:      pulumi.String("localtest.me"),
+				AllowedProjects: []string{"provider-app", "consumer-app"},
+				Resources: &k8s.ResourceLimits{
+					CPURequest:    "15m",
+					MemoryRequest: "32Mi",
+					CPULimit:      "500m",
+					MemoryLimit:   "256Mi",
+				},
 				InternalAuth: &k8s.AuthConfig{
 					OIDC: &k8s.OIDCAuthConfig{
 						IssuerURL:    pulumi.String(os.Getenv("OPENBASE_E2E_OIDC_ISSUER")),

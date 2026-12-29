@@ -19,6 +19,7 @@ func main() {
 		}
 		cluster := k8s.LookupCluster(plat, "k8s")
 		gcpAcc := gcp.LookupAccount(plat, "gcp")
+		gkeCluster := gcp.LookupGKECluster(plat, "platform-gke")
 		providerEnv, err := openbase.LookupEnv(ctx, "provider-app", openbase.WithEnv(os.Getenv("OPENBASE_E2E_PROVIDER_ENV")))
 		if err != nil {
 			return err
@@ -45,20 +46,21 @@ func main() {
 			ctx.Export("bucketName", bkt.BucketName)
 		}
 
-		idleSecs := 0
+		var scale *k8s.ScaleConfig
 		if ctx.Stack() != "dev" {
-			idleSecs = 15
+			scale = &k8s.ScaleConfig{IdleDownSecs: 15}
 		}
 		web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
-			Cluster:           cluster,
-			Image:             pulumi.String(os.Getenv("OPENBASE_E2E_IMAGE")),
-			Port:              8080,
-			Visibility:        k8s.VisibilityPublic,
-			IdleScaleDownSecs: idleSecs,
+			Cluster:    cluster,
+			Image:      pulumi.String(os.Getenv("OPENBASE_E2E_IMAGE")),
+			Port:       8080,
+			Visibility: k8s.VisibilityPublic,
+			Scale:      scale,
 			Auth: &k8s.AuthConfig{
 				PublicPaths: []string{"/healthz"},
 			},
-			Links: links,
+			IdentityFederations: []core.IdentityBroker{gkeCluster.IdentityBroker()},
+			Links:               links,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("consumer"),
 				"APP_SERVICE": pulumi.String("consumer-web"),

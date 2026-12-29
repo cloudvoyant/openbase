@@ -32,14 +32,16 @@ func main() {
 				Tolerations: []k8s.Toleration{
 					{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
 				},
-				BaseImage:     pulumi.String(image),
-				Command:       []string{"/bin/sh", "-c", "sleep 3600"},
-				MaxSandboxes:  2,
-				IdleTTLSecs:   300,
-				CPURequest:    "25m",
-				MemoryRequest: "32Mi",
-				CPULimit:      "200m",
-				MemoryLimit:   "128Mi",
+				BaseImage:    pulumi.String(image),
+				Command:      []string{"/bin/sh", "-c", "sleep 3600"},
+				MaxSandboxes: 2,
+				IdleTTLSecs:  300,
+				Resources: &k8s.ResourceLimits{
+					CPURequest:    "25m",
+					MemoryRequest: "32Mi",
+					CPULimit:      "200m",
+					MemoryLimit:   "128Mi",
+				},
 			})
 			if err != nil {
 				return err
@@ -89,12 +91,11 @@ func main() {
 		}
 
 		api, err := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
-			Cluster:         cluster,
-			Image:           pulumi.String(image),
-			Port:            8080,
-			Visibility:      k8s.VisibilityPublic,
-			AllowedProjects: []string{"consumer-app"},
-			Links:           links,
+			Cluster:    cluster,
+			Image:      pulumi.String(image),
+			Port:       8080,
+			Visibility: k8s.VisibilityPublic,
+			Links:      links,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("provider-api"),

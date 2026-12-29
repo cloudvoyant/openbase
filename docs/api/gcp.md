@@ -306,7 +306,8 @@ Provisions an account-level zonal GKE Standard cluster (`core.AccountResource`) 
 | `Kubeconfig` | `pulumi.StringOutput` (secret) | Exec-plugin kubeconfig YAML (`gke-gcloud-auth-plugin`) ready for `k8s.NewCluster`. |
 | `WorkloadIdentityPool` / `GCPProjectNumber` | `pulumi.StringOutput` | `<gcp-project>.svc.id.goog` pool and numeric project number for keyless GCP `Links`. |
 | `ACMEClusterIssuer` / `ACMEDNSZoneName` / `ACMEDNSNameServers` / `ACMEServiceAccountEmail` | `pulumi.StringOutput` / `pulumi.StringArrayOutput` | Keyless ACME DNS-01 issuer metadata and NS delegation targets. |
-| `K8sClusterArgs(overrides *k8s.ClusterArgs) *k8s.ClusterArgs` | method | Pre-populates `Kubeconfig`, `WorkloadIdentityPool`, and `GCPProjectNumber` for `k8s.NewCluster`. |
+| `K8sClusterArgs(overrides *k8s.ClusterArgs) *k8s.ClusterArgs` | method | Pre-populates `Kubeconfig` on a cloud-agnostic `k8s.ClusterArgs` for `k8s.NewCluster`. |
+| `IdentityBroker() GKEWorkloadIdentityBroker` | method | Returns a `core.IdentityBroker` (also available on `*GKEClusterRef`) for `k8s.ServiceArgs.IdentityFederations`, translating Kubernetes ServiceAccounts into keyless GKE Workload Identity IAM principals for GCP `Links`. |
 
 ---
 

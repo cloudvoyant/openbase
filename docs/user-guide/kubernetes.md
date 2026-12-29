@@ -71,6 +71,7 @@ cluster, err := k8s.NewCluster(ctx, "k8s", gkeCluster.K8sClusterArgs(&k8s.Cluste
 ```
 
 - **Bypass secret:** If `InternalAuth.Bypass.Secret` is omitted, OpenBase generates a persistent 32-character secret via `pulumi-random` and exports it as `protectionBypassSecret` in `openbaseManifest`.
+- **Keyless GCP Workload Identity (`IdentityFederations`):** On GKE, pass `IdentityFederations: []core.IdentityBroker{gcp.LookupGKECluster(plat, "platform-gke").IdentityBroker()}` on `k8s.ServiceArgs` to grant linked `gcp.Bucket` or `gcp.CloudRunService` IAM permissions without static JSON keys.
 - **Open by default, opt-in project restriction:** By default (`AllowedProjects` empty), any OpenBase project sharing the backend can deploy services onto the cluster. Set `ClusterArgs.AllowedProjects` to restrict a cluster (for example a dedicated production or billing cluster) to specific project names.
 
 ## 2. Deploy application services (`k8s.NewService`)

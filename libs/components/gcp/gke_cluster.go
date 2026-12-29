@@ -14,11 +14,16 @@ import (
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/goutils"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
 
-var _ core.AccountResource = (*GKECluster)(nil)
+var (
+	_ core.AccountResource = (*GKECluster)(nil)
+	_ core.IdentityBroker  = GKEWorkloadIdentityBroker{}
+)
 
 const (
 	// DefaultGKEZone is the default GCP zone for zonal GKE Standard clusters (eligible for free control plane).
@@ -174,9 +179,17 @@ type GKEClusterRef struct {
 	ACMEServiceAccountEmail pulumi.StringOutput
 }
 
+// GKEWorkloadIdentityBroker translates Kubernetes ServiceAccount Subjects into keyless GKE Workload Identity IAM principals for GCP Links.
+type GKEWorkloadIdentityBroker struct {
+	// GCPProjectNumber is the numeric GCP project number hosting the GKE Workload Identity pool.
+	GCPProjectNumber pulumi.StringInput
+	// WorkloadIdentityPool is the GKE Workload Identity pool ("<gcp-project>.svc.id.goog").
+	WorkloadIdentityPool pulumi.StringInput
+}
+
 // NewGKECluster provisions an account-level zonal GKE Standard cluster, custom VPC, node pools, and optional keyless ACME DNS zone.
 func NewGKECluster(ctx *pulumi.Context, name string, args *GKEClusterArgs, opts ...pulumi.ResourceOption) (*GKECluster, error) {
-	name = defaultStr(name, "gke")
+	name = goutils.OrDefault(name, "gke")
 	spec, region, err := normalizeGKEClusterArgs(args)
 	if err != nil {
 		return nil, err
@@ -199,26 +212,120 @@ func NewGKECluster(ctx *pulumi.Context, name string, args *GKEClusterArgs, opts 
 	res.WorkloadIdentityPool = buildWorkloadIdentityPoolOutput(projectOut)
 	labels := core.GCPAccountLabels(info, spec.ExtraLabels)
 
-	// Sub-resource graph: APIs -> Custom VPC/Subnet -> Zonal GKE Standard -> App & gVisor NodePools -> Optional ACME DNS.
-	apiDeps, err := enableGKEClusterServices(ctx, name, projectPtr, spec.ACMEDNSZoneName != "", res)
+	// 1. Enable required GCP APIs (Compute Engine, GKE, and Cloud DNS when ACME DNS is configured).
+	apiDeps, err := enableGKEClusterAPIs(ctx, name, projectPtr, spec.ACMEDNSZoneName != "", res)
 	if err != nil {
 		return nil, err
 	}
-	netPlan, err := createGKENetwork(ctx, name, region, info, projectPtr, spec.Network, apiDeps, res)
+
+	// 2. Dedicated $0/mo custom VPC and regional subnetwork with Private Google Access, or reuse an existing VPC.
+	var (
+		networkInput, subnetworkInput pulumi.StringPtrInput
+		podsRange, svcsRange          string
+		netDeps                       []pulumi.Resource
+	)
+	if existingNet, existingSub, reuse := existingGKENetwork(spec.Network); reuse {
+		networkInput, subnetworkInput = pulumi.String(existingNet), nonEmptyStringPtr(existingSub)
+		res.NetworkName = pulumi.String(existingNet).ToStringOutput()
+		res.SubnetworkName = pulumi.String(existingSub).ToStringOutput()
+	} else {
+		net, err := compute.NewNetwork(ctx, name+"-vpc", &compute.NetworkArgs{
+			Project:               projectPtr,
+			Name:                  pulumi.String(core.BoundedName(info.CanonicalName+"-vpc", 63)),
+			AutoCreateSubnetworks: pulumi.Bool(false),
+			RoutingMode:           pulumi.String("REGIONAL"),
+			Description:           pulumi.String("OpenBase dedicated custom VPC for GKE cluster " + info.CanonicalName),
+		}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
+		if err != nil {
+			return nil, err
+		}
+		podsRange = core.BoundedName(info.CanonicalName+"-pods", 63)
+		svcsRange = core.BoundedName(info.CanonicalName+"-services", 63)
+		sub, err := compute.NewSubnetwork(ctx, name+"-subnet", &compute.SubnetworkArgs{
+			Project:               projectPtr,
+			Name:                  pulumi.String(core.BoundedName(info.CanonicalName+"-subnet", 63)),
+			Region:                pulumi.String(region),
+			Network:               net.ID(),
+			IpCidrRange:           pulumi.String(gkeSubnetCIDR),
+			PrivateIpGoogleAccess: pulumi.Bool(true),
+			SecondaryIpRanges: compute.SubnetworkSecondaryIpRangeArray{
+				&compute.SubnetworkSecondaryIpRangeArgs{RangeName: pulumi.String(podsRange), IpCidrRange: pulumi.String(gkePodsCIDR)},
+				&compute.SubnetworkSecondaryIpRangeArgs{RangeName: pulumi.String(svcsRange), IpCidrRange: pulumi.String(gkeServicesCIDR)},
+			},
+		}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{net}))
+		if err != nil {
+			return nil, err
+		}
+		res.Network, res.Subnetwork = net, sub
+		res.NetworkName, res.SubnetworkName = net.Name, sub.Name
+		networkInput, subnetworkInput = net.SelfLink, sub.SelfLink
+		netDeps = []pulumi.Resource{net, sub}
+	}
+
+	// 3. Zonal GKE Standard cluster with Dataplane v2, Cost Allocation, Workload Identity, and lean telemetry.
+	clusterDeps := append(append([]pulumi.Resource(nil), apiDeps...), netDeps...)
+	cluster, err := container.NewCluster(
+		ctx, name+"-cluster",
+		buildContainerClusterArgs(core.BoundedName(info.CanonicalName, 40), projectPtr, spec, networkInput, subnetworkInput, podsRange, svcsRange, labels, res.WorkloadIdentityPool),
+		pulumi.Parent(res), pulumi.DependsOn(clusterDeps),
+	)
 	if err != nil {
 		return nil, err
 	}
-	if err := createZonalGKECluster(ctx, name, info, projectPtr, spec, netPlan, labels, apiDeps, res); err != nil {
+	res.GKE = cluster
+	res.ClusterName = cluster.Name
+	res.Endpoint = cluster.Endpoint
+	res.ClusterCACertificate = extractClusterCACert(cluster)
+	res.Kubeconfig = renderGKEKubeconfig(cluster.Name, cluster.Endpoint, res.ClusterCACertificate)
+
+	// 4. General application autoscaling node pool (50 GB pd-standard boot disks by default).
+	appPool, err := container.NewNodePool(
+		ctx, name+"-app-pool",
+		buildNodePoolArgs("app-pool", projectPtr, spec.Zone, cluster.Name, *spec.AppPool, false, false, labels),
+		pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{cluster}),
+	)
+	if err != nil {
 		return nil, err
 	}
-	if err := createGKENodePools(ctx, name, projectPtr, spec, labels, res); err != nil {
-		return nil, err
+	res.AppNodePool = appPool
+
+	// 5. Optional scale-to-zero Spot gVisor sandbox node pool (GKE auto-applies sandbox.gke.io/runtime=gvisor:NoSchedule).
+	if spec.SandboxPool != nil {
+		sbPool, err := container.NewNodePool(
+			ctx, name+"-gvisor-pool",
+			buildNodePoolArgs("gvisor-pool", projectPtr, spec.Zone, cluster.Name, *spec.SandboxPool, true, true, labels),
+			pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{cluster, appPool}),
+		)
+		if err != nil {
+			return nil, err
+		}
+		res.SandboxNodePool = sbPool
 	}
+
+	// 6. Optional isolated Cloud DNS ACME challenge zone bound keylessly to cert-manager via Workload Identity.
 	if err := createOptionalACMEDNSZone(ctx, name, info, projectPtr, projectOut, spec.ACMEDNSZoneName, labels, apiDeps, res); err != nil {
 		return nil, err
 	}
+
+	// 7. Publish cross-stack manifest attributes and register Pulumi outputs.
 	res.PublishLink(ctx, buildGKEClusterLink(info, res))
-	return res, registerGKEClusterOutputs(ctx, res)
+	return res, ctx.RegisterResourceOutputs(res, pulumi.Map{
+		"clusterName":             res.ClusterName,
+		"gcpProject":              res.GCPProject,
+		"gcpProjectNumber":        res.GCPProjectNumber,
+		"zone":                    res.Zone,
+		"region":                  res.Region,
+		"networkName":             res.NetworkName,
+		"subnetworkName":          res.SubnetworkName,
+		"endpoint":                res.Endpoint,
+		"kubeconfig":              res.Kubeconfig,
+		"workloadIdentityPool":    res.WorkloadIdentityPool,
+		"acmeClusterIssuer":       res.ACMEClusterIssuer,
+		"acmeDnsZoneName":         res.ACMEDNSZoneName,
+		"acmeDnsZoneId":           res.ACMEDNSZoneID,
+		"acmeDnsNameServers":      res.ACMEDNSNameServers,
+		"acmeServiceAccountEmail": res.ACMEServiceAccountEmail,
+	})
 }
 
 // LookupGKECluster resolves a gcp.GKECluster by optional alias name from an infra/platform ScopeRef.
@@ -227,41 +334,80 @@ func LookupGKECluster(plat *core.ScopeRef, name ...string) *GKEClusterRef {
 		return nil
 	}
 	return &GKEClusterRef{
-		ClusterName:             pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "clusterName")).(pulumi.StringOutput),
-		GCPProject:              pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "gcpProject")).(pulumi.StringOutput),
-		GCPProjectNumber:        pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "gcpProjectNumber")).(pulumi.StringOutput),
-		Zone:                    pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "zone")).(pulumi.StringOutput),
-		Region:                  pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "region")).(pulumi.StringOutput),
-		NetworkName:             pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "networkName")).(pulumi.StringOutput),
-		SubnetworkName:          pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "subnetworkName")).(pulumi.StringOutput),
-		Endpoint:                pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "endpoint")).(pulumi.StringOutput),
-		Kubeconfig:              pulumi.ToSecret(plat.ManifestAttr("gcp-gke-cluster", name, "kubeconfig")).(pulumi.StringOutput),
-		WorkloadIdentityPool:    pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "workloadIdentityPool")).(pulumi.StringOutput),
-		ACMEClusterIssuer:       pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeClusterIssuer")).(pulumi.StringOutput),
-		ACMEDNSZoneName:         pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeDnsZoneName")).(pulumi.StringOutput),
-		ACMEServiceAccountEmail: pulumi.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeServiceAccountEmail")).(pulumi.StringOutput),
+		ClusterName:             pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "clusterName")),
+		GCPProject:              pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "gcpProject")),
+		GCPProjectNumber:        pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "gcpProjectNumber")),
+		Zone:                    pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "zone")),
+		Region:                  pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "region")),
+		NetworkName:             pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "networkName")),
+		SubnetworkName:          pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "subnetworkName")),
+		Endpoint:                pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "endpoint")),
+		Kubeconfig:              pulumix.Secret(plat.ManifestAttr("gcp-gke-cluster", name, "kubeconfig")),
+		WorkloadIdentityPool:    pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "workloadIdentityPool")),
+		ACMEClusterIssuer:       pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeClusterIssuer")),
+		ACMEDNSZoneName:         pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeDnsZoneName")),
+		ACMEServiceAccountEmail: pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeServiceAccountEmail")),
 	}
 }
 
-// K8sClusterArgs builds a k8s.ClusterArgs pre-populated with this GKECluster's Kubeconfig, WorkloadIdentityPool, and GCPProjectNumber.
+// K8sClusterArgs builds a cloud-agnostic k8s.ClusterArgs pre-populated with this GKECluster's Kubeconfig.
 func (g *GKECluster) K8sClusterArgs(overrides *k8s.ClusterArgs) *k8s.ClusterArgs {
 	out := &k8s.ClusterArgs{}
 	if overrides != nil {
 		*out = *overrides
 	}
-	if g == nil {
-		return out
-	}
-	if out.Kubeconfig == nil {
+	if g != nil && out.Kubeconfig == nil {
 		out.Kubeconfig = g.Kubeconfig
 	}
-	if out.WorkloadIdentityPool == nil {
-		out.WorkloadIdentityPool = g.WorkloadIdentityPool
-	}
-	if out.GCPProjectNumber == nil {
-		out.GCPProjectNumber = g.GCPProjectNumber
-	}
 	return out
+}
+
+// IdentityBroker returns a core.IdentityBroker that translates k8s.Service Subjects on this GKE cluster into keyless GCP Workload Identity IAM principals.
+func (g *GKECluster) IdentityBroker() GKEWorkloadIdentityBroker {
+	if g == nil {
+		return GKEWorkloadIdentityBroker{}
+	}
+	return GKEWorkloadIdentityBroker{
+		GCPProjectNumber:     g.GCPProjectNumber,
+		WorkloadIdentityPool: g.WorkloadIdentityPool,
+	}
+}
+
+// IdentityBroker returns a core.IdentityBroker that translates k8s.Service Subjects on this looked-up GKE cluster into keyless GCP Workload Identity IAM principals.
+func (r *GKEClusterRef) IdentityBroker() GKEWorkloadIdentityBroker {
+	if r == nil {
+		return GKEWorkloadIdentityBroker{}
+	}
+	return GKEWorkloadIdentityBroker{
+		GCPProjectNumber:     r.GCPProjectNumber,
+		WorkloadIdentityPool: r.WorkloadIdentityPool,
+	}
+}
+
+// BrokerProvider identifies this broker as resolving GCP IAM principals.
+func (GKEWorkloadIdentityBroker) BrokerProvider() string { return "gcp" }
+
+// ResolvePrincipal maps a Kubernetes ServiceAccount Subject onto its GKE Workload Identity IAM principal URI without static JSON keys.
+func (b GKEWorkloadIdentityBroker) ResolvePrincipal(_ *pulumi.Context, _ core.ResourceMeta, sub core.Subject) (core.PrincipalGrant, error) {
+	if sub.Provider != "k8s" || b.GCPProjectNumber == nil || b.WorkloadIdentityPool == nil {
+		return core.PrincipalGrant{Provider: "gcp"}, nil
+	}
+	nsOut, hasNS := sub.Claims["namespace"]
+	if !hasNS || !pulumix.IsSet(nsOut) {
+		return core.PrincipalGrant{Provider: "gcp"}, nil
+	}
+	saOut := pulumix.OrDefaultString(sub.Claims["serviceAccount"], "default")
+	member := pulumi.All(b.GCPProjectNumber.ToStringOutput(), b.WorkloadIdentityPool.ToStringOutput(), nsOut, saOut).ApplyT(func(vs []any) string {
+		projNum := strings.TrimSpace(vs[0].(string))
+		pool := strings.TrimSpace(vs[1].(string))
+		ns := strings.TrimSpace(vs[2].(string))
+		sa := strings.TrimSpace(vs[3].(string))
+		if projNum == "" || pool == "" || ns == "" || sa == "" {
+			return ""
+		}
+		return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/ns/%s/sa/%s", projNum, pool, ns, sa)
+	}).(pulumi.StringOutput)
+	return core.PrincipalGrant{Provider: "gcp", Member: member}, nil
 }
 
 // Private helpers ------------------------------------------------------------
@@ -275,20 +421,12 @@ const (
 	gkeCertManagerSubject = "cert-manager/cert-manager"
 )
 
-type gkeNetworkPlan struct {
-	networkInput    pulumi.StringPtrInput
-	subnetworkInput pulumi.StringPtrInput
-	podsRangeName   string
-	svcsRangeName   string
-	deps            []pulumi.Resource
-}
-
 func normalizeGKEClusterArgs(raw *GKEClusterArgs) (GKEClusterArgs, string, error) {
 	var spec GKEClusterArgs
 	if raw != nil {
 		spec = *raw
 	}
-	spec.Zone = defaultStr(strings.TrimSpace(spec.Zone), DefaultGKEZone)
+	spec.Zone = goutils.OrDefault(spec.Zone, DefaultGKEZone)
 	region, err := gkeRegionFromZone(spec.Zone)
 	if err != nil {
 		return spec, "", err
@@ -306,7 +444,7 @@ func normalizeAppPool(in *GKENodePoolConfig) *GKENodePoolConfig {
 	if in != nil {
 		cfg = *in
 	}
-	cfg.MachineType = defaultStr(strings.TrimSpace(cfg.MachineType), DefaultGKEAppMachineType)
+	cfg.MachineType = goutils.OrDefault(cfg.MachineType, DefaultGKEAppMachineType)
 	if cfg.MinNodes <= 0 {
 		cfg.MinNodes = 1
 	}
@@ -321,7 +459,7 @@ func normalizeAppPool(in *GKENodePoolConfig) *GKENodePoolConfig {
 
 func normalizeSandboxPool(in *GKENodePoolConfig) *GKENodePoolConfig {
 	cfg := *in
-	cfg.MachineType = defaultStr(strings.TrimSpace(cfg.MachineType), DefaultGKESandboxMachineType)
+	cfg.MachineType = goutils.OrDefault(cfg.MachineType, DefaultGKESandboxMachineType)
 	cfg.MinNodes = 0
 	if cfg.MaxNodes <= 0 {
 		cfg.MaxNodes = 4
@@ -346,12 +484,12 @@ func resolveGKEAccountDefaults(spec GKEClusterArgs) (pulumi.StringPtrInput, pulu
 		acc = spec.Account.gcpAccountValues()
 	}
 	projectPtr := spec.GCPProject
-	if projectPtr == nil && isOutputSet(acc.gcpProject) {
+	if projectPtr == nil && pulumix.IsSet(acc.gcpProject) {
 		projectPtr = nonEmptyStrPtrOutput(acc.gcpProject)
 	}
 	projectOut := ptrInputToStringOutput(projectPtr)
 	projectNumOut := pulumi.String(strings.TrimSpace(spec.GCPProjectNumber)).ToStringOutput()
-	if strings.TrimSpace(spec.GCPProjectNumber) == "" && isOutputSet(acc.gcpProjectNumber) {
+	if strings.TrimSpace(spec.GCPProjectNumber) == "" && pulumix.IsSet(acc.gcpProjectNumber) {
 		projectNumOut = acc.gcpProjectNumber
 	}
 	return projectPtr, projectOut, projectNumOut
@@ -365,222 +503,6 @@ func buildWorkloadIdentityPoolOutput(projectOut pulumi.StringOutput) pulumi.Stri
 		}
 		return trimmed + ".svc.id.goog"
 	}).(pulumi.StringOutput)
-}
-
-func enableGKEClusterServices(
-	ctx *pulumi.Context,
-	name string,
-	projectPtr pulumi.StringPtrInput,
-	withDNS bool,
-	res *GKECluster,
-) ([]pulumi.Resource, error) {
-	apis := []string{"compute.googleapis.com", "container.googleapis.com"}
-	if withDNS {
-		apis = append(apis, "dns.googleapis.com")
-	}
-	deps := make([]pulumi.Resource, 0, len(apis))
-	for _, api := range apis {
-		short := strings.TrimSuffix(api, ".googleapis.com")
-		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, short), &projects.ServiceArgs{
-			Project:                  projectPtr,
-			Service:                  pulumi.String(api),
-			DisableOnDestroy:         pulumi.Bool(false),
-			DisableDependentServices: pulumi.Bool(false),
-		}, pulumi.Parent(res))
-		if err != nil {
-			return nil, err
-		}
-		res.EnabledServices = append(res.EnabledServices, svc)
-		deps = append(deps, svc)
-	}
-	return deps, nil
-}
-
-func createGKENetwork(
-	ctx *pulumi.Context,
-	name, region string,
-	info core.AccountInfo,
-	projectPtr pulumi.StringPtrInput,
-	netCfg *GKENetworkConfig,
-	apiDeps []pulumi.Resource,
-	res *GKECluster,
-) (gkeNetworkPlan, error) {
-	if netCfg != nil && strings.TrimSpace(netCfg.NetworkName) != "" {
-		existingNet := strings.TrimSpace(netCfg.NetworkName)
-		existingSub := strings.TrimSpace(netCfg.SubnetworkName)
-		plan := gkeNetworkPlan{networkInput: pulumi.String(existingNet)}
-		if existingSub != "" {
-			plan.subnetworkInput = pulumi.String(existingSub)
-		}
-		res.NetworkName = pulumi.String(existingNet).ToStringOutput()
-		res.SubnetworkName = pulumi.String(existingSub).ToStringOutput()
-		return plan, nil
-	}
-
-	netName := core.BoundedName(info.CanonicalName+"-vpc", 63)
-	net, err := compute.NewNetwork(ctx, name+"-vpc", &compute.NetworkArgs{
-		Project:               projectPtr,
-		Name:                  pulumi.String(netName),
-		AutoCreateSubnetworks: pulumi.Bool(false),
-		RoutingMode:           pulumi.String("REGIONAL"),
-		Description:           pulumi.String("OpenBase dedicated custom VPC for GKE cluster " + info.CanonicalName),
-	}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
-	if err != nil {
-		return gkeNetworkPlan{}, err
-	}
-	res.Network = net
-
-	podsRange := core.BoundedName(info.CanonicalName+"-pods", 63)
-	svcsRange := core.BoundedName(info.CanonicalName+"-services", 63)
-	subName := core.BoundedName(info.CanonicalName+"-subnet", 63)
-	sub, err := compute.NewSubnetwork(ctx, name+"-subnet", &compute.SubnetworkArgs{
-		Project:               projectPtr,
-		Name:                  pulumi.String(subName),
-		Region:                pulumi.String(region),
-		Network:               net.ID(),
-		IpCidrRange:           pulumi.String(gkeSubnetCIDR),
-		PrivateIpGoogleAccess: pulumi.Bool(true),
-		SecondaryIpRanges: compute.SubnetworkSecondaryIpRangeArray{
-			&compute.SubnetworkSecondaryIpRangeArgs{RangeName: pulumi.String(podsRange), IpCidrRange: pulumi.String(gkePodsCIDR)},
-			&compute.SubnetworkSecondaryIpRangeArgs{RangeName: pulumi.String(svcsRange), IpCidrRange: pulumi.String(gkeServicesCIDR)},
-		},
-	}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{net}))
-	if err != nil {
-		return gkeNetworkPlan{}, err
-	}
-	res.Subnetwork = sub
-	res.NetworkName = net.Name
-	res.SubnetworkName = sub.Name
-	return gkeNetworkPlan{
-		networkInput:    net.SelfLink,
-		subnetworkInput: sub.SelfLink,
-		podsRangeName:   podsRange,
-		svcsRangeName:   svcsRange,
-		deps:            []pulumi.Resource{net, sub},
-	}, nil
-}
-
-func createZonalGKECluster(
-	ctx *pulumi.Context,
-	name string,
-	info core.AccountInfo,
-	projectPtr pulumi.StringPtrInput,
-	spec GKEClusterArgs,
-	netPlan gkeNetworkPlan,
-	labels pulumi.StringMap,
-	apiDeps []pulumi.Resource,
-	res *GKECluster,
-) error {
-	clusterName := core.BoundedName(info.CanonicalName, 40)
-	deps := append(append([]pulumi.Resource(nil), apiDeps...), netPlan.deps...)
-	args := buildContainerClusterArgs(clusterName, projectPtr, spec, netPlan, labels, res.WorkloadIdentityPool)
-	cluster, err := container.NewCluster(ctx, name+"-cluster", args, pulumi.Parent(res), pulumi.DependsOn(deps))
-	if err != nil {
-		return err
-	}
-	res.GKE = cluster
-	res.ClusterName = cluster.Name
-	res.Endpoint = cluster.Endpoint
-	res.ClusterCACertificate = cluster.MasterAuth.ClusterCaCertificate().ApplyT(func(ca *string) string {
-		if ca == nil {
-			return ""
-		}
-		return *ca
-	}).(pulumi.StringOutput)
-	res.Kubeconfig = renderGKEKubeconfig(cluster.Name, cluster.Endpoint, res.ClusterCACertificate)
-	return nil
-}
-
-func buildContainerClusterArgs(
-	clusterName string,
-	projectPtr pulumi.StringPtrInput,
-	spec GKEClusterArgs,
-	netPlan gkeNetworkPlan,
-	labels pulumi.StringMap,
-	workloadPool pulumi.StringOutput,
-) *container.ClusterArgs {
-	args := &container.ClusterArgs{
-		Name:                  pulumi.String(clusterName),
-		Project:               projectPtr,
-		Location:              pulumi.String(spec.Zone),
-		Network:               netPlan.networkInput,
-		Subnetwork:            netPlan.subnetworkInput,
-		NetworkingMode:        pulumi.String("VPC_NATIVE"),
-		DatapathProvider:      pulumi.String("ADVANCED_DATAPATH"),
-		RemoveDefaultNodePool: pulumi.Bool(true),
-		InitialNodeCount:      pulumi.Int(1),
-		DeletionProtection:    pulumi.Bool(false),
-		ResourceLabels:        labels,
-		IpAllocationPolicy:    buildGKEIPAllocationPolicy(netPlan),
-		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{
-			WorkloadPool: workloadPool,
-		},
-		CostManagementConfig: &container.ClusterCostManagementConfigArgs{
-			Enabled: pulumi.Bool(true),
-		},
-		LoggingConfig: &container.ClusterLoggingConfigArgs{
-			EnableComponents: pulumi.StringArray{pulumi.String("SYSTEM_COMPONENTS"), pulumi.String("WORKLOADS")},
-		},
-		MonitoringConfig: &container.ClusterMonitoringConfigArgs{
-			EnableComponents:  pulumi.StringArray{pulumi.String("SYSTEM_COMPONENTS")},
-			ManagedPrometheus: &container.ClusterMonitoringConfigManagedPrometheusArgs{Enabled: pulumi.Bool(false)},
-		},
-	}
-	if spec.Network != nil && spec.Network.PrivateNodes {
-		args.PrivateClusterConfig = &container.ClusterPrivateClusterConfigArgs{
-			EnablePrivateNodes:    pulumi.Bool(true),
-			EnablePrivateEndpoint: pulumi.Bool(false),
-			MasterIpv4CidrBlock:   pulumi.String(gkePrivateMasterCIDR),
-		}
-	}
-	return args
-}
-
-func buildGKEIPAllocationPolicy(netPlan gkeNetworkPlan) *container.ClusterIpAllocationPolicyArgs {
-	if netPlan.podsRangeName != "" && netPlan.svcsRangeName != "" {
-		return &container.ClusterIpAllocationPolicyArgs{
-			ClusterSecondaryRangeName:  pulumi.String(netPlan.podsRangeName),
-			ServicesSecondaryRangeName: pulumi.String(netPlan.svcsRangeName),
-		}
-	}
-	return &container.ClusterIpAllocationPolicyArgs{}
-}
-
-func createGKENodePools(
-	ctx *pulumi.Context,
-	name string,
-	projectPtr pulumi.StringPtrInput,
-	spec GKEClusterArgs,
-	labels pulumi.StringMap,
-	res *GKECluster,
-) error {
-	appPool, err := container.NewNodePool(
-		ctx,
-		name+"-app-pool",
-		buildNodePoolArgs("app-pool", projectPtr, spec.Zone, res.GKE.Name, *spec.AppPool, false, false, labels),
-		pulumi.Parent(res),
-		pulumi.DependsOn([]pulumi.Resource{res.GKE}),
-	)
-	if err != nil {
-		return err
-	}
-	res.AppNodePool = appPool
-
-	if spec.SandboxPool == nil {
-		return nil
-	}
-	sbPool, err := container.NewNodePool(
-		ctx,
-		name+"-gvisor-pool",
-		buildNodePoolArgs("gvisor-pool", projectPtr, spec.Zone, res.GKE.Name, *spec.SandboxPool, true, true, labels),
-		pulumi.Parent(res),
-		pulumi.DependsOn([]pulumi.Resource{res.GKE, appPool}),
-	)
-	if err != nil {
-		return err
-	}
-	res.SandboxNodePool = sbPool
-	return nil
 }
 
 func buildNodePoolArgs(
@@ -627,80 +549,6 @@ func buildNodePoolArgs(
 	}
 }
 
-func createOptionalACMEDNSZone(
-	ctx *pulumi.Context,
-	name string,
-	info core.AccountInfo,
-	projectPtr pulumi.StringPtrInput,
-	projectOut pulumi.StringOutput,
-	acmeDNSZoneName string,
-	labels pulumi.StringMap,
-	apiDeps []pulumi.Resource,
-	res *GKECluster,
-) error {
-	if acmeDNSZoneName == "" {
-		res.ACMEClusterIssuer = pulumi.String("").ToStringOutput()
-		res.ACMEDNSZoneName = pulumi.String("").ToStringOutput()
-		res.ACMEDNSZoneID = pulumi.String("").ToStringOutput()
-		res.ACMEDNSNameServers = pulumi.StringArray{}.ToStringArrayOutput()
-		res.ACMEServiceAccountEmail = pulumi.String("").ToStringOutput()
-		return nil
-	}
-
-	zoneID := core.BoundedName(info.CanonicalName+"-acme", 63)
-	zone, err := dns.NewManagedZone(ctx, name+"-acme-dns-zone", &dns.ManagedZoneArgs{
-		Project:      projectPtr,
-		Name:         pulumi.String(zoneID),
-		DnsName:      pulumi.String(strings.TrimRight(acmeDNSZoneName, ".") + "."),
-		Description:  pulumi.String("OpenBase isolated ACME DNS-01 challenge zone for " + info.CanonicalName),
-		Visibility:   pulumi.String("public"),
-		ForceDestroy: pulumi.Bool(true),
-		Labels:       labels,
-	}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
-	if err != nil {
-		return err
-	}
-
-	sa, err := serviceaccount.NewAccount(ctx, name+"-acme-sa", &serviceaccount.AccountArgs{
-		Project:     projectPtr,
-		AccountId:   pulumi.String(core.BoundedName(info.CanonicalName+"-acme", 30)),
-		DisplayName: pulumi.String(core.BoundedName("cert-manager ACME DNS ("+name+")", 100)),
-	}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
-	if err != nil {
-		return err
-	}
-
-	zoneIAM, err := dns.NewDnsManagedZoneIamMember(ctx, name+"-acme-dns-admin", &dns.DnsManagedZoneIamMemberArgs{
-		Project:     projectPtr,
-		ManagedZone: zone.Name,
-		Role:        pulumi.String("roles/dns.admin"),
-		Member:      pulumi.Sprintf("serviceAccount:%s", sa.Email),
-	}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{zone, sa}))
-	if err != nil {
-		return err
-	}
-
-	saWI, err := serviceaccount.NewIAMMember(ctx, name+"-acme-wi-user", &serviceaccount.IAMMemberArgs{
-		ServiceAccountId: sa.Name,
-		Role:             pulumi.String("roles/iam.workloadIdentityUser"),
-		Member:           pulumi.Sprintf("serviceAccount:%s.svc.id.goog[%s]", projectOut, gkeCertManagerSubject),
-	}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{res.GKE, sa}))
-	if err != nil {
-		return err
-	}
-
-	res.ACMEDNSZone = zone
-	res.ACMEServiceAccount = sa
-	res.ACMEDNSIAMMember = zoneIAM
-	res.ACMEWorkloadIdentityMember = saWI
-	res.ACMEClusterIssuer = pulumi.String(DefaultGKEACMEIssuerName).ToStringOutput()
-	res.ACMEDNSZoneName = pulumi.String(acmeDNSZoneName).ToStringOutput()
-	res.ACMEDNSZoneID = zone.Name
-	res.ACMEDNSNameServers = zone.NameServers
-	res.ACMEServiceAccountEmail = sa.Email
-	return nil
-}
-
 func renderGKEKubeconfig(name, endpoint, caCert pulumi.StringOutput) pulumi.StringOutput {
 	raw := pulumi.All(name, endpoint, caCert).ApplyT(func(vs []any) string {
 		n, _ := vs[0].(string)
@@ -729,7 +577,7 @@ users:
       provideClusterInfo: true
 `, n, ca, ep, n, n, n, n, n)
 	}).(pulumi.StringOutput)
-	return pulumi.ToSecret(raw).(pulumi.StringOutput)
+	return pulumix.Secret(raw)
 }
 
 func buildGKEClusterLink(info core.AccountInfo, res *GKECluster) core.LinkDescriptor {
@@ -765,24 +613,172 @@ func buildGKEClusterLink(info core.AccountInfo, res *GKECluster) core.LinkDescri
 	}
 }
 
-func registerGKEClusterOutputs(ctx *pulumi.Context, res *GKECluster) error {
-	return ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"clusterName":             res.ClusterName,
-		"gcpProject":              res.GCPProject,
-		"gcpProjectNumber":        res.GCPProjectNumber,
-		"zone":                    res.Zone,
-		"region":                  res.Region,
-		"networkName":             res.NetworkName,
-		"subnetworkName":          res.SubnetworkName,
-		"endpoint":                res.Endpoint,
-		"kubeconfig":              res.Kubeconfig,
-		"workloadIdentityPool":    res.WorkloadIdentityPool,
-		"acmeClusterIssuer":       res.ACMEClusterIssuer,
-		"acmeDnsZoneName":         res.ACMEDNSZoneName,
-		"acmeDnsZoneId":           res.ACMEDNSZoneID,
-		"acmeDnsNameServers":      res.ACMEDNSNameServers,
-		"acmeServiceAccountEmail": res.ACMEServiceAccountEmail,
-	})
+func enableGKEClusterAPIs(
+	ctx *pulumi.Context,
+	name string,
+	projectPtr pulumi.StringPtrInput,
+	withDNS bool,
+	res *GKECluster,
+) ([]pulumi.Resource, error) {
+	apis := []string{"compute.googleapis.com", "container.googleapis.com"}
+	if withDNS {
+		apis = append(apis, "dns.googleapis.com")
+	}
+	deps := make([]pulumi.Resource, 0, len(apis))
+	for _, api := range apis {
+		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, strings.TrimSuffix(api, ".googleapis.com")), &projects.ServiceArgs{
+			Project:                  projectPtr,
+			Service:                  pulumi.String(api),
+			DisableOnDestroy:         pulumi.Bool(false),
+			DisableDependentServices: pulumi.Bool(false),
+		}, pulumi.Parent(res))
+		if err != nil {
+			return nil, err
+		}
+		res.EnabledServices = append(res.EnabledServices, svc)
+		deps = append(deps, svc)
+	}
+	return deps, nil
+}
+
+func existingGKENetwork(cfg *GKENetworkConfig) (string, string, bool) {
+	if cfg == nil {
+		return "", "", false
+	}
+	net := strings.TrimSpace(cfg.NetworkName)
+	if net == "" {
+		return "", "", false
+	}
+	return net, strings.TrimSpace(cfg.SubnetworkName), true
+}
+
+func nonEmptyStringPtr(s string) pulumi.StringPtrInput {
+	if s == "" {
+		return nil
+	}
+	return pulumi.String(s)
+}
+
+func buildContainerClusterArgs(
+	clusterName string,
+	projectPtr pulumi.StringPtrInput,
+	spec GKEClusterArgs,
+	networkInput, subnetworkInput pulumi.StringPtrInput,
+	podsRange, svcsRange string,
+	labels pulumi.StringMap,
+	workloadPool pulumi.StringOutput,
+) *container.ClusterArgs {
+	ipAlloc := &container.ClusterIpAllocationPolicyArgs{}
+	if podsRange != "" && svcsRange != "" {
+		ipAlloc.ClusterSecondaryRangeName = pulumi.String(podsRange)
+		ipAlloc.ServicesSecondaryRangeName = pulumi.String(svcsRange)
+	}
+	args := &container.ClusterArgs{
+		Name:                   pulumi.String(clusterName),
+		Project:                projectPtr,
+		Location:               pulumi.String(spec.Zone),
+		Network:                networkInput,
+		Subnetwork:             subnetworkInput,
+		NetworkingMode:         pulumi.String("VPC_NATIVE"),
+		DatapathProvider:       pulumi.String("ADVANCED_DATAPATH"),
+		RemoveDefaultNodePool:  pulumi.Bool(true),
+		InitialNodeCount:       pulumi.Int(1),
+		DeletionProtection:     pulumi.Bool(false),
+		ResourceLabels:         labels,
+		IpAllocationPolicy:     ipAlloc,
+		WorkloadIdentityConfig: &container.ClusterWorkloadIdentityConfigArgs{WorkloadPool: workloadPool},
+		CostManagementConfig:   &container.ClusterCostManagementConfigArgs{Enabled: pulumi.Bool(true)},
+		LoggingConfig:          &container.ClusterLoggingConfigArgs{EnableComponents: pulumi.StringArray{pulumi.String("SYSTEM_COMPONENTS"), pulumi.String("WORKLOADS")}},
+		MonitoringConfig: &container.ClusterMonitoringConfigArgs{
+			EnableComponents:  pulumi.StringArray{pulumi.String("SYSTEM_COMPONENTS")},
+			ManagedPrometheus: &container.ClusterMonitoringConfigManagedPrometheusArgs{Enabled: pulumi.Bool(false)},
+		},
+	}
+	if spec.Network != nil && spec.Network.PrivateNodes {
+		args.PrivateClusterConfig = &container.ClusterPrivateClusterConfigArgs{
+			EnablePrivateNodes:    pulumi.Bool(true),
+			EnablePrivateEndpoint: pulumi.Bool(false),
+			MasterIpv4CidrBlock:   pulumi.String(gkePrivateMasterCIDR),
+		}
+	}
+	return args
+}
+
+func extractClusterCACert(cluster *container.Cluster) pulumi.StringOutput {
+	return cluster.MasterAuth.ClusterCaCertificate().ApplyT(func(ca *string) string {
+		if ca == nil {
+			return ""
+		}
+		return *ca
+	}).(pulumi.StringOutput)
+}
+
+func createOptionalACMEDNSZone(
+	ctx *pulumi.Context,
+	name string,
+	info core.AccountInfo,
+	projectPtr pulumi.StringPtrInput,
+	projectOut pulumi.StringOutput,
+	acmeDNSZoneName string,
+	labels pulumi.StringMap,
+	apiDeps []pulumi.Resource,
+	res *GKECluster,
+) error {
+	if acmeDNSZoneName == "" {
+		res.ACMEClusterIssuer = pulumi.String("").ToStringOutput()
+		res.ACMEDNSZoneName = pulumi.String("").ToStringOutput()
+		res.ACMEDNSZoneID = pulumi.String("").ToStringOutput()
+		res.ACMEDNSNameServers = pulumi.StringArray{}.ToStringArrayOutput()
+		res.ACMEServiceAccountEmail = pulumi.String("").ToStringOutput()
+		return nil
+	}
+	zone, err := dns.NewManagedZone(ctx, name+"-acme-dns-zone", &dns.ManagedZoneArgs{
+		Project:      projectPtr,
+		Name:         pulumi.String(core.BoundedName(info.CanonicalName+"-acme", 63)),
+		DnsName:      pulumi.String(strings.TrimRight(acmeDNSZoneName, ".") + "."),
+		Description:  pulumi.String("OpenBase isolated ACME DNS-01 challenge zone for " + info.CanonicalName),
+		Visibility:   pulumi.String("public"),
+		ForceDestroy: pulumi.Bool(true),
+		Labels:       labels,
+	}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
+	if err != nil {
+		return err
+	}
+	sa, err := serviceaccount.NewAccount(ctx, name+"-acme-sa", &serviceaccount.AccountArgs{
+		Project:     projectPtr,
+		AccountId:   pulumi.String(core.BoundedName(info.CanonicalName+"-acme", 30)),
+		DisplayName: pulumi.String(core.BoundedName("cert-manager ACME DNS ("+name+")", 100)),
+	}, pulumi.Parent(res), pulumi.DependsOn(apiDeps))
+	if err != nil {
+		return err
+	}
+	zoneIAM, err := dns.NewDnsManagedZoneIamMember(ctx, name+"-acme-dns-admin", &dns.DnsManagedZoneIamMemberArgs{
+		Project:     projectPtr,
+		ManagedZone: zone.Name,
+		Role:        pulumi.String("roles/dns.admin"),
+		Member:      pulumi.Sprintf("serviceAccount:%s", sa.Email),
+	}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{zone, sa}))
+	if err != nil {
+		return err
+	}
+	saWI, err := serviceaccount.NewIAMMember(ctx, name+"-acme-wi-user", &serviceaccount.IAMMemberArgs{
+		ServiceAccountId: sa.Name,
+		Role:             pulumi.String("roles/iam.workloadIdentityUser"),
+		Member:           pulumi.Sprintf("serviceAccount:%s.svc.id.goog[%s]", projectOut, gkeCertManagerSubject),
+	}, pulumi.Parent(res), pulumi.DependsOn([]pulumi.Resource{res.GKE, sa}))
+	if err != nil {
+		return err
+	}
+	res.ACMEDNSZone = zone
+	res.ACMEServiceAccount = sa
+	res.ACMEDNSIAMMember = zoneIAM
+	res.ACMEWorkloadIdentityMember = saWI
+	res.ACMEClusterIssuer = pulumi.String(DefaultGKEACMEIssuerName).ToStringOutput()
+	res.ACMEDNSZoneName = pulumi.String(acmeDNSZoneName).ToStringOutput()
+	res.ACMEDNSZoneID = zone.Name
+	res.ACMEDNSNameServers = zone.NameServers
+	res.ACMEServiceAccountEmail = sa.Email
+	return nil
 }
 
 func boolOrDefault(ptr *bool, fallback bool) bool {

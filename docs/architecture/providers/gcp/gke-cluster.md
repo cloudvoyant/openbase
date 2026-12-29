@@ -15,7 +15,7 @@ order: 6
 - Qualify for GCP's free zonal GKE control-plane tier (`Zone`, defaulting to `us-east1-b`) while enforcing explicit `AppPool.MaxNodes` and `SandboxPool.MaxNodes` autoscaling caps, `50 GB pd-standard` default boot disks, GKE Cost Allocation (`costManagementConfig.enabled: true`), and lean telemetry (Managed Service for Prometheus disabled).
 - Isolate coding-agent sandboxes on an optional tainted scale-to-zero Spot gVisor node pool (`SandboxPool`, `minNodeCount: 0`, `sandboxType: gvisor`, GKE-managed `sandbox.gke.io/runtime=gvisor:NoSchedule` taint).
 - Eliminate static JSON service-account keys via GKE Workload Identity Federation (`<gcp-project>.svc.id.goog`) for both application workloads and optional `cert-manager` DNS-01 ACME challenges (`ACMEDNSZoneName`, scoped strictly to the isolated challenge zone via `dns.DnsManagedZoneIamMember`).
-- Export a secret exec-plugin kubeconfig (`gke-gcloud-auth-plugin`), `WorkloadIdentityPool`, `GCPProjectNumber`, and `ACMEClusterIssuer` for peer `k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(...))` composition.
+- Export a secret exec-plugin kubeconfig (`gke-gcloud-auth-plugin`), `WorkloadIdentityPool`, `GCPProjectNumber`, `ACMEClusterIssuer`, and `IdentityBroker()` (`GKEWorkloadIdentityBroker`) for cloud-agnostic `k8s.NewCluster` and `k8s.ServiceArgs.IdentityFederations` composition.
 
 ## Design
 
@@ -34,7 +34,7 @@ flowchart TD
     GKE --> AppPool
     GKE --> GVisorPool
     APIs --> ACME
-    GKE -->|"Kubeconfig + WIF Pool + Project Number"| K8s
+    GKE -->|"Kubeconfig"| K8s
     ACME -.->|"ACMEClusterIssuer"| K8s
   end
 ```
@@ -70,9 +70,11 @@ gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
 })
 
 cluster, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
-	BaseDomain:       gcpAcc.BaseDomain,
-	TLSClusterIssuer: "letsencrypt-dns",
-	InternalAuth:     staffAuth,
+	BaseDomain: pulumi.String("based.cloudvoyant.io"),
+	Gateway: &k8s.GatewayConfig{
+		TLSClusterIssuer: "letsencrypt-dns",
+	},
+	InternalAuth: staffAuth,
 }))
 ```
 

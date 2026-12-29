@@ -8,6 +8,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
 	"github.com/cloudvoyant/openbase/libs/components/k8s"
 )
@@ -223,11 +224,9 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, "172.16.0.0/28", priv["masterIpv4CidrBlock"].StringValue())
 		})
 
-		t.Run("when composing k8s.NewCluster via gke.K8sClusterArgs, then Kubeconfig and WorkloadIdentityPool propagate", func(t *testing.T) {
+		t.Run("when composing k8s.NewCluster via K8sClusterArgs and linking a gcp.Bucket via gke.IdentityBroker", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
-			wiCh := make(chan string, 1)
-			issuerCh := make(chan string, 1)
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -235,7 +234,7 @@ func TestGKEClusterContracts(t *testing.T) {
 					Org:              "cloudvoyant",
 					GCPProject:       pulumi.String("cloudvoyant-openbase"),
 					GCPProjectNumber: "785485436615",
-					BaseDomain:       "gcp.cloudvoyant.io",
+					BaseDomain:       "based.cloudvoyant.io",
 					SkipKeyRing:      true,
 				})
 				if err != nil {
@@ -250,25 +249,57 @@ func TestGKEClusterContracts(t *testing.T) {
 					return err
 				}
 				cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
-					Org:                  "cloudvoyant",
-					BaseDomain:           acc.BaseDomain,
-					TLSClusterIssuer:     gcp.DefaultGKEACMEIssuerName,
-					DefaultCPURequest:    "100m",
-					DefaultMemoryRequest: "256Mi",
+					Org:        "cloudvoyant",
+					BaseDomain: acc.BaseDomain,
+					Gateway: &k8s.GatewayConfig{
+						TLSClusterIssuer: gcp.DefaultGKEACMEIssuerName,
+					},
+					Resources: &k8s.ResourceLimits{
+						CPURequest:    "100m",
+						MemoryRequest: "256Mi",
+					},
 				}))
 				if err != nil {
 					return err
 				}
-				cl.WorkloadIdentityPool.ApplyT(func(v string) string { wiCh <- v; return v })
-				cl.TLSClusterIssuer.ApplyT(func(v string) string { issuerCh <- v; return v })
-				return nil
+				bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+					Account:     acc,
+					Environment: "dev",
+				})
+				if err != nil {
+					return err
+				}
+				_, err = k8s.NewService(ctx, "api", &k8s.ServiceArgs{
+					Cluster:             cl,
+					ProjectName:         "difflab-io",
+					Environment:         "dev",
+					Image:               pulumi.String("ghcr.io/cloudvoyant/api:v1"),
+					IdentityFederations: []core.IdentityBroker{gke.IdentityBroker()},
+					Links:               []core.Resource{bkt},
+				})
+				return err
 			}, pulumi.WithMocks("platform", "platform", mocks))
 
 			// Assert.
 			require.NoError(t, err)
-			require.Equal(t, "cloudvoyant-openbase.svc.id.goog", <-wiCh)
-			require.Equal(t, "letsencrypt-dns", <-issuerCh)
-			require.GreaterOrEqual(t, mocks.count("kubernetes:gateway.networking.k8s.io/v1:Gateway"), 1)
+
+			t.Run("then PublicGateway and wildcard Certificate are provisioned on the cluster", func(t *testing.T) {
+				// Assert.
+				require.GreaterOrEqual(t, mocks.count("kubernetes:gateway.networking.k8s.io/v1:Gateway"), 1)
+				require.Equal(t, 1, mocks.count("kubernetes:cert-manager.io/v1:Certificate"))
+			})
+
+			t.Run("then IdentityBroker grants keyless GKE Workload Identity principal IAM on the linked Bucket", func(t *testing.T) {
+				// Assert.
+				iamRec, ok := mocks.findFirst("gcp:storage/bucketIAMMember:BucketIAMMember")
+				require.True(t, ok)
+				require.Equal(t, "roles/storage.objectAdmin", iamRec.inputs["role"].StringValue())
+				require.Equal(
+					t,
+					"principal://iam.googleapis.com/projects/785485436615/locations/global/workloadIdentityPools/cloudvoyant-openbase.svc.id.goog/subject/ns/difflab-io-dev/sa/openbase-workload",
+					iamRec.inputs["member"].StringValue(),
+				)
+			})
 		})
 
 		t.Run("when Zone is invalid, then NewGKECluster fails fast with ErrInvalidGKEZone", func(t *testing.T) {
