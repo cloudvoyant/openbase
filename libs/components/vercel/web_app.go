@@ -19,13 +19,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.ServiceResource = (*WebApp)(nil)
-
-func init() {
-	core.RegisterRemoteBindingsHandler("vercel-webapp", func(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-		return core.PeerServiceBindings(remote.Name(), remote.Attr("url")), nil
-	})
-}
+var (
+	_ core.ServiceResource = (*WebApp)(nil)
+	_ core.Resource        = (*WebAppRef)(nil)
+)
 
 // ErrProjectSourceRequired reports a missing Vercel project reference on WebAppArgs.
 var ErrProjectSourceRequired = errors.New("vercel: project or vercelProjectId is required")
@@ -108,6 +105,51 @@ func (w *WebApp) ServiceURL() pulumi.StringOutput { return w.URL }
 
 // ServiceVisibility returns the normalized 3-tier Visibility mode of the Vercel WebApp.
 func (w *WebApp) ServiceVisibility() core.Visibility { return w.visibility }
+
+// WebAppRef provides typed, linkable cross-stack access to a vercel.WebApp exported in another stack's openbaseManifest.
+type WebAppRef struct {
+	pulumi.ResourceState
+
+	Name         string
+	URL          pulumi.StringOutput
+	AliasHost    pulumi.StringOutput
+	DeploymentID pulumi.StringOutput
+}
+
+// LookupWebApp resolves a linkable vercel.WebApp by alias name from an openbase.LookupEnv ScopeRef.
+func LookupWebApp(scope *core.ScopeRef, name string) *WebAppRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &WebAppRef{
+		Name:         name,
+		URL:          scope.ManifestAttr("vercel-webapp", alias, "url"),
+		AliasHost:    scope.ManifestAttr("vercel-webapp", alias, "aliasHost"),
+		DeploymentID: scope.ManifestAttr("vercel-webapp", alias, "deploymentId"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up WebApp handle.
+func (r *WebAppRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "vercel-webapp"}
+}
+
+// Link returns the <NAME>_URL binding descriptor for the looked-up WebApp.
+func (r *WebAppRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "vercel-webapp",
+		Attributes: map[string]pulumi.StringOutput{
+			"url":          r.URL,
+			"aliasHost":    r.AliasHost,
+			"deploymentId": r.DeploymentID,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(r.Name, r.URL), nil
+		},
+	}
+}
 
 // NewWebApp provisions a Vercel WebApp component satisfying core.ServiceResource.
 func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulumi.ResourceOption) (*WebApp, error) {

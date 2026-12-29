@@ -112,16 +112,16 @@ web, err := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{
 
 `ResolveLinks` invokes `WIFBroker` once to provision a federated GCP service account bound to the Vercel project's OIDC claims, then grants that service account `roles/run.invoker` on `ordersAPI` and `roles/storage.objectAdmin` on `artifacts` while wiring `ORDERS_API_URL`, `STORAGE_BUCKET`, `DATABASE_URL`, and `OIDC_*`.
 
-## Linking remote resources (`LookupShared` & `LookupEnv`)
+## Linking cross-stack resources (`LookupShared` & `LookupEnv`)
 
-Resources exported by `infra/shared` or by another repository's environment stack (`openbase.LookupEnv`) can be passed directly into `Links` via `scope.Resource(name, core.WithRemoteKind(kind))`:
+Resources exported by `infra/shared` or by another repository's environment stack (`openbase.LookupEnv`) use typed `<pkg>.Lookup<Resource>(scope, name)` helpers that return concrete `core.Resource` refs:
 
 ```go
 shared, _ := openbase.LookupShared(ctx)
 premiseEnv, _ := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
 
-sharedAssets := shared.Resource("shared-assets", core.WithRemoteKind("gcp-bucket"))
-premiseAPI := premiseEnv.Resource("premise-api", core.WithRemoteKind("gcp-cloud-run"))
+sharedAssets := gcp.LookupBucket(shared, "shared-assets")
+premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 
 web, err := gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
 	Account: gcpAcc,
@@ -131,7 +131,7 @@ web, err := gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
 })
 ```
 
-Built-in providers register remote handlers via `core.RegisterRemoteGrantHandler` and `core.RegisterRemoteBindingsHandler`, so remote resources wire both IAM grants and default bindings (`STORAGE_BUCKET`, `PREMISE_API_URL`) from the upstream `openbaseManifest`.
+Each typed ref (`gcp.LookupBucket`, `gcp.LookupCloudRunService`, `vercel.LookupWebApp`, `vercel.LookupBlobStore`, `neon.LookupDatabase`, `kinde.LookupOidcApp`, `synthetic.LookupService`) reads the upstream `openbaseManifest` and wires both IAM grants and default bindings (`STORAGE_BUCKET`, `PREMISE_API_URL`) automatically.
 
 ## Authoring custom linkable resources
 
@@ -156,7 +156,7 @@ cache, err := core.NewCustomStateful(ctx, "cache", &core.CustomStatefulArgs{
 
 1. Publish a `core.LinkDescriptor` via `res.PublishLink(ctx, desc)` with `Name`, `Kind`, `Attributes`, `StackExports`, `GrantAccess`, and `Bindings`.
 2. For compute services, use `core.PeerServiceBindings(meta.Name, res.URL)` for standard `<UPPER_NAME>_URL` bindings and `core.MergeLinkBindings(resolved.Bindings, spec.Env, spec.Secrets)` to merge link defaults with caller overrides.
-3. Optionally register remote handlers in `init()` via `core.RegisterRemoteGrantHandler` and `core.RegisterRemoteBindingsHandler` so cross-stack `ScopeRef.Resource(...)` handles behave identically to in-stack handles.
+3. Expose a typed `Lookup<Resource>(scope *core.ScopeRef, name string) *<Resource>Ref` implementing `core.Resource` so downstream stacks can link your resource across stack boundaries without untyped strings.
 
 ## Related guides
 

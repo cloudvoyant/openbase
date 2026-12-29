@@ -11,13 +11,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.ServiceResource = (*Service)(nil)
-
-func init() {
-	core.RegisterRemoteBindingsHandler("synthetic-service", func(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-		return core.PeerServiceBindings(remote.Name(), remote.Attr("url")), nil
-	})
-}
+var (
+	_ core.ServiceResource = (*Service)(nil)
+	_ core.Resource        = (*ServiceRef)(nil)
+)
 
 // ServiceArgs configures an offline synthetic ServiceResource component.
 type ServiceArgs struct {
@@ -49,6 +46,42 @@ func (s *Service) ServiceURL() pulumi.StringOutput { return s.URL }
 
 // ServiceVisibility returns the normalized 3-tier Visibility mode.
 func (s *Service) ServiceVisibility() core.Visibility { return s.visibility }
+
+// ServiceRef provides typed, linkable cross-stack access to a synthetic.Service exported in another stack's openbaseManifest.
+type ServiceRef struct {
+	pulumi.ResourceState
+
+	Name string
+	URL  pulumi.StringOutput
+}
+
+// LookupService resolves a linkable synthetic.Service by alias name from an openbase.LookupEnv ScopeRef.
+func LookupService(scope *core.ScopeRef, name string) *ServiceRef {
+	if scope == nil {
+		return nil
+	}
+	return &ServiceRef{
+		Name: name,
+		URL:  scope.ManifestAttr("synthetic-service", []string{name}, "url"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up synthetic service handle.
+func (r *ServiceRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "synthetic-service"}
+}
+
+// Link returns the <NAME>_URL binding descriptor for the looked-up synthetic service.
+func (r *ServiceRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name:       r.Name,
+		Kind:       "synthetic-service",
+		Attributes: map[string]pulumi.StringOutput{"url": r.URL},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(r.Name, r.URL), nil
+		},
+	}
+}
 
 // NewService registers a synthetic ServiceResource without cloud provider dependencies.
 func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pulumi.ResourceOption) (*Service, error) {

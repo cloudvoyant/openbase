@@ -49,7 +49,7 @@ flowchart TD
 ```
 
 - `libs/components/component.go` implements `LookupPlatform(ctx, stackRef...)`, `LookupShared(ctx, stackRef...)`, `LookupEnv(ctx, project, opts...)` (`WithEnv`, `WithStackRef`), and `SupportedEnvironments()`.
-- `libs/components/core/scope.go` implements `ScopeRef`, `ManifestAttr`, `ResolveParentAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RegisterRemoteGrantHandler`, `RegisterRemoteBindingsHandler`, `RecordStackExports`, `DefaultBranchFrom`, and `DefaultBranchStackRef`.
+- `libs/components/core/scope.go` implements `ScopeRef`, `ManifestAttr`, `ResolveParentAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RegisterRemoteGrantHandler`, `RecordStackExports`, `DefaultBranchFrom`, and `DefaultBranchStackRef`.
 - `AccountMeta.PublishLink`, `StatelessMeta.PublishLink`, and `StatefulMeta.PublishLink` publish each component's `LinkDescriptor` and update `openbaseManifest` on `ctx`.
 
 ### Data and Control Flow
@@ -86,7 +86,7 @@ db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 })
 // Cross-project lookup across separate repositories on the shared backend:
 premiseEnv, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv(cfg.Get("premiseEnv")))
-premiseAPI := premiseEnv.Resource("premise-api", core.WithRemoteKind("gcp-cloud-run"))
+premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 ```
 
 | Program | Stack(s) | Lookup Helpers | Default Parent Stack | Default `Database` `BranchConfig` | Default Storage `BranchConfig` |

@@ -124,6 +124,67 @@ func TestLookupEnv(t *testing.T) {
 	})
 }
 
+func TestTypedCrossStackLinkLookups(t *testing.T) {
+	t.Run("given typed LookupBucket and LookupCloudRunService refs from LookupShared and LookupEnv", func(t *testing.T) {
+		t.Run("when passing them into Links, then IAM grants and default Bindings resolve without global registries", func(t *testing.T) {
+			// Arrange.
+			mocks := newScopeMocks(false)
+			bucketCh := make(chan string, 1)
+			peerURLCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				platRef, err := openbase.LookupPlatform(ctx)
+				if err != nil {
+					return err
+				}
+				sharedRef, err := openbase.LookupShared(ctx)
+				if err != nil {
+					return err
+				}
+				premiseEnv, err := openbase.LookupEnv(ctx, "premise-io")
+				if err != nil {
+					return err
+				}
+				sharedAssets := gcp.LookupBucket(sharedRef, "shared-assets")
+				premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
+				resolved, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:          ctx,
+					ConsumerName: "difflab-preview-pr-9-web",
+					ConsumerMeta: core.ResourceMeta{
+						Name:          "web",
+						CanonicalName: "difflab-preview-pr-9-web",
+						Project:       "difflab",
+						Environment:   core.Environment("preview-pr-9"),
+					},
+					Environment: core.Environment("preview-pr-9"),
+					Subject: core.Subject{
+						Provider: "vercel",
+						Claims:   map[string]pulumi.StringOutput{"project_id": pulumi.String("prj_123").ToStringOutput()},
+					},
+					Brokers: []core.IdentityBroker{gcp.LookupAccount(platRef, "gcp").WIFBroker("vercel")},
+				}, []core.Resource{sharedAssets, premiseAPI})
+				if err != nil {
+					return err
+				}
+				resolved.Bindings.Env["STORAGE_BUCKET"].ApplyT(func(v string) string { bucketCh <- v; return v })
+				resolved.Bindings.Env["PREMISE_API_URL"].ApplyT(func(v string) string { peerURLCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab", "preview-pr-9", mocks))
+
+			// Assert.
+			requireNoErr(t, err)
+			if got := <-bucketCh; got != "cloudvoyant-openbase-storefront-shared-assets" {
+				t.Fatalf("STORAGE_BUCKET = %q", got)
+			}
+			if got := <-peerURLCh; got != "https://premise-api-dev.a.run.app" {
+				t.Fatalf("PREMISE_API_URL = %q", got)
+			}
+			mocks.assertCount(t, "gcp:storage/bucketIAMMember:BucketIAMMember", 1)
+		})
+	})
+}
+
 // Private helpers ------------------------------------------------------------
 
 func runVercelProjectAndPreviewSpec(t *testing.T) {
@@ -608,6 +669,13 @@ func mockSharedStackOutputs() resource.PropertyValue {
 					"kind": resource.NewStringProperty("gcp-bucket"),
 					"attributes": resource.NewObjectProperty(resource.PropertyMap{
 						"bucketName": resource.NewStringProperty("cloudvoyant-openbase-storefront-shared-assets"),
+						"bucketUrl":  resource.NewStringProperty("gs://cloudvoyant-openbase-storefront-shared-assets"),
+					}),
+				}),
+				"premise-api": resource.NewObjectProperty(resource.PropertyMap{
+					"kind": resource.NewStringProperty("gcp-cloud-run"),
+					"attributes": resource.NewObjectProperty(resource.PropertyMap{
+						"url": resource.NewStringProperty("https://premise-api-dev.a.run.app"),
 					}),
 				}),
 			}),

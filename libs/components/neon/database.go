@@ -14,11 +14,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatefulResource = (*Database)(nil)
-
-func init() {
-	core.RegisterRemoteBindingsHandler("neon-database", remoteDatabaseBindings)
-}
+var (
+	_ core.StatefulResource = (*Database)(nil)
+	_ core.Resource         = (*DatabaseRef)(nil)
+)
 
 // ErrProjectIDRequired reports a missing Project or ProjectID on DatabaseArgs.
 var ErrProjectIDRequired = errors.New("neon: project or projectId is required")
@@ -92,6 +91,60 @@ type Database struct {
 	DatabaseURL pulumi.StringOutput
 	// DirectURL is the secret direct unpooled PostgreSQL connection URL for schema migrations.
 	DirectURL pulumi.StringOutput
+}
+
+// DatabaseRef provides typed, linkable cross-stack access to a neon.Database exported in another stack's openbaseManifest.
+type DatabaseRef struct {
+	pulumi.ResourceState
+
+	Name        string
+	BranchID    pulumi.StringOutput
+	Host        pulumi.StringOutput
+	PoolerHost  pulumi.StringOutput
+	DatabaseURL pulumi.StringOutput
+	DirectURL   pulumi.StringOutput
+}
+
+// LookupDatabase resolves a linkable neon.Database by alias name from an openbase.LookupEnv ScopeRef.
+func LookupDatabase(scope *core.ScopeRef, name string) *DatabaseRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &DatabaseRef{
+		Name:        name,
+		BranchID:    scope.ManifestAttr("neon-database", alias, "branchId"),
+		Host:        scope.ManifestAttr("neon-database", alias, "host"),
+		PoolerHost:  scope.ManifestAttr("neon-database", alias, "poolerHost"),
+		DatabaseURL: pulumi.ToSecret(scope.ManifestAttr("neon-database", alias, "databaseUrl", "databaseUrl")).(pulumi.StringOutput),
+		DirectURL:   pulumi.ToSecret(scope.ManifestAttr("neon-database", alias, "directUrl", "directUrl")).(pulumi.StringOutput),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up database handle.
+func (r *DatabaseRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "neon-database", Stateful: true}
+}
+
+// Link returns the DATABASE_URL and DIRECT_URL secret bindings for the looked-up database.
+func (r *DatabaseRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "neon-database",
+		Attributes: map[string]pulumi.StringOutput{
+			"branchId":   r.BranchID,
+			"host":       r.Host,
+			"poolerHost": r.PoolerHost,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Secrets: map[string]pulumi.StringOutput{
+					"DATABASE_URL": r.DatabaseURL,
+					"DIRECT_URL":   r.DirectURL,
+				},
+			}, nil
+		},
+	}
 }
 
 // NewDatabase provisions a Neon PostgreSQL branch satisfying core.StatefulResource.
@@ -373,17 +426,6 @@ func buildDatabaseLink(meta core.ResourceMeta, res *Database) core.LinkDescripto
 			}, nil
 		},
 	}
-}
-
-func remoteDatabaseBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-	secrets := map[string]pulumi.StringOutput{}
-	if dbURL := remote.Attr("databaseUrl"); isSet(dbURL) {
-		secrets["DATABASE_URL"] = dbURL
-	}
-	if directURL := remote.Attr("directUrl"); isSet(directURL) {
-		secrets["DIRECT_URL"] = directURL
-	}
-	return core.LinkBindings{Secrets: secrets}, nil
 }
 
 func registerDatabaseOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Database) error {

@@ -24,11 +24,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatefulResource = (*BlobStore)(nil)
-
-func init() {
-	core.RegisterRemoteBindingsHandler("vercel-blob", remoteBlobBindings)
-}
+var (
+	_ core.StatefulResource = (*BlobStore)(nil)
+	_ core.Resource         = (*BlobStoreRef)(nil)
+)
 
 // BlobStoreArgs configures a per-environment Vercel BlobStore component with automatic token resolution and infra-level BranchConfig seeding.
 type BlobStoreArgs struct {
@@ -83,6 +82,59 @@ type BlobStore struct {
 	BlobBaseURL        pulumi.StringOutput
 	BlobReadWriteToken pulumi.StringOutput
 	SeedSourceToken    pulumi.StringOutput
+}
+
+// BlobStoreRef provides typed, linkable cross-stack access to a vercel.BlobStore exported in another stack's openbaseManifest.
+type BlobStoreRef struct {
+	pulumi.ResourceState
+
+	Name               string
+	StoreID            pulumi.StringOutput
+	BlobBaseURL        pulumi.StringOutput
+	BlobReadWriteToken pulumi.StringOutput
+}
+
+// LookupBlobStore resolves a linkable vercel.BlobStore by alias name from an openbase.LookupEnv ScopeRef.
+func LookupBlobStore(scope *core.ScopeRef, name string) *BlobStoreRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &BlobStoreRef{
+		Name:               name,
+		StoreID:            scope.ManifestAttr("vercel-blob", alias, "blobStoreId", "blobStoreId"),
+		BlobBaseURL:        scope.ManifestAttr("vercel-blob", alias, "blobBaseUrl"),
+		BlobReadWriteToken: pulumi.ToSecret(scope.ManifestAttr("vercel-blob", alias, "blobReadWriteToken")).(pulumi.StringOutput),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up BlobStore handle.
+func (r *BlobStoreRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "vercel-blob", Stateful: true}
+}
+
+// Link returns the BLOB_BASE_URL and BLOB_READ_WRITE_TOKEN bindings for the looked-up BlobStore.
+func (r *BlobStoreRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "vercel-blob",
+		Attributes: map[string]pulumi.StringOutput{
+			"storeId":            r.StoreID,
+			"blobStoreId":        r.StoreID,
+			"blobBaseUrl":        r.BlobBaseURL,
+			"blobReadWriteToken": r.BlobReadWriteToken,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"BLOB_BASE_URL": r.BlobBaseURL,
+				},
+				Secrets: map[string]pulumi.StringOutput{
+					"BLOB_READ_WRITE_TOKEN": r.BlobReadWriteToken,
+				},
+			}, nil
+		},
+	}
 }
 
 // NewBlobStore provisions a dedicated per-environment Vercel BlobStore satisfying core.StatefulResource.
@@ -535,17 +587,6 @@ func buildBlobLink(meta core.ResourceMeta, res *BlobStore) core.LinkDescriptor {
 			}, nil
 		},
 	}
-}
-
-func remoteBlobBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-	return core.LinkBindings{
-		Env: map[string]pulumi.StringOutput{
-			"BLOB_BASE_URL": remote.Attr("blobBaseUrl"),
-		},
-		Secrets: map[string]pulumi.StringOutput{
-			"BLOB_READ_WRITE_TOKEN": pulumi.ToSecret(remote.Attr("blobReadWriteToken")).(pulumi.StringOutput),
-		},
-	}, nil
 }
 
 func registerBlobOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *BlobStore) error {

@@ -83,21 +83,11 @@ func RecordStackExports(ctx *pulumi.Context, desc LinkDescriptor) {
 // RemoteGrantHandler binds IAM/access on a remote shared or platform resource referenced via ScopeRef.Resource(name).
 type RemoteGrantHandler func(grantCtx LinkGrantContext, remote *RemoteResource) error
 
-// RemoteBindingsHandler resolves default runtime Env/Secret bindings for a remote resource referenced via ScopeRef.Resource(name).
-type RemoteBindingsHandler func(grantCtx LinkGrantContext, remote *RemoteResource) (LinkBindings, error)
-
 // RegisterRemoteGrantHandler registers an access-grant handler for a remote resource kind (e.g. "gcp-bucket").
 func RegisterRemoteGrantHandler(kind string, fn RemoteGrantHandler) {
 	remoteGrantMu.Lock()
 	defer remoteGrantMu.Unlock()
 	remoteGrantHandlers[kind] = fn
-}
-
-// RegisterRemoteBindingsHandler registers a runtime bindings handler for a remote resource kind (e.g. "gcp-bucket").
-func RegisterRemoteBindingsHandler(kind string, fn RemoteBindingsHandler) {
-	remoteGrantMu.Lock()
-	defer remoteGrantMu.Unlock()
-	remoteBindingsHandlers[kind] = fn
 }
 
 // ResolveParentAttr reads attrKey for the named resource from a parent stack's openbaseManifest, falling back to fallbackTopKey.
@@ -312,9 +302,8 @@ var (
 	exportTrackersMu sync.Mutex
 	exportTrackers   = map[*pulumi.Context]*ctxExportTracker{}
 
-	remoteGrantMu          sync.RWMutex
-	remoteGrantHandlers    = map[string]RemoteGrantHandler{}
-	remoteBindingsHandlers = map[string]RemoteBindingsHandler{}
+	remoteGrantMu       sync.RWMutex
+	remoteGrantHandlers = map[string]RemoteGrantHandler{}
 )
 
 func firstNonEmpty(vals []string) string {
@@ -478,18 +467,6 @@ func (r *RemoteResource) remoteManifestLink() LinkDescriptor {
 			remoteGrantMu.RUnlock()
 			if fn == nil {
 				return nil
-			}
-			return fn(grantCtx, r)
-		},
-		Bindings: func(grantCtx LinkGrantContext) (LinkBindings, error) {
-			if r.kind == "" {
-				return LinkBindings{}, nil
-			}
-			remoteGrantMu.RLock()
-			fn := remoteBindingsHandlers[r.kind]
-			remoteGrantMu.RUnlock()
-			if fn == nil {
-				return LinkBindings{}, nil
 			}
 			return fn(grantCtx, r)
 		},

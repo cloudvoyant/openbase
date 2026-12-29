@@ -18,13 +18,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.ServiceResource = (*CloudRunService)(nil)
-
-func init() {
-	core.RegisterRemoteBindingsHandler("gcp-cloud-run", func(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-		return core.PeerServiceBindings(remote.Name(), remote.Attr("url")), nil
-	})
-}
+var (
+	_ core.ServiceResource = (*CloudRunService)(nil)
+	_ core.Resource        = (*CloudRunServiceRef)(nil)
+)
 
 const (
 	// VisibilityPublic allows unauthenticated internet invocations (allUsers roles/run.invoker).
@@ -113,6 +110,51 @@ func (s *CloudRunService) ServiceURL() pulumi.StringOutput { return s.URL }
 
 // ServiceVisibility returns the normalized 3-tier Visibility mode (public, internal, or private).
 func (s *CloudRunService) ServiceVisibility() core.Visibility { return s.visibility }
+
+// CloudRunServiceRef provides typed, linkable cross-stack access to a gcp.CloudRunService exported in another stack's openbaseManifest.
+type CloudRunServiceRef struct {
+	pulumi.ResourceState
+
+	Name                string
+	URL                 pulumi.StringOutput
+	RegionalURL         pulumi.StringOutput
+	ServiceAccountEmail pulumi.StringOutput
+}
+
+// LookupCloudRunService resolves a linkable gcp.CloudRunService by alias name from an openbase.LookupEnv ScopeRef.
+func LookupCloudRunService(scope *core.ScopeRef, name string) *CloudRunServiceRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &CloudRunServiceRef{
+		Name:                name,
+		URL:                 scope.ManifestAttr("gcp-cloud-run", alias, "url"),
+		RegionalURL:         scope.ManifestAttr("gcp-cloud-run", alias, "regionalUrl"),
+		ServiceAccountEmail: scope.ManifestAttr("gcp-cloud-run", alias, "serviceAccountEmail"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up Cloud Run service handle.
+func (r *CloudRunServiceRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "gcp-cloud-run"}
+}
+
+// Link returns the <NAME>_URL binding descriptor for the looked-up Cloud Run service.
+func (r *CloudRunServiceRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "gcp-cloud-run",
+		Attributes: map[string]pulumi.StringOutput{
+			"url":                 r.URL,
+			"regionalUrl":         r.RegionalURL,
+			"serviceAccountEmail": r.ServiceAccountEmail,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(r.Name, r.URL), nil
+		},
+	}
+}
 
 // NewCloudRunService provisions a Cloud Run v2 Service satisfying core.ServiceResource.
 func NewCloudRunService(

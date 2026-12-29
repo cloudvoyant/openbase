@@ -66,7 +66,7 @@ classDiagram
 - `environment.go` parses `shared`, `dev`, `stage`, `prod`, and `preview-<slug>` stacks and validates branch parents.
 - `resource.go` defines `Resource`, `StatelessResource`, `ServiceResource`, `StatefulResource`, `Visibility`, `ParseVisibility`, `BranchConfig`, `SeedLimits`, `ResolveBranchConfig`, `ResolveProject`, `RequireSharedStack`, and custom escape-hatch constructors (`core.NewCustomStateless` and `core.NewCustomStateful`).
 - `links.go` defines `Subject`, `PrincipalGrant`, `IdentityBroker`, `LinkGrantContext`, `LinkBindings`, `LinkResolution`, `ResolveLinks`, `MergeLinkBindings`, `EnvVarPrefix`, and `PeerServiceBindings`.
-- `scope.go` defines `ScopeRef`, `ManifestAttr`, `ResolveParentAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RegisterRemoteGrantHandler`, `RegisterRemoteBindingsHandler`, `ResolveStackReference`, `DefaultBranchFrom`, `DefaultBranchStackRef`, `RecordStackExports`, and `BuildManifestMap`.
+- `scope.go` defines `ScopeRef`, `ManifestAttr`, `ResolveParentAttr`, `ErrAmbiguousResource`, `RemoteResource`, `RegisterRemoteGrantHandler`, `ResolveStackReference`, `DefaultBranchFrom`, `DefaultBranchStackRef`, `RecordStackExports`, and `BuildManifestMap`.
 - `naming.go` and `domain.go` omit `env` when `Environment` is `shared` and enforce cloud length bounds with deterministic SHA-256 truncation suffixes.
 
 ### Data and Control Flow

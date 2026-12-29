@@ -22,11 +22,13 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatefulResource = (*Bucket)(nil)
+var (
+	_ core.StatefulResource = (*Bucket)(nil)
+	_ core.Resource         = (*BucketRef)(nil)
+)
 
 func init() {
 	core.RegisterRemoteGrantHandler("gcp-bucket", grantRemoteBucketAccess)
-	core.RegisterRemoteBindingsHandler("gcp-bucket", remoteBucketBindings)
 }
 
 // BucketCORSRule configures direct browser uploads or reads on a GCS bucket.
@@ -79,6 +81,59 @@ type Bucket struct {
 	SeedSource pulumi.StringOutput
 	BucketName pulumi.StringOutput
 	BucketURL  pulumi.StringOutput
+}
+
+// BucketRef provides typed, linkable cross-stack access to a gcp.Bucket exported in another stack's openbaseManifest.
+type BucketRef struct {
+	pulumi.ResourceState
+
+	Name       string
+	BucketName pulumi.StringOutput
+	BucketURL  pulumi.StringOutput
+	GCPProject pulumi.StringOutput
+}
+
+// LookupBucket resolves a linkable gcp.Bucket by alias name from an infra/shared or openbase.LookupEnv ScopeRef.
+func LookupBucket(scope *core.ScopeRef, name string) *BucketRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &BucketRef{
+		Name:       name,
+		BucketName: scope.ManifestAttr("gcp-bucket", alias, "bucketName"),
+		BucketURL:  scope.ManifestAttr("gcp-bucket", alias, "bucketUrl"),
+		GCPProject: scope.ManifestAttr("gcp-bucket", alias, "gcpProject"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up bucket handle.
+func (r *BucketRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "gcp-bucket", Stateful: true}
+}
+
+// Link returns the IAM grant and STORAGE_BUCKET / STORAGE_BUCKET_URL bindings for the looked-up bucket.
+func (r *BucketRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "gcp-bucket",
+		Attributes: map[string]pulumi.StringOutput{
+			"bucketName": r.BucketName,
+			"bucketUrl":  r.BucketURL,
+			"gcpProject": r.GCPProject,
+		},
+		GrantAccess: func(g core.LinkGrantContext) error {
+			return grantNamedBucketAccess(r.Name, r.BucketName, g)
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"STORAGE_BUCKET":     r.BucketName,
+					"STORAGE_BUCKET_URL": r.BucketURL,
+				},
+			}, nil
+		},
+	}
 }
 
 // NewBucket provisions a Google Cloud Storage Bucket satisfying core.StatefulResource.
@@ -333,14 +388,6 @@ func buildBucketLink(name string, meta core.ResourceMeta, spec BucketArgs, res *
 	}
 }
 
-func remoteBucketBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-	env := map[string]pulumi.StringOutput{
-		"STORAGE_BUCKET":     remote.Attr("bucketName"),
-		"STORAGE_BUCKET_URL": remote.Attr("bucketUrl"),
-	}
-	return core.LinkBindings{Env: env}, nil
-}
-
 func grantBucketAccess(name string, res *Bucket, g core.LinkGrantContext) error {
 	member, ok := g.Principals["gcp"]
 	if !ok || !isOutputSet(member) {
@@ -351,15 +398,15 @@ func grantBucketAccess(name string, res *Bucket, g core.LinkGrantContext) error 
 }
 
 func grantRemoteBucketAccess(g core.LinkGrantContext, remote *core.RemoteResource) error {
+	return grantNamedBucketAccess(remote.Name(), remote.Attr("bucketName"), g)
+}
+
+func grantNamedBucketAccess(resName string, bktName pulumi.StringOutput, g core.LinkGrantContext) error {
 	member, ok := g.Principals["gcp"]
-	if !ok || !isOutputSet(member) || g.Ctx == nil {
+	if !ok || !isOutputSet(member) || g.Ctx == nil || !isOutputSet(bktName) {
 		return nil
 	}
-	bktName := remote.Attr("bucketName")
-	if !isOutputSet(bktName) {
-		return nil
-	}
-	slug := core.BoundedName(remote.Name()+"-"+g.ConsumerName, 36)
+	slug := core.BoundedName(resName+"-"+g.ConsumerName, 36)
 	_, err := storage.NewBucketIAMMember(g.Ctx, slug+"-remote-admin", &storage.BucketIAMMemberArgs{
 		Bucket: bktName,
 		Role:   pulumi.String("roles/storage.objectAdmin"),

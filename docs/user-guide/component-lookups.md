@@ -87,13 +87,13 @@ billingEnv, err := openbase.LookupEnv(ctx, "billing-api",
 
 `LookupEnv` rejects invalid project identifiers (`core.ErrInvalidIdentifier`) and rejects `WithEnv("shared")` (`core.ErrInvalidEnvironment`; use `LookupShared` for shared stacks).
 
-## 5. Look up remote resources for `Links` (`scope.Resource`)
+## 5. Look up cross-stack resources for `Links` (`<pkg>.Lookup<Resource>`)
 
-To link a resource exported by `infra/shared` or by another project's environment stack resolved via `LookupEnv`, call `scope.Resource(name, core.WithRemoteKind(kind))`:
+To link a resource exported by `infra/shared` or by another project's environment stack resolved via `LookupEnv`, use the provider's typed lookup helper:
 
 ```go
-sharedAssets := shared.Resource("assets", core.WithRemoteKind("gcp-bucket"))
-premiseAPI := premiseEnv.Resource("premise-api", core.WithRemoteKind("gcp-cloud-run"))
+sharedAssets := gcp.LookupBucket(shared, "assets")
+premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 
 api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
 	Project: gcp.LookupProject(shared, "gcp"),
@@ -102,4 +102,4 @@ api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
 })
 ```
 
-`scope.Resource(...)` returns a `core.Resource` handle backed by the upstream `openbaseManifest`, so `core.ResolveLinks` automatically wires both least-privilege IAM permissions (`GrantAccess`) and default runtime environment variables (`STORAGE_BUCKET`, `PREMISE_API_URL`) via registered remote handlers. See [Linking Resources](./links.md) for full `Links`, `LinkBindings`, and `IdentityBroker` details.
+Typed lookups (`gcp.LookupBucket`, `gcp.LookupCloudRunService`, `vercel.LookupWebApp`, `vercel.LookupBlobStore`, `neon.LookupDatabase`, `kinde.LookupOidcApp`, `synthetic.LookupService`) return `core.Resource` refs backed by the upstream `openbaseManifest`, so `core.ResolveLinks` automatically wires both least-privilege IAM permissions (`GrantAccess`) and default runtime environment variables (`STORAGE_BUCKET`, `PREMISE_API_URL`). For untyped custom resources, `scope.Resource(name)` remains available. See [Linking Resources](./links.md) for full `Links`, `LinkBindings`, and `IdentityBroker` details.
