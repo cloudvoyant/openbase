@@ -32,7 +32,7 @@
 - Document every exported function, type, and struct field in handwritten Go packages with a short comment explaining its purpose and cloud-provider mapping.
 - Keep `libs/components/k8s` strictly cloud-agnostic: do not add GCP-, AWS-, or Azure-specific fields to `k8s` structs; wire cloud identity through `core.IdentityBroker` and generic Kubernetes primitives.
 - Group optional component `*Args` settings into nested config structs (e.g., `core.BranchConfig`, `k8s.AuthConfig`) and keep `*Args` minimal and convention-driven.
-- [Proposed] Keep component provisioning concise: inline straightforward resource creation inside cohesive functions rather than splitting every single resource into its own helper.
+- Write Pulumi component constructors (`New<Resource>`) linearly from top to bottom with direct SDK calls (`corev1.NewNamespace`, `apiextensions.NewCustomResource`, etc.) so every child resource is immediately visible without indirection; keep only non-trivial logic in private helpers.
 
 ### Pulumi
 
@@ -43,5 +43,5 @@
 - Co-locate fast offline `pulumi.WithMocks` integration and unit tests (`*_test.go`) beside each component package and keep standalone consumer E2E suites in `e2e/components`.
 - Make sure that every component module passes live against cloud sandboxes with `mise run e2e:live` (`//e2e/components:e2e:live`) before release. Skipped live suites do not count as passing validation.
 - Structure Go tests with inline nested `given`/`when`/`then` `t.Run` subtests separated by blank lines (never extracting leaf subtests into standalone `run*Spec` helper functions), explicit `Arrange`/`Act`/`Assert` sections, immutable shared fixtures hoisted to enclosing `given` scopes, fresh mocks and one `pulumi.RunErr` per `when` expanded into focused child `then` subtests whenever asserting multiple distinct outcomes, and redacted output artifacts under `e2e/outputs/components/`.
-- Keep one unified inline BDD `Test<Resource>` suite per resource file (separating only dedicated regression or contract-parity suites when justified), name subtests for timeless domain behavior rather than temporary migration or unification wording, and exclude `*_test.go` from `cyclop` in [.golangci.yml](./.golangci.yml) so nested BDD trees are not split across extra `Test*` functions.
+- Keep one unified inline BDD `Test<Resource>` suite per resource file (separating only dedicated regression or contract-parity suites when justified), name subtests for timeless domain behavior rather than temporary migration or unification wording, and exclude `*_test.go` from `gocognit` in [.golangci.yml](./.golangci.yml) so nested BDD trees are not split across extra `Test*` functions.
 - Emit paired structured JSONL (`.log`) and emoji-formatted pretty (`.pretty.log`) logs in E2E suites (matching Difflab's `LEVEL|timestamp: [logger] message` format) and assert structured debug/info log events in addition to HTTP/cloud assertions.
