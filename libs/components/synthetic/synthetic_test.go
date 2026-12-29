@@ -75,12 +75,7 @@ func TestSyntheticComponents(t *testing.T) {
 				t.Fatalf("granted = %v, want %v", granted, wantGrants)
 			}
 		})
-	})
-}
-
-func TestSyntheticUnifiedContracts(t *testing.T) {
-	t.Run("given synthetic.Storage and synthetic.Service using BranchConfig, Visibility, and LinkBindings", func(t *testing.T) {
-		t.Run("when linking branched storage and a private peer service, then default bindings resolve cleanly and Disabled clears BranchSource", func(t *testing.T) {
+		t.Run("when linking branched storage and a private peer service via BranchConfig and Visibility, then default bindings resolve cleanly and Disabled clears BranchSource", func(t *testing.T) {
 			// Arrange.
 			autoBucketCh := make(chan string, 1)
 			fallbackCh := make(chan string, 1)

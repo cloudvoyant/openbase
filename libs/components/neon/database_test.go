@@ -109,56 +109,7 @@ func TestNeonDatabase(t *testing.T) {
 			}
 		})
 
-		t.Run("when Project and ProjectID are omitted, then NewDatabase returns ErrProjectIDRequired", func(t *testing.T) {
-			// Arrange / Act.
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, e := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{})
-				return e
-			}, pulumi.WithMocks("storefront", "dev", newNeonMocks()))
-
-			// Assert.
-			if !errors.Is(err, neon.ErrProjectIDRequired) {
-				t.Fatalf("expected ErrProjectIDRequired, got %v", err)
-			}
-		})
-	})
-}
-
-func TestNeonProjectNamingAndBranchConfig(t *testing.T) {
-	t.Run("given neon.NewProject display name defaults and override", func(t *testing.T) {
-		t.Run("when NeonProjectName is omitted vs explicit, then new projects default to <project> and honor explicit override", func(t *testing.T) {
-			// Arrange.
-			defaultMocks := newNeonMocks()
-			overrideMocks := newNeonMocks()
-
-			// Act.
-			errDefault := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{OrgID: "org-test"})
-				return err
-			}, pulumi.WithMocks("difflab-io-shared", "shared", defaultMocks))
-
-			errOverride := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{
-					OrgID:           "org-test",
-					NeonProjectName: "difflab-custom-cluster",
-				})
-				return err
-			}, pulumi.WithMocks("difflab-io-shared", "shared", overrideMocks))
-
-			// Assert.
-			requireNeonNoErr(t, errDefault)
-			requireNeonNoErr(t, errOverride)
-			if got := defaultMocks.lastProjectName; got != "difflab-io" {
-				t.Fatalf("default neon project name = %q, want difflab-io", got)
-			}
-			if got := overrideMocks.lastProjectName; got != "difflab-custom-cluster" {
-				t.Fatalf("override neon project name = %q, want difflab-custom-cluster", got)
-			}
-		})
-	})
-
-	t.Run("given neon.NewDatabase with unified BranchConfig and LinkBindings", func(t *testing.T) {
-		t.Run("when Branch.Disabled is true on preview, then it creates a standalone root branch with Role and Database and emits DATABASE_URL/DIRECT_URL bindings", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true on preview, then it creates a standalone root branch with Role and Database and emits DATABASE_URL and DIRECT_URL bindings", func(t *testing.T) {
 			// Arrange.
 			mocks := newNeonMocks()
 			dbURLCh := make(chan string, 1)
@@ -220,6 +171,51 @@ func TestNeonProjectNamingAndBranchConfig(t *testing.T) {
 			requireNeonNoErr(t, err)
 			if got := mocks.lastParentBranchID; got != "br-analytics-dev" {
 				t.Fatalf("parentId = %q, want br-analytics-dev", got)
+			}
+		})
+
+		t.Run("when Project and ProjectID are omitted, then NewDatabase returns ErrProjectIDRequired", func(t *testing.T) {
+			// Arrange / Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, e := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{})
+				return e
+			}, pulumi.WithMocks("storefront", "dev", newNeonMocks()))
+
+			// Assert.
+			if !errors.Is(err, neon.ErrProjectIDRequired) {
+				t.Fatalf("expected ErrProjectIDRequired, got %v", err)
+			}
+		})
+	})
+
+	t.Run("given neon.NewProject display name defaults and override", func(t *testing.T) {
+		t.Run("when NeonProjectName is omitted vs explicit, then new projects default to <project> and honor explicit override", func(t *testing.T) {
+			// Arrange.
+			defaultMocks := newNeonMocks()
+			overrideMocks := newNeonMocks()
+
+			// Act.
+			errDefault := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{OrgID: "org-test"})
+				return err
+			}, pulumi.WithMocks("difflab-io-shared", "shared", defaultMocks))
+
+			errOverride := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := neon.NewProject(ctx, "db", &neon.ProjectArgs{
+					OrgID:           "org-test",
+					NeonProjectName: "difflab-custom-cluster",
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io-shared", "shared", overrideMocks))
+
+			// Assert.
+			requireNeonNoErr(t, errDefault)
+			requireNeonNoErr(t, errOverride)
+			if got := defaultMocks.lastProjectName; got != "difflab-io" {
+				t.Fatalf("default neon project name = %q, want difflab-io", got)
+			}
+			if got := overrideMocks.lastProjectName; got != "difflab-custom-cluster" {
+				t.Fatalf("override neon project name = %q, want difflab-custom-cluster", got)
 			}
 		})
 	})

@@ -56,11 +56,6 @@ func TestLinksAndTags(t *testing.T) {
 			require.Equal(t, "orders-preview-pr-7-api", <-grantedCh)
 			require.Equal(t, "db.internal", <-attrCh)
 		})
-	})
-}
-
-func TestLinkBindings(t *testing.T) {
-	t.Run("given linked resources advertising runtime env and secret Bindings", func(t *testing.T) {
 		t.Run("when linking duplicate kinds with caller overrides, then duplicate keys are name-prefixed and caller values win", func(t *testing.T) {
 			// Arrange.
 			primaryDBCh := make(chan string, 1)
@@ -145,9 +140,6 @@ func TestLinkBindings(t *testing.T) {
 			require.ErrorIs(t, err, core.ErrDuplicateLinkBinding)
 		})
 	})
-}
-
-func TestVisibilityAndBranchConfig(t *testing.T) {
 	t.Run("given core.Visibility parsing", func(t *testing.T) {
 		t.Run("when empty, public, internal, or private is passed, then ParseVisibility returns the normalized Visibility", func(t *testing.T) {
 			// Arrange / Act / Assert.
@@ -170,12 +162,12 @@ func TestVisibilityAndBranchConfig(t *testing.T) {
 		})
 	})
 
-	t.Run("given core.BranchConfig resolution across tiers and shims", func(t *testing.T) {
-		t.Run("when BranchConfig is nil on stage and preview, then provider defaults apply cleanly", func(t *testing.T) {
-			// Arrange.
-			dbDefaults := core.BranchDefaults{StageFromProd: true, PreviewFromDev: true}
-			bucketDefaults := core.BranchDefaults{StageFromProd: false, PreviewFromDev: true}
+	t.Run("given core.BranchConfig resolution across tiers", func(t *testing.T) {
+		// Arrange.
+		dbDefaults := core.BranchDefaults{StageFromProd: true, PreviewFromDev: true}
+		bucketDefaults := core.BranchDefaults{StageFromProd: false, PreviewFromDev: true}
 
+		t.Run("when BranchConfig is nil on stage and preview, then provider defaults apply cleanly", func(t *testing.T) {
 			// Act.
 			stageDB := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, core.LegacyBranchInputs{}, dbDefaults)
 			prevDB := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, core.LegacyBranchInputs{}, dbDefaults)
@@ -190,10 +182,6 @@ func TestVisibilityAndBranchConfig(t *testing.T) {
 		})
 
 		t.Run("when BranchConfig sets Disabled, StageFrom, PreviewFrom, or SeedLimits, then it overrides tier defaults", func(t *testing.T) {
-			// Arrange.
-			dbDefaults := core.BranchDefaults{StageFromProd: true, PreviewFromDev: true}
-			bucketDefaults := core.BranchDefaults{StageFromProd: false, PreviewFromDev: true}
-
 			// Act.
 			disabled := core.ResolveBranchConfig(nil, core.Environment("preview-pr-5"), "orders", &core.BranchConfig{
 				Disabled: true,
@@ -213,7 +201,7 @@ func TestVisibilityAndBranchConfig(t *testing.T) {
 			require.Equal(t, int64(128<<20), stageSeeded.MaxBytes)
 		})
 
-		t.Run("when CustomStateful uses BranchConfig vs Disabled, then BranchSource reflects the resolved lineage", func(t *testing.T) {
+		t.Run("when CustomStateful configures BranchConfig vs Disabled, then BranchSource reflects the resolved lineage", func(t *testing.T) {
 			// Arrange.
 			var branchedSrc, disabledSrc string
 
@@ -246,16 +234,15 @@ func TestVisibilityAndBranchConfig(t *testing.T) {
 			require.Empty(t, disabledSrc)
 		})
 	})
-}
 
-func TestResolveParentAttr(t *testing.T) {
-	t.Run("given a parent stack exporting multiple resources in openbaseManifest", func(t *testing.T) {
-		t.Run("when calling ResolveParentAttr by component name, then it returns the matching manifest entry and falls back to flat outputs for legacy stacks", func(t *testing.T) {
-			// Arrange.
+	t.Run("given parent stacks exporting openbaseManifest and legacy flat outputs", func(t *testing.T) {
+		// Arrange.
+		mocks := &parentManifestMocks{}
+
+		t.Run("when calling ResolveParentAttr across both stack formats", func(t *testing.T) {
+			// Act.
 			analyticsCh := make(chan string, 1)
 			legacyCh := make(chan string, 1)
-
-			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				multiSR, err := pulumi.NewStackReference(ctx, "multi-ref", &pulumi.StackReferenceArgs{
 					Name: pulumi.String("cloudvoyant/orders/dev"),
@@ -278,12 +265,20 @@ func TestResolveParentAttr(t *testing.T) {
 					return v
 				})
 				return nil
-			}, pulumi.WithMocks("orders", "preview-pr-42", &parentManifestMocks{}))
-
-			// Assert.
+			}, pulumi.WithMocks("orders", "preview-pr-42", mocks))
 			require.NoError(t, err)
-			require.Equal(t, "br-analytics-dev", <-analyticsCh)
-			require.Equal(t, "br-legacy-flat", <-legacyCh)
+			analyticsBranch := <-analyticsCh
+			legacyBranch := <-legacyCh
+
+			t.Run("then a multi-resource stack returns the matching openbaseManifest entry", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "br-analytics-dev", analyticsBranch)
+			})
+
+			t.Run("then a legacy stack falls back to the flat stack output", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "br-legacy-flat", legacyBranch)
+			})
 		})
 	})
 }

@@ -209,11 +209,6 @@ func TestVercelWebApp(t *testing.T) {
 			mocks.assertCount(t, "vercel:index/deployment:Deployment", 1)
 			mocks.assertCount(t, "vercel:index/alias:Alias", 1)
 		})
-	})
-}
-
-func TestVercelWebAppUnifiedContracts(t *testing.T) {
-	t.Run("given vercel.WebApp as core.ServiceResource with Visibility and LinkBindings", func(t *testing.T) {
 		t.Run("when Visibility is unset, internal, or invalid, then WebApp exposes normalized ServiceVisibility and rejects invalid values", func(t *testing.T) {
 			// Arrange.
 			var pubSvc, intSvc core.ServiceResource
@@ -258,7 +253,7 @@ func TestVercelWebAppUnifiedContracts(t *testing.T) {
 			}
 		})
 
-		t.Run("when linking a gcp.Bucket into vercel.WebApp on dev, then generic LinkBindings auto-wire STORAGE_BUCKET and STORAGE_BUCKET_URL", func(t *testing.T) {
+		t.Run("when linking a gcp.Bucket into vercel.WebApp on dev, then LinkBindings auto-wire STORAGE_BUCKET and STORAGE_BUCKET_URL", func(t *testing.T) {
 			// Arrange.
 			mocks := newVercelMocks()
 

@@ -123,12 +123,7 @@ func TestKindeOidcApp(t *testing.T) {
 				t.Fatalf("expected ErrOidcSourceRequired, got %v", errMissingOidcSrc)
 			}
 		})
-	})
-}
-
-func TestKindeOidcLinkBindings(t *testing.T) {
-	t.Run("given a kinde.OidcApp linked into a consumer", func(t *testing.T) {
-		t.Run("when resolving Links, then Bindings emit OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_REDIRECT_URL, and secret OIDC_CLIENT_SECRET", func(t *testing.T) {
+		t.Run("when linking an OidcApp into a consumer, then Bindings emit OIDC_ISSUER_URL, OIDC_CLIENT_ID, OIDC_REDIRECT_URL, and secret OIDC_CLIENT_SECRET", func(t *testing.T) {
 			// Arrange.
 			issuerCh := make(chan string, 1)
 			clientIDCh := make(chan string, 1)

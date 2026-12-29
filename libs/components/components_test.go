@@ -43,9 +43,7 @@ func TestComponentsComposition(t *testing.T) {
 			runMultiGCPAndRawPulumiSpec(t)
 		})
 	})
-}
 
-func TestLookupEnv(t *testing.T) {
 	t.Run("given cross-project openbase.LookupEnv calls across tiers", func(t *testing.T) {
 		t.Run("when resolving default target stacks for prod, stage, dev, and preview-*, then preview maps to dev and persistent tiers map 1:1", func(t *testing.T) {
 			// Arrange.
@@ -122,11 +120,9 @@ func TestLookupEnv(t *testing.T) {
 			}
 		})
 	})
-}
 
-func TestTypedCrossStackLinkLookups(t *testing.T) {
 	t.Run("given typed LookupBucket and LookupCloudRunService refs from LookupShared and LookupEnv", func(t *testing.T) {
-		t.Run("when passing them into Links, then IAM grants and default Bindings resolve without global registries", func(t *testing.T) {
+		t.Run("when passing them into Links, then IAM grants and default Bindings resolve across stacks", func(t *testing.T) {
 			// Arrange.
 			mocks := newScopeMocks(false)
 			bucketCh := make(chan string, 1)

@@ -142,12 +142,8 @@ func TestCloudRunService(t *testing.T) {
 		t.Run("when BaseDomain and multiple Domains are configured, then it names the service {project}-{envLabel} for NEG URL mask routing and creates all DomainMappings", func(t *testing.T) {
 			assertCloudRunBaseDomainAndMappings(t)
 		})
-	})
-}
 
-func TestCloudRunUnifiedContracts(t *testing.T) {
-	t.Run("given CloudRunService as core.ServiceResource with 3-tier Visibility and LinkBindings", func(t *testing.T) {
-		t.Run("when using VisibilityPrivate and deprecated VisibilityWorker, then both normalize to core.VisibilityPrivate with internal ingress", func(t *testing.T) {
+		t.Run("when Visibility is private or uses the deprecated VisibilityWorker alias, then ServiceVisibility resolves to private with internal-only ingress", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 			var privSvc, workerSvc core.ServiceResource
@@ -186,12 +182,8 @@ func TestCloudRunUnifiedContracts(t *testing.T) {
 				t.Fatalf("expected INGRESS_TRAFFIC_INTERNAL_ONLY, got %+v", svcRec.inputs["ingress"])
 			}
 		})
-	})
-}
 
-func TestCloudRunLinkBindings(t *testing.T) {
-	t.Run("given CloudRunService linked to a bucket and peer service", func(t *testing.T) {
-		t.Run("when resolving Links with caller overrides, then default env vars wire automatically while caller Env wins", func(t *testing.T) {
+		t.Run("when linking a bucket and peer service with caller Env overrides, then default LinkBindings wire automatically while caller Env wins", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 

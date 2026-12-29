@@ -107,7 +107,7 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 			require.Empty(t, <-seedSrcCh)
 		})
 
-		t.Run("when using unified BranchConfig Disabled and StageFrom with LinkBindings, then branching and STORAGE_* bindings honor the unified contract", func(t *testing.T) {
+		t.Run("when BranchConfig disables preview branching or seeds stage from prod with SeedLimits, then SeedSource and STORAGE_* link bindings match the configuration", func(t *testing.T) {
 			// Arrange.
 			mocks := &bucketTestMocks{}
 			bucketBindingCh := make(chan string, 1)
