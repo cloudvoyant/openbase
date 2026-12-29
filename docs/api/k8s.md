@@ -17,9 +17,10 @@ Vendor-neutral CNCF/Apache-2.0 Kubernetes primitives (`Cluster`, `Service`, `San
 
 ```go
 const (
-	VisibilityPublic   = core.VisibilityPublic
-	VisibilityInternal = core.VisibilityInternal
-	VisibilityPrivate  = core.VisibilityPrivate
+	VisibilityPublic        = core.VisibilityPublic
+	VisibilityAuthenticated = core.VisibilityAuthenticated
+	VisibilityInternal      = core.VisibilityInternal
+	VisibilityPrivate       = core.VisibilityPrivate
 
 	ProtocolHTTP = "http"
 	ProtocolH2C  = "h2c"
@@ -40,7 +41,8 @@ var (
 	ErrClusterRequired         = errors.New("k8s: cluster is required")
 	ErrImageRequired           = errors.New("k8s: container image is required")
 	ErrInvalidProtocol         = errors.New("k8s: invalid protocol (expected http or h2c)")
-	ErrInternalAuthRequired    = errors.New("k8s: internal visibility requires EdgeAuth or Cluster.InternalAuth")
+	ErrAuthRequired            = errors.New("k8s: authenticated visibility requires ServiceArgs.Auth")
+	ErrInternalAuthRequired    = errors.New("k8s: internal visibility requires Auth or Cluster.InternalAuth")
 	ErrCrossClusterPrivateLink = errors.New("k8s: cannot link private service across different clusters")
 )
 ```
@@ -72,7 +74,7 @@ Provisions an organization-level `core.AccountResource` (`openbase:k8s:Cluster`,
 | `TLSSecretName` | `pulumi.StringInput` | No | Pre-existing TLS Secret name in `GatewayNamespace`. |
 | `TLSClusterIssuer` | `string` | No | `cert-manager` `ClusterIssuer` name used to mint a wildcard `Certificate` when `TLSSecretName` is omitted. |
 | `EnableCertManager` | `*bool` | No | Controls `cert-manager` installation when `InstallAddons` is `true` (defaults to `TLSClusterIssuer != ""`). |
-| `InternalAuth` | `*EdgeAuthConfig` | No | Cluster-default Envoy Gateway `SecurityPolicy` configuration for `internal` and protected `preview-*` routes. |
+| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway `SecurityPolicy` configuration for `internal` and protected `preview-*` routes. |
 | `DefaultCPURequest` / `DefaultMemoryRequest` | `string` | No | Org-wide pod resource request defaults (`"100m"` / `"256Mi"`). |
 | `DefaultCPULimit` / `DefaultMemoryLimit` | `string` | No | Org-wide stack `LimitRange` defaults (`"1"` / `"1Gi"`). |
 | `EnableKnative` / `EnableAgentSandbox` | `*bool` | No | Records cluster Knative Serving and `agent-sandbox` availability (both default to `true`). |
@@ -80,21 +82,14 @@ Provisions an organization-level `core.AccountResource` (`openbase:k8s:Cluster`,
 | `WorkloadIdentityPool` / `GCPProjectNumber` | `pulumi.StringInput` | No | Optional GKE Workload Identity coordinates for direct keyless GCP `Links`. |
 | `ExtraLabels` | `map[string]string` | No | Extra Kubernetes labels applied to cluster resources. |
 
-### `EdgeAuthConfig`
+### `AuthConfig`
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `OIDCIssuerURL` | `pulumi.StringInput` | Internal/staff OIDC issuer URL (separate from customer app OIDC). |
-| `OIDCClientID` | `pulumi.StringInput` | Staff OIDC client ID. |
-| `OIDCClientSecret` | `pulumi.StringInput` | Staff OIDC client secret stored in a Kubernetes `Secret` (`client-secret`). |
-| `OIDCRedirectURL` | `pulumi.StringInput` | Optional fixed OAuth2 callback URL (e.g. `"https://auth.gcp.cloudvoyant.io/oauth2/callback"`) overriding `<externalUrl>/oauth2/callback` for IdPs such as Google Workspace that disallow wildcard redirect URIs. |
-| `OIDCCookieDomain` | `pulumi.StringInput` | Optional shared parent cookie domain (e.g. `"gcp.cloudvoyant.io"`) set on Envoy Gateway `spec.oidc.cookieDomain` so a single fixed callback host authenticates all subdomains. |
-| `JWTIssuerURL` | `pulumi.StringInput` | Optional M2M/CI Bearer JWT issuer URL. |
-| `JWTJWKSURI` | `pulumi.StringInput` | Optional remote JWKS URI override (defaults to `<JWTIssuerURL>/.well-known/jwks.json`). |
-| `JWTAudiences` | `[]string` | Accepted Bearer JWT audiences. |
-| `BypassHeaderName` | `string` | Header name checked by Envoy `apiKeyAuth` (defaults to `"x-openbase-protection-bypass"`). |
-| `BypassSecret` | `pulumi.StringInput` | Optional bypass secret; auto-generated via `pulumi-random` when omitted on `ClusterArgs.InternalAuth`. |
-| `PublicPaths` | `[]string` | Path prefixes (such as `"/healthz"`, `"/api/webhooks/"`) exempted from edge auth. |
+| `OIDC` | `*OIDCAuthConfig` | Browser OAuth2/OIDC login (`IssuerURL`, `ClientID`, `ClientSecret`, optional fixed `RedirectURL`, optional shared parent `CookieDomain`). |
+| `JWT` | `*JWTAuthConfig` | Bearer JWT validation via remote JWKS (`IssuerURL`, optional `JWKSURI` defaulting to `<IssuerURL>/.well-known/jwks.json`, `Audiences`). Works natively on HTTP/1.1 and gRPC (`h2c`). |
+| `Bypass` | `*BypassAuthConfig` | API-key header bypass for CI/smoke tests (`HeaderName` defaulting to `"x-openbase-protection-bypass"`, optional `Secret` auto-generated on `Cluster` when omitted). |
+| `PublicPaths` | `[]string` | Path prefixes (such as `"/healthz"`, `"/grpc.health.v1.Health/"`, `"/api/webhooks/"`) exempted from Gateway auth. |
 
 ---
 
@@ -116,8 +111,8 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `ProjectName` / `Repo` / `Environment` / `Kind` | `string` | No | Standard OpenBase metadata overrides (inferred from `ctx.Project()` / `ctx.Stack()`). |
 | `Port` | `int` | No | Container listening port (defaults to `8080`). |
 | `Protocol` | `string` | No | `"http"` (default; HTTP/1.1, SSE, WebSockets) or `"h2c"` (gRPC/ConnectRPC). |
-| `Visibility` | `core.Visibility` | No | `VisibilityPublic` (default), `VisibilityInternal`, or `VisibilityPrivate`. |
-| `EdgeAuth` | `*EdgeAuthConfig` | No | Per-service overrides/extensions merged on top of `Cluster.InternalAuth`. |
+| `Visibility` | `core.Visibility` | No | `VisibilityPublic` (default), `VisibilityAuthenticated`, `VisibilityInternal`, or `VisibilityPrivate`. |
+| `Auth` | `*AuthConfig` | No | Gateway `SecurityPolicy` configuration (required for `VisibilityAuthenticated`, isolated from `Cluster.InternalAuth`; optionally overrides `Cluster.InternalAuth` on `VisibilityInternal` and `preview-*`). |
 | `ProtectPreviews` | `*bool` | No | Auto-protects `preview-*` public services via Envoy `SecurityPolicy` (defaults to `true`). |
 | `Hostname` | `pulumi.StringInput` | No | Custom external hostname override (defaults to `core.EnvironmentDomain`). |
 | `MinScale` / `MaxScale` | `*int` / `int` | No | Replica bounds (`MinScale` defaults to `1` on `dev`/`stage`/`prod`, `0` on `preview-*`; `MaxScale` defaults to `10`). |

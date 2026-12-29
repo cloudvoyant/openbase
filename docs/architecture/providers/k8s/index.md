@@ -10,7 +10,7 @@ order: 5
 `libs/components/k8s` provides three vendor-neutral, commercially permissive (`Apache-2.0`) stateless primitives over `github.com/pulumi/pulumi-kubernetes/sdk/v4`:
 
 - [k8s.Cluster](./cluster.md) (`core.AccountResource`) — Platform cluster foundation in `infra/platform` owning the Kubernetes provider, `PublicGateway` and optional `InternalGateway`, wildcard TLS `Certificate`, cluster-default `InternalAuth`, org-wide `LimitRange` defaults, and optional controller add-on bootstrap.
-- [k8s.Service](./service.md) (`core.ServiceResource`) — Unified application compute primitive in `infra/env` supporting HTTP/1.1, WebSockets, SSE, and gRPC/ConnectRPC (`h2c`), 3-tier `Visibility` (`public`, `internal`, `private`), Envoy Gateway dual-rule `SecurityPolicy`, Knative Serving defaults (`minScale: 1` persistent, `minScale: 0` preview) with plain `Deployment` fallback, `AllowedProjects` cross-namespace `NetworkPolicy`, and cluster-aware `Links`.
+- [k8s.Service](./service.md) (`core.ServiceResource`) — Unified application compute primitive in `infra/env` supporting HTTP/1.1, WebSockets, SSE, and gRPC/ConnectRPC (`h2c`), 4-tier `Visibility` (`public`, `authenticated`, `internal`, `private`), Envoy Gateway `SecurityPolicy`, Knative Serving defaults (`minScale: 1` persistent, `minScale: 0` preview) with plain `Deployment` fallback, `AllowedProjects` cross-namespace `NetworkPolicy`, and cluster-aware `Links`.
 - [k8s.SandboxPool](./sandbox-pool.md) (`core.StatelessResource`) — Isolated agent execution namespace in `infra/env` bundling `kubernetes-sigs/agent-sandbox` `SandboxTemplate`, `ResourceQuota`, least-privilege RBAC, and egress-restricted `NetworkPolicy`.
 
 ## Architecture

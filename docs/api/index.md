@@ -9,12 +9,12 @@ Complete Go API reference for OpenBase (`github.com/cloudvoyant/openbase/libs/co
 
 ## Packages
 
-- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Cross-stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`), resource interfaces (`ServiceResource`), 3-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
+- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Cross-stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`), resource interfaces (`ServiceResource`), 4-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
 - [GCP (`libs/components/gcp`)](./gcp.md) — `Account`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
 - [Vercel (`libs/components/vercel`)](./vercel.md) — `Account`, `Project`, `WebApp`, `CDNConfig`, `BlobStore`.
 - [Neon (`libs/components/neon`)](./neon.md) — `Account`, `Project`, `Database`.
 - [Kinde (`libs/components/kinde`)](./kinde.md) — `Account`, `Project`, `OidcApp`, `EnvironmentCredentials`.
-- [Kubernetes (`libs/components/k8s`)](./k8s.md) — `Cluster`, `LookupCluster`, `Service`, `LookupService`, `SandboxPool`, `EdgeAuthConfig`, `Toleration`.
+- [Kubernetes (`libs/components/k8s`)](./k8s.md) — `Cluster`, `LookupCluster`, `Service`, `LookupService`, `SandboxPool`, `AuthConfig`, `Toleration`.
 - [Synthetic (`libs/components/synthetic`)](./synthetic.md) — Deterministic offline `Service` and `Storage` test doubles.
 
 ---
@@ -75,7 +75,7 @@ import "github.com/cloudvoyant/openbase/libs/components/core"
 | `AccountResource` | `OpenBaseAccount() AccountInfo`, `Link() LinkDescriptor` | Organization-level account foundations (`infra/platform`). |
 | `Resource` | `OpenBaseMeta() ResourceMeta`, `Link() LinkDescriptor` | Base contract for all project and environment resources. |
 | `StatelessResource` | Embeds `Resource` | Compute, routing, and OIDC resources without persistent state. |
-| `ServiceResource` | Embeds `StatelessResource`, `ServiceURL() pulumi.StringOutput`, `ServiceVisibility() Visibility` | Compute services exposing a URL and 3-tier `Visibility` (`public`, `internal`, `private`). |
+| `ServiceResource` | Embeds `StatelessResource`, `ServiceURL() pulumi.StringOutput`, `ServiceVisibility() Visibility` | Compute services exposing a URL and 4-tier `Visibility` (`public`, `authenticated`, `internal`, `private`). |
 | `StatefulResource` | Embeds `Resource`, `BranchSource() string` | Persistent data stores with protection and `BranchConfig` lifecycles. |
 | `IdentityBroker` | `BrokerProvider() string`, `ResolvePrincipal(ctx, meta, sub) (PrincipalGrant, error)` | Translates external OIDC workload subjects into federated cloud principals. |
 
@@ -85,15 +85,16 @@ import "github.com/cloudvoyant/openbase/libs/components/core"
 type Visibility string
 
 const (
-	VisibilityPublic   Visibility = "public"
-	VisibilityInternal Visibility = "internal"
-	VisibilityPrivate  Visibility = "private"
+	VisibilityPublic        Visibility = "public"
+	VisibilityAuthenticated Visibility = "authenticated"
+	VisibilityInternal      Visibility = "internal"
+	VisibilityPrivate       Visibility = "private"
 )
 
 func ParseVisibility(raw Visibility) (Visibility, error)
 ```
 
-Validates the 3-tier compute exposure contract across `gcp.CloudRunService`, `vercel.WebApp`, and `synthetic.Service` (empty defaults to `VisibilityPublic`; invalid values return `ErrInvalidVisibility`).
+Validates the 4-tier compute exposure contract across `k8s.Service`, `gcp.CloudRunService`, `vercel.WebApp`, and `synthetic.Service` (empty defaults to `VisibilityPublic`; invalid values return `ErrInvalidVisibility`).
 
 ### `LinkBindings` & `ResolveLinks`
 

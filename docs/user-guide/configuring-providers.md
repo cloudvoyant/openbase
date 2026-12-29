@@ -123,10 +123,12 @@ k8sCluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 	Org:        "acme",
 	Kubeconfig: cfg.RequireSecret("k8sKubeconfig"),
 	BaseDomain: pulumi.String("gcp.acme.io"),
-	InternalAuth: &k8s.EdgeAuthConfig{
-		OIDCIssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
-		OIDCClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
-		OIDCClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
+	InternalAuth: &k8s.AuthConfig{
+		OIDC: &k8s.OIDCAuthConfig{
+			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
+			ClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
+			ClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
+		},
 	},
 })
 ```

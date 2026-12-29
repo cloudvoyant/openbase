@@ -17,7 +17,7 @@ OpenBase (`github.com/cloudvoyant/openbase/libs/components`) is a Go Pulumi comp
 - Provision shared project assets once per repository (`shared`) and deploy isolated application stacks across `dev`, `stage`, `prod`, and `preview-<slug>` through `openbase.LookupShared` and cross-project `openbase.LookupEnv`.
 - Configure stateful data lineage uniformly with `core.BranchConfig` (`neon.Database` defaults to CoW `stage <- prod` and `preview-* <- dev`; object stores default to eager `preview-* <- dev` seeding).
 - Grant least-privilege IAM and OIDC permissions and wire default runtime `Env`/`Secrets` bindings through `Links` (`core.LinkDescriptor.Bindings`), with explicit caller `Env` and `Secrets` always overriding defaults.
-- Expose compute services through one shared `core.ServiceResource` and 3-tier `core.Visibility` (`public` | `internal` | `private`) contract.
+- Expose compute services through one shared `core.ServiceResource` and 4-tier `core.Visibility` (`public` | `authenticated` | `internal` | `private`) contract.
 
 ### Non-Functional
 

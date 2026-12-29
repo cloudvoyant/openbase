@@ -15,7 +15,7 @@ flowchart LR
 
   subgraph Env["infra/env (dev, stage, prod, preview-*)"]
     AutoNS["Auto Stack-Root Namespace\n<project>-<env> + LimitRange + RBAC"]
-    Svc["k8s.NewService\nKnative ksvc (or Deployment)\npublic | internal | private\nAllowedProjects + Links"]
+    Svc["k8s.NewService\nKnative ksvc (or Deployment)\npublic | authenticated | internal | private\nAllowedProjects + Links"]
     Pool["k8s.NewSandboxPool\nIsolated Sandbox Namespace\nSandboxTemplate + Quota + Egress NetworkPolicy"]
   end
 
@@ -36,16 +36,22 @@ cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 	TLSClusterIssuer:     "letsencrypt-dns",
 	DefaultCPURequest:    "100m",
 	DefaultMemoryRequest: "256Mi",
-	InternalAuth: &k8s.EdgeAuthConfig{
-		OIDCIssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
-		OIDCClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
-		OIDCClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
-		BypassHeaderName: "x-openbase-protection-bypass",
+	InternalAuth: &k8s.AuthConfig{
+		OIDC: &k8s.OIDCAuthConfig{
+			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
+			ClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
+			ClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
+			RedirectURL:  pulumi.String("https://auth.gcp.cloudvoyant.io/oauth2/callback"),
+			CookieDomain: pulumi.String("gcp.cloudvoyant.io"),
+		},
+		Bypass: &k8s.BypassAuthConfig{
+			HeaderName: "x-openbase-protection-bypass",
+		},
 	},
 })
 ```
 
-- **Bypass secret:** If `InternalAuth.BypassSecret` is omitted, OpenBase generates a persistent 32-character secret via `pulumi-random` and exports it as `protectionBypassSecret` in `openbaseManifest`.
+- **Bypass secret:** If `InternalAuth.Bypass.Secret` is omitted, OpenBase generates a persistent 32-character secret via `pulumi-random` and exports it as `protectionBypassSecret` in `openbaseManifest`.
 - **Optional add-on bootstrap:** Set `InstallAddons: true` to install pinned Apache-2.0 Envoy Gateway, `cert-manager`, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox` manifests directly through Pulumi. Leave `false` (default) when cluster controllers are managed separately.
 
 ## 2. Deploy application services (`k8s.NewService`)
@@ -60,7 +66,7 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 	Visibility:    k8s.VisibilityPublic,
 	CPURequest:    "200m",
 	MemoryRequest: "512Mi",
-	EdgeAuth: &k8s.EdgeAuthConfig{
+	Auth: &k8s.AuthConfig{
 		PublicPaths: []string{"/api/webhooks/", "/healthz"},
 	},
 	Links: []core.Resource{db, artifacts, auth, premiseAPI},
@@ -70,20 +76,39 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 })
 ```
 
-### Visibility and Envoy Gateway edge protection
+### Visibility and Envoy Gateway protection
 
-| Visibility | Gateway attachment | Edge auth | Cluster-local DNS |
+| Visibility | Gateway attachment | Gateway auth | Cluster-local DNS |
 | --- | --- | --- | --- |
 | `k8s.VisibilityPublic` | `PublicGateway` | None on `dev`/`stage`/`prod`; auto-protected on `preview-*` (`ProtectPreviews: true` default) | Available via `Links` |
-| `k8s.VisibilityInternal` | `InternalGateway` (or shared `PublicGateway`) | Mandatory Envoy `SecurityPolicy` (fails closed with `ErrInternalAuthRequired` if unconfigured) | Available via `Links` |
+| `k8s.VisibilityAuthenticated` | `PublicGateway` | Mandatory explicit `ServiceArgs.Auth` (such as Kinde `JWT` on HTTP/1.1 or gRPC `h2c`; fails closed with `ErrAuthRequired`; never inherits staff `Cluster.InternalAuth`) | Available via `Links` |
+| `k8s.VisibilityInternal` | `InternalGateway` (or shared `PublicGateway`) | Mandatory Envoy `SecurityPolicy` inheriting `Cluster.InternalAuth` (fails closed with `ErrInternalAuthRequired` if unconfigured) | Available via `Links` |
 | `k8s.VisibilityPrivate` | None (zero `HTTPRoute`) | Ingress `NetworkPolicy` only | Primary `URL` and `Links` target |
 
-When edge auth is active, OpenBase emits ordered `HTTPRoute` rules targeting separate Envoy Gateway `SecurityPolicy` resources:
+For public gRPC or API services that require end-user or CLI Bearer JWT validation (for example Kinde) at the Gateway, use `VisibilityAuthenticated` with `Auth.JWT`:
 
-1. **`PublicPaths` rules** (for example `/healthz`, `/api/webhooks/`): pass directly to the backend without edge auth.
-2. **`bypass` rule**: matches `x-openbase-protection-bypass` header via `apiKeyAuth` validated against a namespace-scoped Kubernetes `Secret` (for local scripts and CI E2E).
-3. **`jwt` rule** (when `JWTIssuerURL` is configured): matches `Authorization: Bearer <token>` validated against remote JWKS.
-4. **`browser` rule**: enforces staff `oidc` login (or falls back to fail-closed `apiKeyAuth`/`jwt` when OIDC is omitted).
+```go
+grpcAPI, err := k8s.NewService(ctx, "grpc-api", &k8s.ServiceArgs{
+	Cluster:    k8s.LookupCluster(plat, "k8s"),
+	Image:      pulumi.String(cfg.Require("grpcImage")),
+	Protocol:   k8s.ProtocolH2C,
+	Visibility: k8s.VisibilityAuthenticated,
+	Auth: &k8s.AuthConfig{
+		JWT: &k8s.JWTAuthConfig{
+			IssuerURL: kindeApp.IssuerURL,
+			Audiences: []string{"https://api.difflab.io"},
+		},
+		PublicPaths: []string{"/grpc.health.v1.Health/"},
+	},
+})
+```
+
+When Gateway auth is active, OpenBase emits ordered `HTTPRoute` rules targeting Envoy Gateway `SecurityPolicy` resources:
+
+1. **`PublicPaths` rules** (for example `/healthz`, `/grpc.health.v1.Health/`, `/api/webhooks/`): pass directly to the backend without Gateway auth.
+2. **`bypass` rule** (when `Bypass` is configured): matches `x-openbase-protection-bypass` header via `apiKeyAuth` validated against a namespace-scoped Kubernetes `Secret`.
+3. **`jwt` rule** (when `JWT` is configured): validates `Authorization: Bearer <token>` against remote JWKS (for JWT-only services without `OIDC`, `jwt` is the catch-all `/` rule so missing or invalid tokens return `401` with zero `302` browser redirects).
+4. **`browser` rule** (when `OIDC` is configured): enforces browser OIDC login.
 
 ### Knative Serving defaults and `Deployment` fallback
 

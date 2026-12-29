@@ -139,10 +139,12 @@ func TestClusterUnit(t *testing.T) {
 					BaseDomain:               pulumi.String("gcp.cloudvoyant.io"),
 					InternalGatewayClassName: "eg-internal",
 					TLSClusterIssuer:         "letsencrypt-dns",
-					InternalAuth: &k8s.EdgeAuthConfig{
-						OIDCIssuerURL:    pulumi.String("https://accounts.google.com"),
-						OIDCClientID:     pulumi.String("staff-client"),
-						OIDCClientSecret: pulumi.String("staff-secret"),
+					InternalAuth: &k8s.AuthConfig{
+						OIDC: &k8s.OIDCAuthConfig{
+							IssuerURL:    pulumi.String("https://accounts.google.com"),
+							ClientID:     pulumi.String("staff-client"),
+							ClientSecret: pulumi.String("staff-secret"),
+						},
 					},
 				})
 				return err
@@ -195,16 +197,22 @@ func ensurePlatformStack(t *testing.T, h *kindHarness) {
 				DefaultMemoryRequest: "64Mi",
 				DefaultCPULimit:      "500m",
 				DefaultMemoryLimit:   "256Mi",
-				InternalAuth: &k8s.EdgeAuthConfig{
-					OIDCIssuerURL:    pulumi.String(kindOIDCIssuer),
-					OIDCClientID:     pulumi.String("openbase-staff-client"),
-					OIDCClientSecret: pulumi.String("openbase-staff-secret"),
-					OIDCRedirectURL:  pulumi.String(kindOIDCRedirect),
-					OIDCCookieDomain: pulumi.String(kindCookieDomain),
-					JWTIssuerURL:     pulumi.String(kindJWTIssuer),
-					JWTAudiences:     []string{"openbase-e2e"},
-					BypassHeaderName: k8s.DefaultBypassHeaderName,
-					BypassSecret:     pulumi.String(kindBypassSecret),
+				InternalAuth: &k8s.AuthConfig{
+					OIDC: &k8s.OIDCAuthConfig{
+						IssuerURL:    pulumi.String(kindOIDCIssuer),
+						ClientID:     pulumi.String("openbase-staff-client"),
+						ClientSecret: pulumi.String("openbase-staff-secret"),
+						RedirectURL:  pulumi.String(kindOIDCRedirect),
+						CookieDomain: pulumi.String(kindCookieDomain),
+					},
+					JWT: &k8s.JWTAuthConfig{
+						IssuerURL: pulumi.String(kindJWTIssuer),
+						Audiences: []string{"openbase-e2e"},
+					},
+					Bypass: &k8s.BypassAuthConfig{
+						HeaderName: k8s.DefaultBypassHeaderName,
+						Secret:     pulumi.String(kindBypassSecret),
+					},
 				},
 			})
 			if err != nil {

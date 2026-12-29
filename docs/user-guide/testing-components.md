@@ -61,7 +61,7 @@ mise run e2e:offline
 `libs/components/k8s/*_test.go` places live local `kind` integration tests at the top of each resource test file (`cluster_test.go`, `service_test.go`, `sandbox_pool_test.go`) above minimal security/robustness unit tests. Running `mise run test` (or `go test -v ./libs/components/k8s`) boots one shared disposable `kind` cluster running Calico CNI, Envoy Gateway, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox`, and runs inline Pulumi Automation API stacks directly against the public `k8s` API:
 
 - `TestClusterIntegration`: `openbase-gateway` Namespace, Accepted `PublicGateway`, un-tainted `LookupCluster` (`clusterId`, `baseDomain`, `OIDCRedirectURL`, `OIDCCookieDomain`), secret `protectionBypassSecret`, and multi-cluster aliases.
-- `TestServiceIntegration`: memoized stack-root Namespace/`LimitRange`/RBAC, Envoy Gateway `302` OIDC (fixed `OIDCRedirectURL` + `cookieDomain`) / `401` invalid bypass vs `200` valid bypass, RS256 Bearer JWT, and `PublicPaths`, `preview-*` auto-protection & `minScale=0` wake-up, `VisibilityPrivate`, `DisableKnative` plain `Deployment`, `Protocol: "h2c"`, the 5-case cross-project linking matrix, and cross-cluster `Links` (`ErrCrossClusterPrivateLink`).
+- `TestServiceIntegration`: memoized stack-root Namespace/`LimitRange`/RBAC, Envoy Gateway `302` OIDC (fixed `OIDCRedirectURL` + `cookieDomain`) / `401` invalid bypass vs `200` valid bypass, RS256 Bearer JWT, and `PublicPaths`, `preview-*` auto-protection & `minScale=0` wake-up, `VisibilityAuthenticated` (`h2c` + RS256 JWKS JWT returning `401` unauth/invalid vs `200` valid/`PublicPaths`), `VisibilityPrivate`, `DisableKnative` plain `Deployment`, `Protocol: "h2c"`, the 5-case cross-project linking matrix, and cross-cluster `Links` (`ErrCrossClusterPrivateLink`).
 - `TestSandboxPoolIntegration`: isolated sandbox Namespace + `SandboxTemplate` + `SANDBOX_*` `Links`, live `Sandbox` execution, `169.254.169.254` and internal namespace egress timeouts, `kubectl auth can-i` secret denial, and `ResourceQuota` cap enforcement.
 
 Pass `OPENBASE_KIND_REUSE=1` (paired with `OPENBASE_KIND_KEEP=1`) locally to reuse a warm `kind` cluster across repeated runs (~60–90s), or pass `--fast` to skip `"kind"`-labeled tests (~2s).
@@ -80,3 +80,5 @@ mise run e2e:live     # All live cloud suites
 ```
 
 Pass `--keep` (`mise run e2e gcp --keep`) to retain stacks for debugging, and clean them up afterward with `mise run e2e:cleanup`.
+
+> **TODO (`CLO-293` live GKE E2E):** Once `e2e/components/gcp_gke_test.go` lands against live GKE (`cloudvoyant-openbase`), add an end-to-end live check verifying a public HTTPS/gRPC (`Protocol: k8s.ProtocolH2C`, `Visibility: k8s.VisibilityAuthenticated`) service authenticated against a real `kinde.NewOidcApp` JWKS issuer (proving missing/invalid Bearer JWT → `401`, real Kinde M2M/user JWT → `200`, and `PublicPaths` → `200` over public TLS).

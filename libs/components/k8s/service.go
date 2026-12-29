@@ -29,7 +29,9 @@ var (
 const (
 	// VisibilityPublic exposes the service externally through PublicGateway (auto-protecting preview-* unless disabled).
 	VisibilityPublic = core.VisibilityPublic
-	// VisibilityInternal exposes the service strictly behind an Envoy Gateway SecurityPolicy (fails closed if unconfigured).
+	// VisibilityAuthenticated exposes the service at a public URL on PublicGateway behind required service-level Auth (fails closed if Auth is omitted).
+	VisibilityAuthenticated = core.VisibilityAuthenticated
+	// VisibilityInternal exposes the service strictly behind an Envoy Gateway SecurityPolicy (inherits Cluster.InternalAuth; fails closed if unconfigured).
 	VisibilityInternal = core.VisibilityInternal
 	// VisibilityPrivate keeps the service strictly cluster-local with zero HTTPRoute and ingress NetworkPolicy.
 	VisibilityPrivate = core.VisibilityPrivate
@@ -45,8 +47,10 @@ var (
 	ErrImageRequired = errors.New("k8s: container image is required")
 	// ErrInvalidProtocol reports an unsupported protocol on ServiceArgs (expected "http" or "h2c").
 	ErrInvalidProtocol = errors.New("k8s: invalid protocol (expected http or h2c)")
-	// ErrInternalAuthRequired reports VisibilityInternal without EdgeAuth or Cluster.InternalAuth configured.
-	ErrInternalAuthRequired = errors.New("k8s: internal visibility requires EdgeAuth or Cluster.InternalAuth")
+	// ErrAuthRequired reports VisibilityAuthenticated without an explicit ServiceArgs.Auth provider configured.
+	ErrAuthRequired = errors.New("k8s: authenticated visibility requires ServiceArgs.Auth")
+	// ErrInternalAuthRequired reports VisibilityInternal without Auth or Cluster.InternalAuth configured.
+	ErrInternalAuthRequired = errors.New("k8s: internal visibility requires Auth or Cluster.InternalAuth")
 	// ErrCrossClusterPrivateLink reports linking a VisibilityPrivate service from a consumer running on a different cluster.
 	ErrCrossClusterPrivateLink = errors.New("k8s: cannot link private service across different clusters")
 )
@@ -73,11 +77,11 @@ type ServiceArgs struct {
 	Port int
 	// Protocol selects "http" (default, HTTP/1.1, SSE, WebSockets) or "h2c" (gRPC/ConnectRPC).
 	Protocol string
-	// Visibility selects 3-tier exposure: VisibilityPublic (default), VisibilityInternal, or VisibilityPrivate.
+	// Visibility selects 4-tier exposure: VisibilityPublic (default), VisibilityAuthenticated, VisibilityInternal, or VisibilityPrivate.
 	Visibility core.Visibility
-	// EdgeAuth optionally overrides or extends Cluster.InternalAuth for internal or protected preview services.
-	EdgeAuth *EdgeAuthConfig
-	// ProtectPreviews controls automatic Envoy Gateway edge protection on preview-* public services (defaults to true).
+	// Auth configures Envoy Gateway SecurityPolicy authentication (required for VisibilityAuthenticated; optionally overrides Cluster.InternalAuth on VisibilityInternal and preview-*).
+	Auth *AuthConfig
+	// ProtectPreviews controls automatic Envoy Gateway protection on preview-* public services (defaults to true).
 	ProtectPreviews *bool
 	// Hostname optionally overrides the external Gateway hostname (defaults to core.EnvironmentDomain).
 	Hostname pulumi.StringInput
@@ -417,21 +421,33 @@ func provisionService(
 }
 
 func resolveServiceEdgeAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) (resolvedEdgeAuth, error) {
+	if spec.Visibility == VisibilityAuthenticated {
+		return resolveAuthenticatedServiceAuth(spec.Auth)
+	}
 	if !serviceRequiresEdgeAuth(meta, spec) {
 		return resolvedEdgeAuth{}, nil
 	}
-	svcHasAuth := edgeAuthHasProvider(spec.EdgeAuth)
+	svcHasAuth := edgeAuthHasProvider(spec.Auth)
 	if !svcHasAuth && clusterData.hasInternalAuthKnown && !clusterData.hasInternalAuth {
 		if spec.Visibility == VisibilityInternal {
 			return resolvedEdgeAuth{}, ErrInternalAuthRequired
 		}
 		return resolvedEdgeAuth{}, nil
 	}
-	out := mergeEdgeAuth(spec.EdgeAuth, clusterData)
+	out := mergeEdgeAuth(spec.Auth, clusterData)
 	out.active = true
 	if spec.Visibility == VisibilityInternal && !svcHasAuth && !clusterData.hasInternalAuthKnown {
 		out.bypassSecret = enforceRemoteInternalAuth(clusterData.hasInternalAuthOut, out.bypassSecret)
 	}
+	return out, nil
+}
+
+func resolveAuthenticatedServiceAuth(cfg *AuthConfig) (resolvedEdgeAuth, error) {
+	if !edgeAuthHasProvider(cfg) {
+		return resolvedEdgeAuth{}, ErrAuthRequired
+	}
+	out := buildExplicitAuth(cfg)
+	out.active = true
 	return out, nil
 }
 
@@ -442,14 +458,36 @@ func serviceRequiresEdgeAuth(meta core.ResourceMeta, spec ServiceArgs) bool {
 	return spec.Visibility == VisibilityPublic && meta.Environment.IsPreview() && boolPtrOrDefault(spec.ProtectPreviews, true)
 }
 
-func edgeAuthHasProvider(cfg *EdgeAuthConfig) bool {
+func edgeAuthHasProvider(cfg *AuthConfig) bool {
 	if cfg == nil {
 		return false
 	}
-	return cfg.OIDCIssuerURL != nil || cfg.JWTIssuerURL != nil || cfg.BypassSecret != nil
+	hasOIDC := cfg.OIDC != nil && cfg.OIDC.IssuerURL != nil
+	hasJWT := cfg.JWT != nil && cfg.JWT.IssuerURL != nil
+	hasBypass := cfg.Bypass != nil && cfg.Bypass.Secret != nil
+	return hasOIDC || hasJWT || hasBypass
 }
 
-func mergeEdgeAuth(override *EdgeAuthConfig, clusterData k8sClusterData) resolvedEdgeAuth {
+func buildExplicitAuth(cfg *AuthConfig) resolvedEdgeAuth {
+	empty := pulumi.String("").ToStringOutput()
+	out := resolvedEdgeAuth{
+		bypassHeader:     pulumi.String(DefaultBypassHeaderName).ToStringOutput(),
+		bypassSecret:     empty,
+		oidcIssuerURL:    empty,
+		oidcClientID:     empty,
+		oidcClientSecret: empty,
+		oidcRedirectURL:  empty,
+		oidcCookieDomain: empty,
+		jwtIssuerURL:     empty,
+		jwtJWKSURI:       empty,
+		jwtAudiences:     empty,
+		publicPaths:      empty,
+	}
+	applyEdgeAuthOverrides(&out, cfg)
+	return out
+}
+
+func mergeEdgeAuth(override *AuthConfig, clusterData k8sClusterData) resolvedEdgeAuth {
 	out := resolvedEdgeAuth{
 		bypassHeader:     nonEmptyOutputOr(clusterData.bypassHeader, DefaultBypassHeaderName),
 		bypassSecret:     clusterData.bypassSecret,
@@ -474,46 +512,66 @@ func mergeEdgeAuth(override *EdgeAuthConfig, clusterData k8sClusterData) resolve
 	return out
 }
 
-func applyEdgeAuthOverrides(out *resolvedEdgeAuth, override *EdgeAuthConfig) {
-	if override.BypassHeaderName != "" {
-		out.bypassHeader = pulumi.String(override.BypassHeaderName).ToStringOutput()
+func applyEdgeAuthOverrides(out *resolvedEdgeAuth, override *AuthConfig) {
+	if override == nil {
+		return
 	}
-	if override.BypassSecret != nil {
-		out.bypassSecret = pulumi.ToSecret(override.BypassSecret.ToStringOutput()).(pulumi.StringOutput)
-		out.hasBypassStatic = true
-	}
-	applyOIDCEdgeAuthOverrides(out, override)
-	if override.JWTIssuerURL != nil {
-		out.jwtIssuerURL = override.JWTIssuerURL.ToStringOutput()
-		out.jwtJWKSURI = resolveJWKSURI(override.JWTIssuerURL, override.JWTJWKSURI)
-		out.hasJWTStatic = true
-	} else if override.JWTJWKSURI != nil {
-		out.jwtJWKSURI = override.JWTJWKSURI.ToStringOutput()
-	}
-	if len(override.JWTAudiences) > 0 {
-		out.jwtAudiences = pulumi.String(strings.Join(override.JWTAudiences, ",")).ToStringOutput()
-	}
+	applyBypassAuthOverrides(out, override.Bypass)
+	applyOIDCEdgeAuthOverrides(out, override.OIDC)
+	applyJWTAuthOverrides(out, override.JWT)
 	if len(override.PublicPaths) > 0 {
 		out.publicPaths = mergeCSVOutputs(out.publicPaths, override.PublicPaths)
 	}
 }
 
-func applyOIDCEdgeAuthOverrides(out *resolvedEdgeAuth, override *EdgeAuthConfig) {
-	if override.OIDCIssuerURL != nil {
-		out.oidcIssuerURL = override.OIDCIssuerURL.ToStringOutput()
+func applyBypassAuthOverrides(out *resolvedEdgeAuth, bypass *BypassAuthConfig) {
+	if bypass == nil {
+		return
+	}
+	if bypass.HeaderName != "" {
+		out.bypassHeader = pulumi.String(bypass.HeaderName).ToStringOutput()
+	}
+	if bypass.Secret != nil {
+		out.bypassSecret = pulumi.ToSecret(bypass.Secret.ToStringOutput()).(pulumi.StringOutput)
+		out.hasBypassStatic = true
+	}
+}
+
+func applyJWTAuthOverrides(out *resolvedEdgeAuth, jwt *JWTAuthConfig) {
+	if jwt == nil {
+		return
+	}
+	if jwt.IssuerURL != nil {
+		out.jwtIssuerURL = jwt.IssuerURL.ToStringOutput()
+		out.jwtJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
+		out.hasJWTStatic = true
+	} else if jwt.JWKSURI != nil {
+		out.jwtJWKSURI = jwt.JWKSURI.ToStringOutput()
+	}
+	if len(jwt.Audiences) > 0 {
+		out.jwtAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
+	}
+}
+
+func applyOIDCEdgeAuthOverrides(out *resolvedEdgeAuth, oidc *OIDCAuthConfig) {
+	if oidc == nil {
+		return
+	}
+	if oidc.IssuerURL != nil {
+		out.oidcIssuerURL = oidc.IssuerURL.ToStringOutput()
 		out.hasOIDCStatic = true
 	}
-	if override.OIDCClientID != nil {
-		out.oidcClientID = override.OIDCClientID.ToStringOutput()
+	if oidc.ClientID != nil {
+		out.oidcClientID = oidc.ClientID.ToStringOutput()
 	}
-	if override.OIDCClientSecret != nil {
-		out.oidcClientSecret = pulumi.ToSecret(override.OIDCClientSecret.ToStringOutput()).(pulumi.StringOutput)
+	if oidc.ClientSecret != nil {
+		out.oidcClientSecret = pulumi.ToSecret(oidc.ClientSecret.ToStringOutput()).(pulumi.StringOutput)
 	}
-	if override.OIDCRedirectURL != nil {
-		out.oidcRedirectURL = override.OIDCRedirectURL.ToStringOutput()
+	if oidc.RedirectURL != nil {
+		out.oidcRedirectURL = oidc.RedirectURL.ToStringOutput()
 	}
-	if override.OIDCCookieDomain != nil {
-		out.oidcCookieDomain = override.OIDCCookieDomain.ToStringOutput()
+	if oidc.CookieDomain != nil {
+		out.oidcCookieDomain = oidc.CookieDomain.ToStringOutput()
 	}
 }
 
@@ -1183,42 +1241,54 @@ func buildHTTPRouteRules(name, nsName string, spec ServiceArgs, authCfg resolved
 		s, _ := v.(string)
 		return strings.TrimSpace(s) != ""
 	}).(pulumi.BoolOutput)
+	needsBrowserRule := authCfg.hasOIDCStatic || authCfg.isRemoteCluster
 	return pulumi.All(authCfg.bypassHeader, hasBypassOut, authCfg.jwtIssuerURL, authCfg.publicPaths).ApplyT(func(vs []any) []map[string]any {
 		header, _ := vs[0].(string)
 		hasBypass, _ := vs[1].(bool)
 		jwtIssuer, _ := vs[2].(string)
 		pubPathsCSV, _ := vs[3].(string)
-		var rules []map[string]any
-		for i, p := range splitCSV(pubPathsCSV) {
-			rules = append(rules, newHTTPRouteRule(fmt.Sprintf("public-%d", i), []map[string]any{
-				{"path": map[string]any{"type": "PathPrefix", "value": p}},
-			}, backend))
+		return assembleAuthHTTPRouteRules(backend, header, hasBypass, jwtIssuer != "", needsBrowserRule, splitCSV(pubPathsCSV))
+	})
+}
+
+func assembleAuthHTTPRouteRules(
+	backend routeBackend,
+	header string,
+	hasBypass, hasJWT, needsBrowserRule bool,
+	pubPaths []string,
+) []map[string]any {
+	var rules []map[string]any
+	for i, p := range pubPaths {
+		rules = append(rules, newHTTPRouteRule(fmt.Sprintf("public-%d", i), []map[string]any{
+			{"path": map[string]any{"type": "PathPrefix", "value": p}},
+		}, backend))
+	}
+	catchAllRoot := []map[string]any{{"path": map[string]any{"type": "PathPrefix", "value": "/"}}}
+	if !needsBrowserRule {
+		if hasBypass && !hasJWT {
+			return append(rules, newHTTPRouteRule("bypass", catchAllRoot, backend))
 		}
 		if hasBypass {
-			rules = append(rules, newHTTPRouteRule("bypass", []map[string]any{
-				{
-					"path": map[string]any{"type": "PathPrefix", "value": "/"},
-					"headers": []map[string]any{
-						{"type": "RegularExpression", "name": defaultK8sStr(header, DefaultBypassHeaderName), "value": ".+"},
-					},
-				},
-			}, backend))
+			rules = append(rules, newHTTPRouteRule("bypass", []map[string]any{{
+				"path":    map[string]any{"type": "PathPrefix", "value": "/"},
+				"headers": []map[string]any{{"type": "RegularExpression", "name": defaultK8sStr(header, DefaultBypassHeaderName), "value": ".+"}},
+			}}, backend))
 		}
-		if jwtIssuer != "" {
-			rules = append(rules, newHTTPRouteRule("jwt", []map[string]any{
-				{
-					"path": map[string]any{"type": "PathPrefix", "value": "/"},
-					"headers": []map[string]any{
-						{"type": "RegularExpression", "name": "Authorization", "value": "^Bearer .+$"},
-					},
-				},
-			}, backend))
-		}
-		rules = append(rules, newHTTPRouteRule("browser", []map[string]any{
-			{"path": map[string]any{"type": "PathPrefix", "value": "/"}},
-		}, backend))
-		return rules
-	})
+		return append(rules, newHTTPRouteRule("jwt", catchAllRoot, backend))
+	}
+	if hasBypass {
+		rules = append(rules, newHTTPRouteRule("bypass", []map[string]any{{
+			"path":    map[string]any{"type": "PathPrefix", "value": "/"},
+			"headers": []map[string]any{{"type": "RegularExpression", "name": defaultK8sStr(header, DefaultBypassHeaderName), "value": ".+"}},
+		}}, backend))
+	}
+	if hasJWT {
+		rules = append(rules, newHTTPRouteRule("jwt", []map[string]any{{
+			"path":    map[string]any{"type": "PathPrefix", "value": "/"},
+			"headers": []map[string]any{{"type": "RegularExpression", "name": "Authorization", "value": "^Bearer .+$"}},
+		}}, backend))
+	}
+	return append(rules, newHTTPRouteRule("browser", catchAllRoot, backend))
 }
 
 type routeBackend struct {
@@ -1320,12 +1390,15 @@ func createEdgeSecurityPolicies(
 		}
 		res.BypassSecurityPolicy = pol
 	}
-	if authCfg.hasJWTStatic || isK8sOutputSet(authCfg.jwtIssuerURL) {
+	if authCfg.hasJWTStatic || (authCfg.isRemoteCluster && isK8sOutputSet(authCfg.jwtIssuerURL)) {
 		pol, err := createOptionalJWTSecurityPolicy(ctx, name, routeName, authCfg, prov, nsState, labels, route, res)
 		if err != nil {
 			return err
 		}
 		res.JWTSecurityPolicy = pol
+	}
+	if !authCfg.hasOIDCStatic && !authCfg.isRemoteCluster {
+		return nil
 	}
 	return createBrowserSecurityPolicy(ctx, name, routeName, bypassSecName, authCfg, prov, nsState, labels, append(bypassDeps, route), res)
 }
@@ -1339,7 +1412,7 @@ func createBypassAuthSecret(
 	labels pulumi.StringMap,
 	res *Service,
 ) (string, []pulumi.Resource, error) {
-	if !authCfg.hasBypassStatic && !isK8sOutputSet(authCfg.bypassSecret) {
+	if !authCfg.hasBypassStatic && (!authCfg.isRemoteCluster || !isK8sOutputSet(authCfg.bypassSecret)) {
 		return "", nil, nil
 	}
 	secName := core.BoundedName(name+"-bypass-auth", 63)

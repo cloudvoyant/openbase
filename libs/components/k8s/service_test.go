@@ -25,7 +25,7 @@ func TestServiceIntegration(t *testing.T) {
 	h := requireKindHarness(t)
 	ensurePlatformStack(t, h)
 
-	// Deploy provider-app/dev once (hosts public provider-api, internal ops-internal, private private-api, DisableKnative plain-web, and h2c grpc-api).
+	// Deploy provider-app/dev once (hosts public provider-api, internal ops-internal, private private-api, authenticated auth-grpc, DisableKnative plain-web, and public h2c-api).
 	providerDev := deployProviderStack(t, h, "dev", "dev-a1b2", true)
 	providerPR99 := deployProviderStack(t, h, "preview-pr-99", "pr99-c3d4", false)
 	consumerDev := deployConsumerStack(t, h, "consumer-app", "dev", "")
@@ -35,6 +35,7 @@ func TestServiceIntegration(t *testing.T) {
 	h.waitKsvcReady(t, "provider-app-dev", "provider-api")
 	h.waitKsvcReady(t, "provider-app-dev", "ops-internal")
 	h.waitKsvcReady(t, "provider-app-dev", "private-api")
+	h.waitKsvcReady(t, "provider-app-dev", "auth-grpc")
 	h.waitKsvcReady(t, "provider-app-dev", "h2c-api")
 	h.waitDeploymentReady(t, "provider-app-dev", "plain-web")
 	h.waitKsvcReady(t, "provider-app-preview-pr-99", "provider-api")
@@ -194,6 +195,48 @@ func TestServiceIntegration(t *testing.T) {
 			require.Equal(t, "HTTP/2.0", resp.Proto)
 			require.Contains(t, resp.Body, `"proto":"HTTP/2.0"`)
 			require.Contains(t, resp.Body, "h2c-v1")
+		})
+	})
+
+	t.Run("given a VisibilityAuthenticated h2c service configured with JWT auth and PublicPaths", func(t *testing.T) {
+		authGRPCHost := outputStr(providerDev.Outputs, "authGrpcHost")
+
+		t.Run("then only a single JWT SecurityPolicy is created without OIDC browser policy or bypass Secret", func(t *testing.T) {
+			jwtPol := h.kubectl(t, "get", "securitypolicy", "auth-grpc-jwt", "-n", "provider-app-dev")
+			require.Contains(t, jwtPol, "auth-grpc-jwt")
+			_, browserErr := h.kubectlCombined("get", "securitypolicy", "auth-grpc-browser", "-n", "provider-app-dev")
+			_, bypassErr := h.kubectlCombined("get", "securitypolicy", "auth-grpc-bypass", "-n", "provider-app-dev")
+			_, oidcSecErr := h.kubectlCombined("get", "secret", "auth-grpc-oidc-auth", "-n", "provider-app-dev")
+			require.Error(t, browserErr, "JWT-only authenticated service should not create a browser OIDC policy")
+			require.Error(t, bypassErr, "JWT-only authenticated service should not inherit cluster bypass policy")
+			require.Error(t, oidcSecErr, "JWT-only authenticated service should not create an OIDC client secret")
+		})
+
+		t.Run("when called unauthenticated over h2c, then Envoy returns HTTP 401 without an OIDC 302 redirect", func(t *testing.T) {
+			resp := h.probeGatewayH2C(t, authGRPCHost, "/", nil)
+			require.Equal(t, http.StatusUnauthorized, resp.StatusCode, "body=%s location=%s", resp.Body, resp.Location)
+			require.Empty(t, resp.Location)
+		})
+
+		t.Run("when called with an invalid Bearer JWT over h2c, then Envoy returns HTTP 401", func(t *testing.T) {
+			resp := h.probeGatewayH2C(t, authGRPCHost, "/", map[string]string{"Authorization": "Bearer not-a-valid-jwt"})
+			require.Equal(t, http.StatusUnauthorized, resp.StatusCode, "body=%s", resp.Body)
+		})
+
+		t.Run("when called with a valid RS256 Bearer JWT over h2c, then Envoy returns HTTP 200 over HTTP/2.0", func(t *testing.T) {
+			token := h.mintJWT(t)
+			resp := h.probeGatewayH2C(t, authGRPCHost, "/", map[string]string{"Authorization": "Bearer " + token})
+			require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
+			require.Equal(t, "HTTP/2.0", resp.Proto)
+			require.Contains(t, resp.Body, `"proto":"HTTP/2.0"`)
+			require.Contains(t, resp.Body, "auth-grpc-v1")
+		})
+
+		t.Run("when calling a PublicPath (/healthz) unauthenticated over h2c, then Envoy returns HTTP 200", func(t *testing.T) {
+			resp := h.probeGatewayH2C(t, authGRPCHost, "/healthz", nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
+			require.Equal(t, "HTTP/2.0", resp.Proto)
+			require.Contains(t, resp.Body, `"status":"ok"`)
 		})
 	})
 
@@ -368,7 +411,7 @@ func TestServiceUnit(t *testing.T) {
 			require.ErrorIs(t, err, k8s.ErrInvalidProtocol)
 		})
 
-		t.Run("when VisibilityInternal lacks EdgeAuth and Cluster.InternalAuth, then it fails closed with ErrInternalAuthRequired", func(t *testing.T) {
+		t.Run("when VisibilityInternal lacks Auth and Cluster.InternalAuth, then it fails closed with ErrInternalAuthRequired", func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
 				if err != nil {
@@ -382,6 +425,32 @@ func TestServiceUnit(t *testing.T) {
 				return err
 			}, pulumi.WithMocks("app", "dev", newK8sMocks()))
 			require.ErrorIs(t, err, k8s.ErrInternalAuthRequired)
+		})
+
+		t.Run("when VisibilityAuthenticated lacks ServiceArgs.Auth even when Cluster.InternalAuth is set, then it fails closed with ErrAuthRequired", func(t *testing.T) {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+					Kubeconfig: pulumi.String("kc"),
+					InternalAuth: &k8s.AuthConfig{
+						OIDC: &k8s.OIDCAuthConfig{
+							IssuerURL:    pulumi.String("https://accounts.google.com"),
+							ClientID:     pulumi.String("staff"),
+							ClientSecret: pulumi.String("secret"),
+						},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				_, err = k8s.NewService(ctx, "grpc", &k8s.ServiceArgs{
+					Cluster:    cl,
+					Image:      pulumi.String("nginx:latest"),
+					Protocol:   k8s.ProtocolH2C,
+					Visibility: k8s.VisibilityAuthenticated,
+				})
+				return err
+			}, pulumi.WithMocks("app", "dev", newK8sMocks()))
+			require.ErrorIs(t, err, k8s.ErrAuthRequired)
 		})
 	})
 
@@ -453,11 +522,15 @@ func TestServiceUnit(t *testing.T) {
 				Kubeconfig:    pulumi.String("kc"),
 				BaseDomain:    pulumi.String("gcp.cloudvoyant.io"),
 				TLSSecretName: pulumi.String("wildcard-tls"),
-				InternalAuth: &k8s.EdgeAuthConfig{
-					OIDCIssuerURL:    pulumi.String("https://staff.cloudvoyant.io"),
-					OIDCClientID:     pulumi.String("staff-client"),
-					OIDCClientSecret: pulumi.String("staff-secret"),
-					BypassSecret:     pulumi.String("bypass-123"),
+				InternalAuth: &k8s.AuthConfig{
+					OIDC: &k8s.OIDCAuthConfig{
+						IssuerURL:    pulumi.String("https://staff.cloudvoyant.io"),
+						ClientID:     pulumi.String("staff-client"),
+						ClientSecret: pulumi.String("staff-secret"),
+					},
+					Bypass: &k8s.BypassAuthConfig{
+						Secret: pulumi.String("bypass-123"),
+					},
 				},
 			})
 			if err != nil {
@@ -532,7 +605,7 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 			Image:      pulumi.String(kindAppImage),
 			Port:       8080,
 			Visibility: k8s.VisibilityInternal,
-			EdgeAuth:   &k8s.EdgeAuthConfig{PublicPaths: []string{"/healthz"}},
+			Auth:       &k8s.AuthConfig{PublicPaths: []string{"/healthz"}},
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("ops-internal"),
@@ -598,6 +671,31 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 			return err
 		}
 		ctx.Export("h2cHost", h2c.Hostname)
+
+		authGRPC, err := k8s.NewService(ctx, "auth-grpc", &k8s.ServiceArgs{
+			Cluster:    cluster,
+			Image:      pulumi.String(kindAppImage),
+			Port:       8080,
+			Protocol:   k8s.ProtocolH2C,
+			Visibility: k8s.VisibilityAuthenticated,
+			Auth: &k8s.AuthConfig{
+				JWT: &k8s.JWTAuthConfig{
+					IssuerURL: pulumi.String(kindJWTIssuer),
+					Audiences: []string{"openbase-e2e"},
+				},
+				PublicPaths: []string{"/healthz"},
+			},
+			Env: map[string]pulumi.StringInput{
+				"APP_MODE":    pulumi.String("provider"),
+				"APP_SERVICE": pulumi.String("auth-grpc"),
+				"APP_ENV":     pulumi.String(ctx.Stack()),
+				"APP_REV":     pulumi.String("auth-grpc-v1"),
+			},
+		})
+		if err != nil {
+			return err
+		}
+		ctx.Export("authGrpcHost", authGRPC.Hostname)
 		return nil
 	}
 }
@@ -622,7 +720,7 @@ func consumerProgram(providerEnvOverride string) pulumi.RunFunc {
 			Image:      pulumi.String(kindAppImage),
 			Port:       8080,
 			Visibility: k8s.VisibilityPublic,
-			EdgeAuth:   &k8s.EdgeAuthConfig{PublicPaths: []string{"/healthz"}},
+			Auth:       &k8s.AuthConfig{PublicPaths: []string{"/healthz"}},
 			Links:      links,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("consumer"),

@@ -80,7 +80,7 @@ Provisions an application's shared Vercel Project, optional `staging` / `dev` `C
 func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulumi.ResourceOption) (*WebApp, error)
 ```
 
-Deploys a per-environment Vercel application satisfying `core.ServiceResource` with 3-tier `core.Visibility`, scoped environment variables, custom/preview aliases, optional CDN/image optimization, and unified `Links` IAM/OIDC + runtime env/secret bindings.
+Deploys a per-environment Vercel application satisfying `core.ServiceResource` with 4-tier `core.Visibility`, scoped environment variables, custom/preview aliases, optional CDN/image optimization, and unified `Links` IAM/OIDC + runtime env/secret bindings.
 
 ### `WebAppArgs`
 
@@ -89,7 +89,7 @@ Deploys a per-environment Vercel application satisfying `core.ServiceResource` w
 | `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
 | `VercelProjectID` | `pulumi.StringInput` | No | Direct Vercel Project ID when `Project` is omitted. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `Visibility` | `core.Visibility` | No | 3-tier service exposure (`core.VisibilityPublic`, `core.VisibilityInternal`, or `core.VisibilityPrivate`; defaults to `public`). |
+| `Visibility` | `core.Visibility` | No | 4-tier service exposure (`core.VisibilityPublic`, `core.VisibilityAuthenticated`, `core.VisibilityInternal`, or `core.VisibilityPrivate`; defaults to `public`). |
 | `SourceDir` | `string` | Yes | Local path to application source directory to deploy. |
 | `PathPrefix` | `string` | No | Optional monorepo path prefix for uploaded files. |
 | `Links` | `[]core.Resource` | No | Linked upstream OpenBase resources wired for IAM/OIDC and default runtime env/secret bindings via `ResolveLinks`. |

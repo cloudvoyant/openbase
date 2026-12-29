@@ -17,7 +17,7 @@ flowchart LR
 
 ## Shipped in Wave 2
 
-- **Vendor-neutral stateless Kubernetes primitives (`libs/components/k8s`)** — `k8s.NewCluster` / `k8s.LookupCluster`, `k8s.NewService` / `k8s.LookupService`, and `k8s.NewSandboxPool` with Envoy Gateway 3-tier visibility (`public`, `internal`, `private`), automatic `preview-*` edge protection, Knative Serving scale-to-zero previews, cross-project `AllowedProjects` `NetworkPolicy`, cluster-aware `Links`, and `kubernetes-sigs/agent-sandbox` isolation.
+- **Vendor-neutral stateless Kubernetes primitives (`libs/components/k8s`)** — `k8s.NewCluster` / `k8s.LookupCluster`, `k8s.NewService` / `k8s.LookupService`, and `k8s.NewSandboxPool` with Envoy Gateway 4-tier visibility (`public`, `authenticated`, `internal`, `private`), automatic `preview-*` protection, Knative Serving scale-to-zero previews, cross-project `AllowedProjects` `NetworkPolicy`, cluster-aware `Links`, and `kubernetes-sigs/agent-sandbox` isolation.
 
 ## Near term
 

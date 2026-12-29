@@ -11,24 +11,25 @@ Stateless resources represent compute, routing, and identity bindings that hold 
 
 | Component | Package | What it provisions | `core.ServiceResource` |
 | --- | --- | --- | --- |
-| `gcp.NewCloudRunService` | `libs/components/gcp` | Cloud Run v2 container, bounded service account, Secret Manager mounts, IAM + runtime `Links` | Yes (`public`, `internal`, `private`) |
+| `gcp.NewCloudRunService` | `libs/components/gcp` | Cloud Run v2 container, bounded service account, Secret Manager mounts, IAM + runtime `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
 | `gcp.NewCloudLoadBalancer` | `libs/components/gcp` | Global HTTPS Load Balancer + Serverless NEG wildcard routing | No |
 | `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA | No |
-| `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, scoped env vars, preview/custom domain aliases, OIDC + runtime `Links` | Yes (`public`, `internal`, `private`) |
+| `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, scoped env vars, preview/custom domain aliases, OIDC + runtime `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
 | `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing, callback/logout URLs, and `OIDC_*` link bindings | No |
-| `k8s.NewService` | `libs/components/k8s` | Auto stack-root Namespace, Knative `ksvc` (or `Deployment`), Envoy Gateway `HTTPRoute` + `SecurityPolicy`, `AllowedProjects` `NetworkPolicy`, cluster-aware `Links` | Yes (`public`, `internal`, `private`) |
+| `k8s.NewService` | `libs/components/k8s` | Auto stack-root Namespace, Knative `ksvc` (or `Deployment`), Envoy Gateway `HTTPRoute` + `SecurityPolicy`, `AllowedProjects` `NetworkPolicy`, cluster-aware `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
 | `k8s.NewSandboxPool` | `libs/components/k8s` | Isolated sandbox Namespace, `agent-sandbox` `SandboxTemplate` (gVisor/Kata), `ResourceQuota`, least-privilege RBAC, egress-restricted `NetworkPolicy` | No |
-| `synthetic.NewService` | `libs/components/synthetic` | Deterministic offline service double for unit tests | Yes (`public`, `internal`, `private`) |
+| `synthetic.NewService` | `libs/components/synthetic` | Deterministic offline service double for unit tests | Yes (`public`, `authenticated`, `internal`, `private`) |
 
-## 3-tier service visibility (`core.Visibility`)
+## 4-tier service visibility (`core.Visibility`)
 
-Every OpenBase compute service implements `core.ServiceResource` (`ServiceURL()` and `ServiceVisibility()`) with one shared 3-tier visibility contract (`core.Visibility`):
+Every OpenBase compute service implements `core.ServiceResource` (`ServiceURL()` and `ServiceVisibility()`) with one shared 4-tier visibility contract (`core.Visibility`):
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `core.VisibilityPublic` | `"public"` | Public internet exposure (default when omitted). |
-| `core.VisibilityInternal` | `"internal"` | Exposed only behind platform edge auth (GCP Cloud Run IAM or Envoy Gateway `SecurityPolicy`). |
-| `core.VisibilityPrivate` | `"private"` | Internal network / cluster-local traffic only (`INGRESS_TRAFFIC_INTERNAL_ONLY` on Cloud Run). |
+| `core.VisibilityPublic` | `"public"` | Public internet exposure (default when omitted; `preview-*` auto-protected on `k8s`). |
+| `core.VisibilityAuthenticated` | `"authenticated"` | Public URL behind mandatory service-level Gateway authentication (such as Kinde Bearer JWTs on HTTP/1.1 or gRPC `h2c`). |
+| `core.VisibilityInternal` | `"internal"` | Exposed only behind org/staff platform auth (GCP Cloud Run IAM or Envoy Gateway `Cluster.InternalAuth`). |
+| `core.VisibilityPrivate` | `"private"` | Internal network / cluster-local traffic only (`INGRESS_TRAFFIC_INTERNAL_ONLY` on Cloud Run, no `HTTPRoute` on `k8s`). |
 
 ## Automatic `Links` wiring (IAM + runtime bindings)
 

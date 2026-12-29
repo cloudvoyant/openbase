@@ -7,7 +7,7 @@ order: 2
 
 ## Overview
 
-`k8s.NewService` implements `core.ServiceResource` (`openbase:k8s:Service`, manifest kind `"k8s-service"`). It deploys one unified Kubernetes compute primitive covering web apps, REST APIs, WebSockets, SSE, and gRPC/ConnectRPC (`h2c`), hiding raw `Namespace`, `LimitRange`, `Secret`, `ksvc`/`Deployment`, `Backend`, `HTTPRoute`, `SecurityPolicy`, and `NetworkPolicy` boilerplate behind OpenBase's 3-tier `Visibility` and `Links` contracts.
+`k8s.NewService` implements `core.ServiceResource` (`openbase:k8s:Service`, manifest kind `"k8s-service"`). It deploys one unified Kubernetes compute primitive covering web apps, REST APIs, WebSockets, SSE, and gRPC/ConnectRPC (`h2c`), hiding raw `Namespace`, `LimitRange`, `Secret`, `ksvc`/`Deployment`, `Backend`, `HTTPRoute`, `SecurityPolicy`, and `NetworkPolicy` boilerplate behind OpenBase's 4-tier `Visibility` and `Links` contracts.
 
 ## Routing and dual-rule edge auth
 
@@ -21,8 +21,9 @@ flowchart TD
   Route -->|"Fallback (/)"| OIDC["SecurityPolicy: oidc\n(or fail-closed apiKeyAuth/jwt)"] --> Backend
 ```
 
-- **`VisibilityPublic`**: Attaches to `PublicGateway`. On `preview-*` stacks, `ProtectPreviews` defaults to `true`, automatically attaching Envoy Gateway edge protection.
-- **`VisibilityInternal`**: Attaches to `InternalGateway` (or shared `PublicGateway`) and **fails closed** with `ErrInternalAuthRequired` if neither `ServiceArgs.EdgeAuth` nor `Cluster.InternalAuth` provides an authentication mechanism.
+- **`VisibilityPublic`**: Attaches to `PublicGateway`. On `preview-*` stacks, `ProtectPreviews` defaults to `true`, automatically attaching Envoy Gateway protection.
+- **`VisibilityAuthenticated`**: Attaches to `PublicGateway` and **fails closed** with `ErrAuthRequired` if `ServiceArgs.Auth` is omitted. It never inherits `Cluster.InternalAuth`, and for JWT-only APIs/gRPC (`Auth.JWT` without `Auth.OIDC`), Envoy attaches `spec.jwt` directly to the catch-all `/` rule so missing or invalid Bearer tokens return `401` with zero `302` browser redirects.
+- **`VisibilityInternal`**: Attaches to `InternalGateway` (or shared `PublicGateway`) and **fails closed** with `ErrInternalAuthRequired` if neither `ServiceArgs.Auth` nor `Cluster.InternalAuth` provides an authentication mechanism.
 - **`VisibilityPrivate`**: Creates no `HTTPRoute`, sets Knative `networking.knative.dev/visibility: cluster-local`, creates a direct `ClusterIP` `Service` (`<name>-direct`) and ingress `NetworkPolicy`, and publishes cluster-local DNS via `Links`.
 
 ## Knative Serving and direct `NetworkPolicy` isolation

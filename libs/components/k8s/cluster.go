@@ -53,30 +53,48 @@ type ClusterInput interface {
 	k8sClusterValues() k8sClusterData
 }
 
-// EdgeAuthConfig configures Envoy Gateway SecurityPolicy authentication for internal services and protected previews.
-type EdgeAuthConfig struct {
-	// OIDCIssuerURL is the internal/staff OIDC issuer URL (separate from customer app OIDC).
-	OIDCIssuerURL pulumi.StringInput
-	// OIDCClientID is the OIDC client ID used by Envoy Gateway SecurityPolicy browser flows.
-	OIDCClientID pulumi.StringInput
-	// OIDCClientSecret is the OIDC client secret stored in a Kubernetes Secret for Envoy Gateway.
-	OIDCClientSecret pulumi.StringInput
-	// OIDCRedirectURL optionally overrides the fixed OAuth2 callback URL (e.g. "https://auth.gcp.cloudvoyant.io/oauth2/callback") for IdPs like Google Workspace that disallow wildcard redirect URIs.
-	OIDCRedirectURL pulumi.StringInput
-	// OIDCCookieDomain optionally scopes Envoy Gateway's OIDC session cookie to a shared parent domain (e.g. "gcp.cloudvoyant.io") so one fixed callback host authenticates all subdomains.
-	OIDCCookieDomain pulumi.StringInput
-	// JWTIssuerURL is an optional M2M or CI Bearer JWT issuer URL validated via JWKS.
-	JWTIssuerURL pulumi.StringInput
-	// JWTJWKSURI optionally overrides the remote JWKS URI (defaults to "<JWTIssuerURL>/.well-known/jwks.json").
-	JWTJWKSURI pulumi.StringInput
-	// JWTAudiences lists accepted Bearer JWT audiences for Envoy Gateway jwt authentication.
-	JWTAudiences []string
-	// BypassHeaderName sets the API key header name (defaults to "x-openbase-protection-bypass").
-	BypassHeaderName string
-	// BypassSecret optionally supplies the bypass secret; auto-generated and exported when omitted.
-	BypassSecret pulumi.StringInput
-	// PublicPaths lists URL path prefixes (such as "/healthz" or "/api/webhooks/") exempted from edge auth.
+// AuthConfig configures Envoy Gateway SecurityPolicy authentication for authenticated, internal, and protected preview services.
+type AuthConfig struct {
+	// OIDC configures interactive browser OAuth2/OIDC login (such as Google Workspace Internal OIDC).
+	OIDC *OIDCAuthConfig
+	// JWT configures Bearer JWT validation via remote JWKS (such as Kinde, GitHub Actions OIDC, or M2M tokens).
+	JWT *JWTAuthConfig
+	// Bypass configures API-key header bypass for CI and automated smoke tests.
+	Bypass *BypassAuthConfig
+	// PublicPaths lists URL path prefixes (such as "/healthz" or "/grpc.health.v1.Health/") exempted from Gateway auth.
 	PublicPaths []string
+}
+
+// OIDCAuthConfig configures browser OAuth2/OIDC login on an Envoy Gateway SecurityPolicy.
+type OIDCAuthConfig struct {
+	// IssuerURL is the OIDC discovery issuer URL (for example "https://accounts.google.com").
+	IssuerURL pulumi.StringInput
+	// ClientID is the OAuth2/OIDC client ID registered with the identity provider.
+	ClientID pulumi.StringInput
+	// ClientSecret is the OAuth2/OIDC client secret stored in a Kubernetes Secret for Envoy Gateway.
+	ClientSecret pulumi.StringInput
+	// RedirectURL optionally overrides the fixed OAuth2 callback URL (e.g. "https://auth.gcp.cloudvoyant.io/oauth2/callback") for IdPs like Google Workspace that disallow wildcard redirect URIs.
+	RedirectURL pulumi.StringInput
+	// CookieDomain optionally scopes Envoy Gateway's OIDC session cookie to a shared parent domain (e.g. "gcp.cloudvoyant.io") so one fixed callback host authenticates all subdomains.
+	CookieDomain pulumi.StringInput
+}
+
+// JWTAuthConfig configures Bearer JWT validation via JWKS on an Envoy Gateway SecurityPolicy (works on both HTTP/1.1 and gRPC h2c).
+type JWTAuthConfig struct {
+	// IssuerURL is the JWT issuer URL (such as a Kinde tenant IssuerURL or CI OIDC issuer).
+	IssuerURL pulumi.StringInput
+	// JWKSURI optionally overrides the remote JWKS URI (defaults to "<IssuerURL>/.well-known/jwks.json").
+	JWKSURI pulumi.StringInput
+	// Audiences lists accepted Bearer JWT audiences validated by Envoy Gateway.
+	Audiences []string
+}
+
+// BypassAuthConfig configures an API-key header bypass on an Envoy Gateway SecurityPolicy for CI and smoke tests.
+type BypassAuthConfig struct {
+	// HeaderName sets the API-key header name (defaults to "x-openbase-protection-bypass").
+	HeaderName string
+	// Secret optionally supplies the bypass secret; auto-generated and exported on Cluster when omitted.
+	Secret pulumi.StringInput
 }
 
 // ClusterArgs configures an organization-level Kubernetes cluster foundation in infra/platform.
@@ -105,8 +123,8 @@ type ClusterArgs struct {
 	TLSClusterIssuer string
 	// EnableCertManager controls cert-manager bootstrap when InstallAddons is enabled (defaults to true when TLSClusterIssuer is set).
 	EnableCertManager *bool
-	// InternalAuth configures cluster-default Envoy Gateway edge authentication for internal and preview-* services.
-	InternalAuth *EdgeAuthConfig
+	// InternalAuth configures cluster-default Envoy Gateway authentication for internal and preview-* services.
+	InternalAuth *AuthConfig
 	// DefaultCPURequest sets the org-wide pod CPU request default and stack LimitRange request (defaults to "100m").
 	DefaultCPURequest string
 	// DefaultMemoryRequest sets the org-wide pod memory request default and stack LimitRange request (defaults to "256Mi").
@@ -765,32 +783,67 @@ func initClusterInternalAuth(ctx *pulumi.Context, name string, spec ClusterArgs,
 		return nil
 	}
 	res.hasInternalAuth = true
-	res.hasOIDCAuth = auth.OIDCIssuerURL != nil
-	res.hasJWTAuth = auth.JWTIssuerURL != nil
-	res.ProtectionBypassHeader = pulumi.String(defaultK8sStr(auth.BypassHeaderName, DefaultBypassHeaderName)).ToStringOutput()
-	if auth.BypassSecret != nil {
-		res.ProtectionBypassSecret = pulumi.ToSecret(auth.BypassSecret.ToStringOutput()).(pulumi.StringOutput)
-	} else {
-		pw, err := random.NewRandomPassword(ctx, name+"-bypass-secret", &random.RandomPasswordArgs{
-			Length:  pulumi.Int(32),
-			Special: pulumi.Bool(false),
-		}, pulumi.Parent(res))
-		if err != nil {
-			return err
-		}
-		res.BypassPassword = pw
-		res.ProtectionBypassSecret = pulumi.ToSecret(pw.Result).(pulumi.StringOutput)
+	res.hasOIDCAuth = auth.OIDC != nil && auth.OIDC.IssuerURL != nil
+	res.hasJWTAuth = auth.JWT != nil && auth.JWT.IssuerURL != nil
+	if err := initClusterBypassAuth(ctx, name, auth.Bypass, res); err != nil {
+		return err
 	}
-	res.InternalAuthOIDCIssuerURL = optionalStringInput(auth.OIDCIssuerURL)
-	res.InternalAuthOIDCClientID = optionalStringInput(auth.OIDCClientID)
-	res.InternalAuthOIDCClientSecret = optionalSecretInput(auth.OIDCClientSecret)
-	res.InternalAuthOIDCRedirectURL = optionalStringInput(auth.OIDCRedirectURL)
-	res.InternalAuthOIDCCookieDomain = optionalStringInput(auth.OIDCCookieDomain)
-	res.InternalAuthJWTIssuerURL = optionalStringInput(auth.JWTIssuerURL)
-	res.InternalAuthJWTJWKSURI = resolveJWKSURI(auth.JWTIssuerURL, auth.JWTJWKSURI)
-	res.InternalAuthJWTAudiences = pulumi.String(strings.Join(auth.JWTAudiences, ",")).ToStringOutput()
+	initClusterOIDCAuth(auth.OIDC, res)
+	initClusterJWTAuth(auth.JWT, res)
 	res.InternalAuthPublicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
 	return nil
+}
+
+func initClusterBypassAuth(ctx *pulumi.Context, name string, bypass *BypassAuthConfig, res *Cluster) error {
+	hdr := DefaultBypassHeaderName
+	if bypass != nil && bypass.HeaderName != "" {
+		hdr = bypass.HeaderName
+	}
+	res.ProtectionBypassHeader = pulumi.String(hdr).ToStringOutput()
+	if bypass != nil && bypass.Secret != nil {
+		res.ProtectionBypassSecret = pulumi.ToSecret(bypass.Secret.ToStringOutput()).(pulumi.StringOutput)
+		return nil
+	}
+	pw, err := random.NewRandomPassword(ctx, name+"-bypass-secret", &random.RandomPasswordArgs{
+		Length:  pulumi.Int(32),
+		Special: pulumi.Bool(false),
+	}, pulumi.Parent(res))
+	if err != nil {
+		return err
+	}
+	res.BypassPassword = pw
+	res.ProtectionBypassSecret = pulumi.ToSecret(pw.Result).(pulumi.StringOutput)
+	return nil
+}
+
+func initClusterOIDCAuth(oidc *OIDCAuthConfig, res *Cluster) {
+	if oidc == nil {
+		empty := pulumi.String("").ToStringOutput()
+		res.InternalAuthOIDCIssuerURL = empty
+		res.InternalAuthOIDCClientID = empty
+		res.InternalAuthOIDCClientSecret = empty
+		res.InternalAuthOIDCRedirectURL = empty
+		res.InternalAuthOIDCCookieDomain = empty
+		return
+	}
+	res.InternalAuthOIDCIssuerURL = optionalStringInput(oidc.IssuerURL)
+	res.InternalAuthOIDCClientID = optionalStringInput(oidc.ClientID)
+	res.InternalAuthOIDCClientSecret = optionalSecretInput(oidc.ClientSecret)
+	res.InternalAuthOIDCRedirectURL = optionalStringInput(oidc.RedirectURL)
+	res.InternalAuthOIDCCookieDomain = optionalStringInput(oidc.CookieDomain)
+}
+
+func initClusterJWTAuth(jwt *JWTAuthConfig, res *Cluster) {
+	if jwt == nil {
+		empty := pulumi.String("").ToStringOutput()
+		res.InternalAuthJWTIssuerURL = empty
+		res.InternalAuthJWTJWKSURI = empty
+		res.InternalAuthJWTAudiences = empty
+		return
+	}
+	res.InternalAuthJWTIssuerURL = optionalStringInput(jwt.IssuerURL)
+	res.InternalAuthJWTJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
+	res.InternalAuthJWTAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
 }
 
 func setEmptyInternalAuth(res *Cluster) {
