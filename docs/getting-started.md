@@ -172,5 +172,5 @@ based service curl web / --project storefront --env preview-pr-42
 ## Next steps
 
 - [Key Concepts](./key-concepts.md) — Understand providers, stateless vs. stateful resources, environments, lookups, and links.
-- [Using the `based` CLI](./user-guide/cli.md) — Full CLI reference for `projects ls`, `lookup`, `service ls/curl/proxy`, and `k8s up/status/kubeconfig/down`.
+- [Using the `based` CLI](./user-guide/cli.md) — Full CLI reference for `projects ls`, `lookup`, `service ls/curl/proxy`, and `k8s status/kubeconfig`.
 - [User Guide](./user-guide/index.md) — Deep-dive guides for multi-cloud projects (GCP Cloud Run, Neon, Kinde, Kubernetes), shared org backends, custom resources, secrets, and testing.

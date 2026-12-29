@@ -8,23 +8,18 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Public API -----------------------------------------------------------------
 
-// LookupMatch represents one matched resource from openbaseManifest.
-type LookupMatch struct {
-	Name       string            `json:"name"`
-	Kind       string            `json:"kind"`
-	Attributes map[string]string `json:"attributes"`
-}
-
 // LookupResult is the JSON response structure for `based lookup --json`.
 type LookupResult struct {
-	Stack     string        `json:"stack"`
-	Project   string        `json:"project"`
-	Env       string        `json:"env"`
-	Resources []LookupMatch `json:"resources"`
+	Stack     string                 `json:"stack"`
+	Project   string                 `json:"project"`
+	Env       string                 `json:"env"`
+	Resources []openbase.LookupMatch `json:"resources"`
 }
 
 // Private helpers ------------------------------------------------------------
@@ -39,7 +34,7 @@ type lookupFlags struct {
 	showSecrets bool
 }
 
-func newLookupCommand(opts *CLIOptions) *cobra.Command {
+func newLookupCommand(bctx *BasedContext) *cobra.Command {
 	var f lookupFlags
 	cmd := &cobra.Command{
 		Use:   "lookup [name]",
@@ -50,7 +45,7 @@ func newLookupCommand(opts *CLIOptions) *cobra.Command {
 			if len(args) == 1 {
 				name = args[0]
 			}
-			return runLookup(cmd, opts, f, name)
+			return runLookup(cmd, bctx, f, name)
 		},
 	}
 	cmd.Flags().StringVarP(&f.project, "project", "p", "", "OpenBase project name (inferred from repo if omitted)")
@@ -63,21 +58,22 @@ func newLookupCommand(opts *CLIOptions) *cobra.Command {
 	return cmd
 }
 
-func runLookup(cmd *cobra.Command, opts *CLIOptions, f lookupFlags, name string) error {
-	stackRef, project, env, err := opts.resolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name string) error {
+	c := bctx.client()
+	stackRef, project, env, err := c.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
 	if err != nil {
 		return err
 	}
-	outputs, err := opts.readStackOutputs(cmd.Context(), stackRef)
+	outputs, err := c.ReadStackOutputs(cmd.Context(), stackRef)
 	if err != nil {
 		return err
 	}
-	matches := filterManifestResources(outputs.Manifest, f.kind, name)
+	matches := openbase.FilterManifestResources(outputs.Manifest, f.kind, name)
 	if f.attr != "" {
 		return writeLookupAttr(cmd.OutOrStdout(), stackRef, matches, f.attr, f.asJSON)
 	}
 	if name != "" && len(matches) == 0 {
-		return fmt.Errorf("%w: %q in stack %q", ErrResourceNotFound, name, stackRef)
+		return fmt.Errorf("%w: %q in stack %q", openbase.ErrResourceNotFound, name, stackRef)
 	}
 	redacted := redactLookupMatches(matches, f.showSecrets)
 	if f.asJSON {
@@ -94,39 +90,20 @@ func runLookup(cmd *cobra.Command, opts *CLIOptions, f lookupFlags, name string)
 	return renderResourceListTable(cmd.OutOrStdout(), redacted)
 }
 
-func filterManifestResources(m Manifest, kind, name string) []LookupMatch {
-	var out []LookupMatch
-	for resName, res := range m.Resources {
-		if name != "" && resName != name {
-			continue
-		}
-		if kind != "" && res.Kind != kind {
-			continue
-		}
-		out = append(out, LookupMatch{
-			Name:       resName,
-			Kind:       res.Kind,
-			Attributes: res.Attributes,
-		})
-	}
-	slices.SortFunc(out, func(a, b LookupMatch) int { return strings.Compare(a.Name, b.Name) })
-	return out
-}
-
-func writeLookupAttr(w io.Writer, stackRef string, matches []LookupMatch, attr string, asJSON bool) error {
+func writeLookupAttr(w io.Writer, stackRef string, matches []openbase.LookupMatch, attr string, asJSON bool) error {
 	if len(matches) == 0 {
-		return fmt.Errorf("%w: no matching resource in stack %q", ErrResourceNotFound, stackRef)
+		return fmt.Errorf("%w: no matching resource in stack %q", openbase.ErrResourceNotFound, stackRef)
 	}
 	if len(matches) > 1 {
 		names := make([]string, len(matches))
 		for i, m := range matches {
 			names[i] = m.Name
 		}
-		return fmt.Errorf("%w: multiple resources match (%s); pass an explicit resource name", ErrAmbiguousResource, strings.Join(names, ", "))
+		return fmt.Errorf("%w: multiple resources match (%s); pass an explicit resource name", openbase.ErrAmbiguousResource, strings.Join(names, ", "))
 	}
 	val, ok := matches[0].Attributes[attr]
 	if !ok {
-		return fmt.Errorf("%w: attribute %q not found on %q (%s)", ErrAttributeNotFound, attr, matches[0].Name, matches[0].Kind)
+		return fmt.Errorf("%w: attribute %q not found on %q (%s)", openbase.ErrAttributeNotFound, attr, matches[0].Name, matches[0].Kind)
 	}
 	if asJSON {
 		return writeJSON(w, map[string]string{
@@ -141,19 +118,19 @@ func writeLookupAttr(w io.Writer, stackRef string, matches []LookupMatch, attr s
 	return err
 }
 
-func redactLookupMatches(matches []LookupMatch, showSecrets bool) []LookupMatch {
-	out := make([]LookupMatch, len(matches))
+func redactLookupMatches(matches []openbase.LookupMatch, showSecrets bool) []openbase.LookupMatch {
+	out := make([]openbase.LookupMatch, len(matches))
 	for i, m := range matches {
-		out[i] = LookupMatch{
+		out[i] = openbase.LookupMatch{
 			Name:       m.Name,
 			Kind:       m.Kind,
-			Attributes: redactAttributes(m.Attributes, showSecrets),
+			Attributes: openbase.RedactAttributes(m.Attributes, showSecrets),
 		}
 	}
 	return out
 }
 
-func renderSingleResourceTable(w io.Writer, match LookupMatch) error {
+func renderSingleResourceTable(w io.Writer, match openbase.LookupMatch) error {
 	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
 	if _, err := fmt.Fprintf(tw, "RESOURCE\t%s (%s)\n", match.Name, match.Kind); err != nil {
 		return err
@@ -171,7 +148,7 @@ func renderSingleResourceTable(w io.Writer, match LookupMatch) error {
 	return tw.Flush()
 }
 
-func renderResourceListTable(w io.Writer, matches []LookupMatch) error {
+func renderResourceListTable(w io.Writer, matches []openbase.LookupMatch) error {
 	if len(matches) == 0 {
 		_, err := fmt.Fprintln(w, "No manifest resources matched.")
 		return err

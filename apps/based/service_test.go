@@ -8,11 +8,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cloudvoyant/openbase/libs/goutils/osx"
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Tests ----------------------------------------------------------------------
@@ -64,8 +68,8 @@ func TestServiceCommands(t *testing.T) {
 						"web": {
 							"kind": "k8s-service",
 							"attributes": {
-								"url": "https://difflab-io-pr-42.gcp.cloudvoyant.io",
-								"externalUrl": "https://difflab-io-pr-42.gcp.cloudvoyant.io",
+								"url": "https://difflab-io-pr-42.based.cloudvoyant.io",
+								"externalUrl": "https://difflab-io-pr-42.based.cloudvoyant.io",
 								"internalUrl": "http://web.difflab-io-preview-pr-42.svc.cluster.local",
 								"visibility": "public",
 								"namespace": "difflab-io-preview-pr-42",
@@ -75,8 +79,8 @@ func TestServiceCommands(t *testing.T) {
 						"grpc-api": {
 							"kind": "k8s-service",
 							"attributes": {
-								"url": "https://grpc-pr-42.gcp.cloudvoyant.io",
-								"externalUrl": "https://grpc-pr-42.gcp.cloudvoyant.io",
+								"url": "https://grpc-pr-42.based.cloudvoyant.io",
+								"externalUrl": "https://grpc-pr-42.based.cloudvoyant.io",
 								"internalUrl": "http://grpc-api.difflab-io-preview-pr-42.svc.cluster.local",
 								"visibility": "authenticated",
 								"namespace": "difflab-io-preview-pr-42",
@@ -86,8 +90,8 @@ func TestServiceCommands(t *testing.T) {
 						"ops": {
 							"kind": "k8s-service",
 							"attributes": {
-								"url": "https://ops-pr-42.gcp.cloudvoyant.io",
-								"externalUrl": "https://ops-pr-42.gcp.cloudvoyant.io",
+								"url": "https://ops-pr-42.based.cloudvoyant.io",
+								"externalUrl": "https://ops-pr-42.based.cloudvoyant.io",
 								"internalUrl": "http://ops.difflab-io-preview-pr-42.svc.cluster.local",
 								"visibility": "internal",
 								"namespace": "difflab-io-preview-pr-42",
@@ -109,9 +113,9 @@ func TestServiceCommands(t *testing.T) {
 			}`,
 		}
 
-		makeOpts := func(extraRunner func(context.Context, ExecSpec) (string, error), streamFn func(context.Context, ExecSpec) error) (*CLIOptions, *fakeRunner) {
+		makeCtx := func(extraRunner func(context.Context, osx.ExecSpec) (string, error), streamFn func(context.Context, osx.ExecSpec) error) *BasedContext {
 			r := &fakeRunner{
-				handler: func(ctx context.Context, spec ExecSpec) (string, error) {
+				handler: func(ctx context.Context, spec osx.ExecSpec) (string, error) {
 					if spec.Name == "pulumi" && len(spec.Args) >= 4 && spec.Args[1] == "output" {
 						return outputsByStack[spec.Args[3]], nil
 					}
@@ -122,18 +126,12 @@ func TestServiceCommands(t *testing.T) {
 				},
 				stream: streamFn,
 			}
-			return &CLIOptions{
-				Runner:     r,
-				Org:        "organization",
-				EnvLookup:  envMap(nil),
-				HTTPClient: defaultHTTPClient,
-			}, r
+			return testBasedContext(r, "organization")
 		}
 
 		t.Run("when running based service ls, then public preview, authenticated, internal, and private services show accurate Gateway auth status", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"svc", "ls", "--project", "difflab-io", "--env", "preview-pr-42"})
@@ -154,8 +152,7 @@ func TestServiceCommands(t *testing.T) {
 
 		t.Run("when running based service curl --unauth on internal service, then 302 redirect location is shown without following", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"service", "curl", "ops", "/api/healthz", "--project", "difflab-io", "--env", "preview-pr-42", "--unauth", "--gateway-addr", gatewayAddr})
@@ -165,15 +162,14 @@ func TestServiceCommands(t *testing.T) {
 
 			// Assert
 			require.NoError(t, err)
-			require.Equal(t, "ops-pr-42.gcp.cloudvoyant.io", observedHost)
+			require.Equal(t, "ops-pr-42.based.cloudvoyant.io", observedHost)
 			require.Contains(t, out.String(), "302 Found")
 			require.Contains(t, out.String(), "location: https://staff-oidc.cloudvoyant.io/oauth2/auth")
 		})
 
 		t.Run("when running based service curl without --unauth, then protectionBypassSecret from platform manifest returns 200", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"service", "curl", "ops", "/api/healthz", "--project", "difflab-io", "--env", "preview-pr-42", "--gateway-addr", gatewayAddr})
@@ -189,8 +185,7 @@ func TestServiceCommands(t *testing.T) {
 
 		t.Run("when running based service curl with --jwt, then Authorization Bearer header returns 200", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"service", "curl", "ops", "/api/healthz", "--project", "difflab-io", "--env", "preview-pr-42", "--jwt", "jwt-token-xyz", "--gateway-addr", gatewayAddr})
@@ -205,22 +200,20 @@ func TestServiceCommands(t *testing.T) {
 
 		t.Run("when running based service curl on a private service, then it fails directing the caller to proxy", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			cmd.SetArgs([]string{"service", "curl", "worker", "/healthz", "--project", "difflab-io", "--env", "preview-pr-42"})
 
 			// Act
 			err := cmd.Execute()
 
 			// Assert
-			require.ErrorIs(t, err, ErrPrivateServiceNoExternalURL)
+			require.ErrorIs(t, err, openbase.ErrPrivateServiceNoExternalURL)
 			require.Contains(t, err.Error(), "based service proxy worker")
 		})
 
 		t.Run("when running based service proxy on an internal service, then local reverse proxy injects bypass header", func(t *testing.T) {
 			// Arrange
-			opts, _ := makeOpts(nil, nil)
-			cmd := NewRootCommand(opts)
+			cmd := NewRootCommand(makeCtx(nil, nil))
 			pr, pw := io.Pipe()
 			cmd.SetOut(pw)
 			ctx, cancel := context.WithCancel(context.Background())
@@ -233,7 +226,7 @@ func TestServiceCommands(t *testing.T) {
 				_ = pw.Close()
 			}()
 
-			// Act — read the bound localhost address from startup banner and call it without auth headers.
+			// Act
 			buf := make([]byte, 512)
 			n, readErr := pr.Read(buf)
 			require.NoError(t, readErr)
@@ -262,20 +255,19 @@ func TestServiceCommands(t *testing.T) {
 
 		t.Run("when running based service proxy on a private service, then kubectl port-forward targets the direct service", func(t *testing.T) {
 			// Arrange
-			var streamSpec ExecSpec
-			opts, _ := makeOpts(
-				func(_ context.Context, spec ExecSpec) (string, error) {
-					if spec.Name == "kubectl" && slicesContains(spec.Args, "worker-direct") {
+			var streamSpec osx.ExecSpec
+			cmd := NewRootCommand(makeCtx(
+				func(_ context.Context, spec osx.ExecSpec) (string, error) {
+					if spec.Name == "kubectl" && slices.Contains(spec.Args, "worker-direct") {
 						return "service/worker-direct", nil
 					}
 					return "", nil
 				},
-				func(_ context.Context, spec ExecSpec) error {
+				func(_ context.Context, spec osx.ExecSpec) error {
 					streamSpec = spec
 					return nil
 				},
-			)
-			cmd := NewRootCommand(opts)
+			))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"service", "proxy", "worker", "--project", "difflab-io", "--env", "preview-pr-42", "--port", "9090"})
@@ -292,13 +284,4 @@ func TestServiceCommands(t *testing.T) {
 			require.Contains(t, out.String(), "Forwarding private service worker")
 		})
 	})
-}
-
-func slicesContains(items []string, needle string) bool {
-	for _, s := range items {
-		if s == needle {
-			return true
-		}
-	}
-	return false
 }

@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cloudvoyant/openbase/libs/goutils/osx"
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Tests ----------------------------------------------------------------------
@@ -24,7 +27,7 @@ func TestProjectsListCommand(t *testing.T) {
 			{"name":"organization/platform/platform"}
 		]`
 		runner := &fakeRunner{
-			handler: func(_ context.Context, spec ExecSpec) (string, error) {
+			handler: func(_ context.Context, spec osx.ExecSpec) (string, error) {
 				require.Equal(t, "pulumi", spec.Name)
 				require.Equal(t, []string{"stack", "ls", "--all", "--json"}, spec.Args)
 				return stacksJSON, nil
@@ -33,7 +36,7 @@ func TestProjectsListCommand(t *testing.T) {
 
 		t.Run("when running based projects ls, then projects are grouped with platform first and stacks sorted by tier", func(t *testing.T) {
 			// Arrange
-			cmd := NewRootCommand(&CLIOptions{Runner: runner, EnvLookup: envMap(nil)})
+			cmd := NewRootCommand(testBasedContext(runner, ""))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"projects", "ls"})
@@ -56,7 +59,7 @@ func TestProjectsListCommand(t *testing.T) {
 
 		t.Run("when running based projects ls --json, then structured JSON inventory is returned", func(t *testing.T) {
 			// Arrange
-			cmd := NewRootCommand(&CLIOptions{Runner: runner, EnvLookup: envMap(nil)})
+			cmd := NewRootCommand(testBasedContext(runner, ""))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"projects", "ls", "--json"})
@@ -66,7 +69,7 @@ func TestProjectsListCommand(t *testing.T) {
 
 			// Assert
 			require.NoError(t, err)
-			var groups []ProjectGroup
+			var groups []openbase.ProjectGroup
 			require.NoError(t, json.Unmarshal(out.Bytes(), &groups))
 			require.Len(t, groups, 3)
 			require.Equal(t, "platform", groups[0].Project)

@@ -7,6 +7,9 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/cloudvoyant/openbase/libs/goutils/osx"
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Tests ----------------------------------------------------------------------
@@ -23,7 +26,7 @@ func TestLookupCommand(t *testing.T) {
 							"kind": "k8s-cluster",
 							"attributes": {
 								"clusterId": "org-k8s-nonprod",
-								"baseDomain": "nonprod.gcp.cloudvoyant.io",
+								"baseDomain": "nonprod.based.cloudvoyant.io",
 								"protectionBypassSecret": "secret-nonprod"
 							}
 						},
@@ -31,7 +34,7 @@ func TestLookupCommand(t *testing.T) {
 							"kind": "k8s-cluster",
 							"attributes": {
 								"clusterId": "org-k8s-prod",
-								"baseDomain": "prod.gcp.cloudvoyant.io",
+								"baseDomain": "prod.based.cloudvoyant.io",
 								"protectionBypassSecret": "secret-prod"
 							}
 						}
@@ -46,7 +49,7 @@ func TestLookupCommand(t *testing.T) {
 						"web": {
 							"kind": "k8s-service",
 							"attributes": {
-								"url": "https://difflab-dev.gcp.cloudvoyant.io",
+								"url": "https://difflab-dev.based.cloudvoyant.io",
 								"visibility": "public",
 								"namespace": "difflab-io-dev"
 							}
@@ -64,7 +67,7 @@ func TestLookupCommand(t *testing.T) {
 		}
 
 		runner := &fakeRunner{
-			handler: func(_ context.Context, spec ExecSpec) (string, error) {
+			handler: func(_ context.Context, spec osx.ExecSpec) (string, error) {
 				if spec.Name == "pulumi" && len(spec.Args) >= 4 && spec.Args[1] == "output" {
 					return outputsByStack[spec.Args[3]], nil
 				}
@@ -74,7 +77,7 @@ func TestLookupCommand(t *testing.T) {
 
 		t.Run("when running based lookup --json on an env stack, then secrets are redacted by default", func(t *testing.T) {
 			// Arrange
-			cmd := NewRootCommand(&CLIOptions{Runner: runner, Org: "organization", EnvLookup: envMap(nil)})
+			cmd := NewRootCommand(testBasedContext(runner, "organization"))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"lookup", "--project", "difflab-io", "--env", "dev", "--json"})
@@ -90,12 +93,12 @@ func TestLookupCommand(t *testing.T) {
 			require.Len(t, res.Resources, 2)
 			require.Equal(t, "db", res.Resources[0].Name)
 			require.Equal(t, "<redacted>", res.Resources[0].Attributes["connectionString"])
-			require.Equal(t, "https://difflab-dev.gcp.cloudvoyant.io", res.Resources[1].Attributes["url"])
+			require.Equal(t, "https://difflab-dev.based.cloudvoyant.io", res.Resources[1].Attributes["url"])
 		})
 
 		t.Run("when requesting a single attribute with --kind and explicit name, then the raw value is printed", func(t *testing.T) {
 			// Arrange
-			cmd := NewRootCommand(&CLIOptions{Runner: runner, Org: "organization", EnvLookup: envMap(nil)})
+			cmd := NewRootCommand(testBasedContext(runner, "organization"))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetArgs([]string{"lookup", "--project", "platform", "--kind", "k8s-cluster", "k8s-prod", "--attr", "protectionBypassSecret"})
@@ -110,7 +113,7 @@ func TestLookupCommand(t *testing.T) {
 
 		t.Run("when requesting --attr with multiple matching resources and no name, then ErrAmbiguousResource is returned", func(t *testing.T) {
 			// Arrange
-			cmd := NewRootCommand(&CLIOptions{Runner: runner, Org: "organization", EnvLookup: envMap(nil)})
+			cmd := NewRootCommand(testBasedContext(runner, "organization"))
 			var out bytes.Buffer
 			cmd.SetOut(&out)
 			cmd.SetErr(&out)
@@ -120,7 +123,7 @@ func TestLookupCommand(t *testing.T) {
 			err := cmd.Execute()
 
 			// Assert
-			require.ErrorIs(t, err, ErrAmbiguousResource)
+			require.ErrorIs(t, err, openbase.ErrAmbiguousResource)
 			require.Contains(t, err.Error(), "k8s-nonprod")
 			require.Contains(t, err.Error(), "k8s-prod")
 		})

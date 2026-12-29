@@ -66,12 +66,11 @@ mise run e2e:offline
 
 Pass `OPENBASE_KIND_REUSE=1` (paired with `OPENBASE_KIND_KEEP=1`) locally to reuse a warm `kind` cluster across repeated runs (~60–90s), or pass `--fast` to skip `"kind"`-labeled tests (~2s).
 
-You can also spin up an interactive local `kind` cluster and probe deployed services directly with the [`based` CLI](./cli.md):
+You can also inspect platform clusters and probe deployed services directly with the [`based` CLI](./cli.md):
 
 ```sh
-# Start a local kind cluster pre-wired with Envoy Gateway (add --all for Calico, Knative, and agent-sandbox)
-based k8s up
-based k8s status --local
+# Check platform cluster Gateway and controller readiness
+based k8s status
 
 # Verify Gateway auth blocks unauthenticated requests and permits bypass tokens
 based service curl ops /healthz --project my-app --env preview-pr-42 --unauth
@@ -79,9 +78,6 @@ based service curl ops /healthz --project my-app --env preview-pr-42
 
 # Proxy an internal or private service onto localhost for local E2E runs
 based service proxy worker --project my-app --env dev --port 8081
-
-# Clean up the local cluster when finished
-based k8s down
 ```
 
 ## 3. Live cloud sandbox E2E tests

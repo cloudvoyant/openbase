@@ -4,30 +4,35 @@ import (
 	"os"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Public API -----------------------------------------------------------------
 
 // RootCommand builds the independent `based` (alias `ob`) CLI command tree using default OS runners.
 func RootCommand() *cobra.Command {
-	return NewRootCommand(NewDefaultCLIOptions())
+	return NewRootCommand(NewDefaultBasedContext())
 }
 
-// NewRootCommand builds the `based` CLI command tree with injectable CLIOptions for testing.
-func NewRootCommand(opts *CLIOptions) *cobra.Command {
-	if opts == nil {
-		opts = NewDefaultCLIOptions()
+// NewRootCommand builds the `based` CLI command tree with an injectable BasedContext for testing.
+func NewRootCommand(bctx *BasedContext) *cobra.Command {
+	if bctx == nil {
+		bctx = NewDefaultBasedContext()
+	}
+	if bctx.Client == nil {
+		bctx.Client = openbase.NewClient("", "", "")
 	}
 	root := &cobra.Command{
 		Use:           "based",
-		Short:         "OpenBase CLI for shared-backend discovery, service probing, and local Kubernetes",
+		Short:         "OpenBase CLI for shared-backend discovery, service probing, and platform Kubernetes inspection",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: false,
 	}
-	root.PersistentFlags().StringVar(&opts.BackendURL, "backend", opts.BackendURL, "Pulumi state backend URL (defaults to PULUMI_BACKEND_URL or Pulumi.yaml)")
-	root.PersistentFlags().StringVar(&opts.Org, "org", opts.Org, "Pulumi organization slug (auto-detected from backend stacks if omitted)")
-	registerSubcommands(root, opts)
+	root.PersistentFlags().StringVar(&bctx.Client.BackendURL, "backend", bctx.Client.BackendURL, "Pulumi state backend URL (defaults to PULUMI_BACKEND_URL or Pulumi.yaml)")
+	root.PersistentFlags().StringVar(&bctx.Client.Org, "org", bctx.Client.Org, "Pulumi organization slug (auto-detected from backend stacks if omitted)")
+	registerSubcommands(root, bctx)
 	return root
 }
 
@@ -35,12 +40,12 @@ func NewRootCommand(opts *CLIOptions) *cobra.Command {
 
 var version = "dev"
 
-func registerSubcommands(root *cobra.Command, opts *CLIOptions) {
+func registerSubcommands(root *cobra.Command, bctx *BasedContext) {
 	root.AddCommand(
-		newProjectsCommand(opts),
-		newLookupCommand(opts),
-		newServiceCommand(opts),
-		newK8sCommand(opts),
+		newProjectsCommand(bctx),
+		newLookupCommand(bctx),
+		newServiceCommand(bctx),
+		newK8sCommand(bctx),
 	)
 }
 

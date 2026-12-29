@@ -5,13 +5,13 @@ order: 11
 
 # Using the `based` CLI
 
-Every OpenBase Pulumi stack exports a structured `openbaseManifest` into your organization's shared state backend. The `based` CLI (`apps/based`, short alias `ob`) reads that shared backend directly so developers and CI pipelines can discover projects, inspect resources, probe protected services, proxy cluster-local workloads, and manage local `kind` clusters without extra configuration files.
+Every OpenBase Pulumi stack exports a structured `openbaseManifest` into your organization's shared state backend. The `based` CLI (`apps/based`, short alias `ob`) reads that shared backend directly via `libs/openbase` so developers and CI pipelines can discover projects, inspect resources, probe and proxy protected or cluster-local services, and inspect platform Kubernetes clusters without extra configuration files.
 
 ```mermaid
 flowchart LR
   CLI["based / ob CLI"] -->|"PULUMI_BACKEND_URL\n+ openbaseManifest"| Backend["Shared Pulumi State Backend\n(platform, shared, dev, stage, prod, preview-*)"]
   CLI -->|"based service curl / proxy"| Svc["Public, Authenticated, Internal, and Private Services\n(Envoy Gateway SecurityPolicy / kubectl port-forward)"]
-  CLI -->|"based k8s up / status / down"| Kind["Local kind Cluster\n(Envoy Gateway + optional Calico / Knative / agent-sandbox)"]
+  CLI -->|"based k8s status / kubeconfig"| Platform["Platform Kubernetes Cluster\n(kubeconfig + Gateway health from openbaseManifest)"]
 ```
 
 ## 1. Installation and backend resolution
@@ -32,7 +32,7 @@ go install github.com/cloudvoyant/openbase/apps/based@latest
 | --- | --- |
 | Backend URL | `--backend` flag -> `PULUMI_BACKEND_URL` -> `Pulumi.yaml` (`backend.url`) -> active `pulumi login` backend |
 | Organization | `--org` flag -> detected from stacks in the backend -> `organization` |
-| Project (`-p` / `--project`) | `--project` flag -> `infra/env/Pulumi.yaml` -> `infra/shared/Pulumi.yaml` (strips `-shared`) -> `./Pulumi.yaml` -> `premise.yaml` |
+| Project (`-p` / `--project`) | `--project` flag -> `infra/env/Pulumi.yaml` -> `infra/shared/Pulumi.yaml` (strips `-shared`) -> `./Pulumi.yaml` |
 | Environment (`-e` / `--env`) | `--env` flag -> `OPENBASE_ENV` -> `platform` (when `--project platform`) -> current Git branch if `preview-*` -> `dev` |
 
 Inside an application repo, omit `--project` to target the current repo automatically. From any directory outside a repo, pass `--project` and `--env` (or `--stack <org>/<project>/<stack>`) to inspect any stack in the shared backend.
@@ -130,7 +130,7 @@ based service proxy ops --project difflab-io --env preview-pr-42 --port 8080
 
 # Private cluster-local service: wraps kubectl port-forward automatically using platform kubeconfig
 based service proxy worker --project difflab-io --env preview-pr-42 --port 8081
-# Forwarding private service worker (ns=difflab-io-preview-pr-42, svc=worker-direct) -> http://127.0.0.1:8081
+# Forwarding private service worker (ns=difflab-io-preview-pr-42, svc=worker) -> http://127.0.0.1:8081
 ```
 
 ### Cross-repo live service testing example
@@ -148,33 +148,24 @@ based service proxy premise-api --project premise-io --env dev --port 9000
 based service curl premise-api /healthz --project premise-io --env preview-pr-99
 ```
 
-When probing a local `kind` cluster whose `*.openbase.local` domains do not exist in public DNS, pass `--gateway-addr 127.0.0.1:<port>` (or export `OPENBASE_GATEWAY_ADDR=127.0.0.1:<port>`) to dial the port-forwarded Envoy Gateway while preserving the service `Host` header.
+When probing a port-forwarded cluster whose hostname does not exist in public DNS, pass `--gateway-addr 127.0.0.1:<port>` (or export `OPENBASE_GATEWAY_ADDR=127.0.0.1:<port>`) to dial the port-forwarded Envoy Gateway while preserving the service `Host` header.
 
-## 5. Manage local and platform Kubernetes clusters (`based k8s`)
+## 5. Inspect platform Kubernetes clusters (`based k8s`)
 
-Spin up a local `kind` cluster pre-wired with Envoy Gateway (`GatewayClass: eg` and `openbase-gateway` namespace) on any laptop or CI runner:
+Read kubeconfig and inspect Gateway/controller readiness directly from the `platform` stack's `openbaseManifest` without running cloud-specific credential commands:
 
 ```sh
-# Fast local cluster with Envoy Gateway
-based k8s up
+# Check cluster nodes, GatewayClass (eg) acceptance, Gateways, and add-on controller readiness
+based k8s status
+based k8s status --cluster k8s-prod --json
 
-# Full OpenBase parity: Calico NetworkPolicy + Envoy Gateway + Knative Serving + agent-sandbox
-based k8s up --all
-
-# Check cluster nodes, GatewayClass acceptance, Gateways, and add-on controller readiness
-based k8s status --local
-based k8s status --platform
-
-# Export kubeconfig to stdout or a 0600 file
-based k8s kubeconfig --local --write /tmp/openbase-local.kubeconfig
-based k8s kubeconfig --platform --cluster k8s --write /tmp/openbase-platform.kubeconfig
-
-# Delete the local kind cluster when finished
-based k8s down
+# Export the platform cluster kubeconfig to stdout or a 0600 file
+based k8s kubeconfig
+based k8s kubeconfig --cluster k8s --write /tmp/openbase-platform.kubeconfig
 ```
 
 ## Related guides
 
 - [Deploying on Kubernetes](./kubernetes.md) — Provision `k8s.Cluster`, `k8s.Service`, and `k8s.SandboxPool`.
 - [Component Lookups](./component-lookups.md) — Understand `openbaseManifest`, `LookupPlatform`, `LookupShared`, and `LookupEnv`.
-- [Testing OpenBase Components](./testing-components.md) — Combine `based k8s` and `based service` with offline and live E2E suites.
+- [Testing OpenBase Components](./testing-components.md) — Combine `based service` with offline, local `kind`, and live cloud E2E suites.

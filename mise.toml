@@ -38,7 +38,7 @@ if [ "${usage_fast:-false}" = "true" ]; then
 fi
 mise run //apps/based:test
 mise run //libs/components:test
-go test ./libs/goutils/... ./libs/testutils/...
+go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/...
 go test -c -o /dev/null ./e2e/components
 '''
 

@@ -3,26 +3,21 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
-	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/cloudvoyant/openbase/libs/goutils/osx"
+	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Public API -----------------------------------------------------------------
 
-// DefaultKindClusterName is the default local kind cluster name managed by `based k8s`.
-const DefaultKindClusterName = "openbase-local"
-
-// ErrConflictingClusterFlags reports passing both --local and --platform.
-var ErrConflictingClusterFlags = errors.New("based: pass either --local or --platform, not both")
-
-// K8sClusterStatus summarizes cluster health returned by `based k8s status`.
+// K8sClusterStatus summarizes platform cluster health returned by `based k8s status`.
 type K8sClusterStatus struct {
 	Target          string              `json:"target"`
 	NodesReady      int                 `json:"nodesReady"`
@@ -46,285 +41,49 @@ type K8sGatewaySummary struct {
 
 // Private helpers ------------------------------------------------------------
 
-const (
-	calicoManifestURL          = "https://raw.githubusercontent.com/projectcalico/calico/v3.29.3/manifests/calico.yaml"
-	envoyGatewayManifestURL    = "https://github.com/envoyproxy/gateway/releases/download/v1.10.1/install.yaml"
-	knativeCRDsManifestURL     = "https://github.com/knative/serving/releases/download/knative-v1.24.2/serving-crds.yaml"
-	knativeCoreManifestURL     = "https://github.com/knative/serving/releases/download/knative-v1.24.2/serving-core.yaml"
-	knativeNetGatewayAPIURL    = "https://github.com/knative-extensions/net-gateway-api/releases/download/knative-v1.24.1/net-gateway-api.yaml"
-	agentSandboxManifestURL    = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.15/sandbox-with-extensions.yaml"
-	defaultGatewayClassYAML    = "apiVersion: gateway.networking.k8s.io/v1\nkind: GatewayClass\nmetadata:\n  name: eg\nspec:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\n---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: openbase-gateway\n"
-	knativeLocalGatewayYAML    = "apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: knative-local-gateway\n  namespace: knative-serving\nspec:\n  gatewayClassName: eg\n  listeners:\n  - name: http\n    protocol: HTTP\n    port: 80\n    allowedRoutes:\n      namespaces:\n        from: All\n"
-	kindCalicoConfigYAML       = "kind: Cluster\napiVersion: kind.x-k8s.io/v1alpha4\nnetworking:\n  disableDefaultCNI: true\n  podSubnet: 192.168.0.0/16\nnodes:\n- role: control-plane\n"
-	envoyBackendConfigMapPatch = `{"data":{"envoy-gateway.yaml":"apiVersion: gateway.envoyproxy.io/v1alpha1\nkind: EnvoyGateway\nextensionApis:\n  enableBackend: true\ngateway:\n  controllerName: gateway.envoyproxy.io/gatewayclass-controller\nprovider:\n  type: Kubernetes\n"}}`
-)
-
-type k8sUpFlags struct {
-	name         string
-	calico       bool
-	knative      bool
-	agentSandbox bool
-	all          bool
-	kubeconfig   string
-}
-
-type k8sTargetFlags struct {
-	name     string
-	local    bool
-	platform bool
-	cluster  string
-}
-
-func newK8sCommand(opts *CLIOptions) *cobra.Command {
+func newK8sCommand(bctx *BasedContext) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "k8s",
-		Short: "Manage local kind clusters and inspect Kubernetes platform state",
+		Short: "Inspect platform Kubernetes clusters and export kubeconfig from openbaseManifest",
 	}
 	cmd.AddCommand(
-		newK8sUpCommand(opts),
-		newK8sDownCommand(opts),
-		newK8sStatusCommand(opts),
-		newK8sKubeconfigCommand(opts),
+		newK8sStatusCommand(bctx),
+		newK8sKubeconfigCommand(bctx),
 	)
 	return cmd
 }
 
-func newK8sUpCommand(opts *CLIOptions) *cobra.Command {
-	var f k8sUpFlags
-	cmd := &cobra.Command{
-		Use:   "up",
-		Short: "Start a local kind cluster pre-wired with Envoy Gateway and optional OpenBase add-ons",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runK8sUp(cmd, opts, f)
-		},
-	}
-	cmd.Flags().StringVar(&f.name, "name", DefaultKindClusterName, "Local kind cluster name")
-	cmd.Flags().BoolVar(&f.calico, "calico", false, "Install Calico CNI for real NetworkPolicy enforcement")
-	cmd.Flags().BoolVar(&f.knative, "knative", false, "Install Knative Serving + net-gateway-api wired to Envoy Gateway")
-	cmd.Flags().BoolVar(&f.agentSandbox, "agent-sandbox", false, "Install kubernetes-sigs/agent-sandbox controller")
-	cmd.Flags().BoolVar(&f.all, "all", false, "Install Calico, Knative Serving, and agent-sandbox alongside Envoy Gateway")
-	cmd.Flags().StringVar(&f.kubeconfig, "kubeconfig", "", "Optional file path to write the kind kubeconfig")
-	return cmd
-}
-
-func newK8sDownCommand(opts *CLIOptions) *cobra.Command {
-	var name string
-	cmd := &cobra.Command{
-		Use:   "down",
-		Short: "Delete the local kind cluster",
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := opts.runner().Run(cmd.Context(), ExecSpec{
-				Name: "kind",
-				Args: []string{"delete", "cluster", "--name", name},
-			}); err != nil {
-				return err
-			}
-			_, err := fmt.Fprintf(cmd.OutOrStdout(), "Deleted local kind cluster %q.\n", name)
-			return err
-		},
-	}
-	cmd.Flags().StringVar(&name, "name", DefaultKindClusterName, "Local kind cluster name")
-	return cmd
-}
-
-func newK8sStatusCommand(opts *CLIOptions) *cobra.Command {
-	var f k8sTargetFlags
+func newK8sStatusCommand(bctx *BasedContext) *cobra.Command {
+	var clusterAlias string
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status",
-		Short: "Inspect Kubernetes node, Gateway API, and OpenBase controller readiness",
+		Short: "Inspect platform Kubernetes node, Gateway API, and OpenBase controller readiness",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runK8sStatus(cmd, opts, f, asJSON)
+			return runK8sStatus(cmd, bctx, clusterAlias, asJSON)
 		},
 	}
-	addK8sTargetFlags(cmd, &f)
+	cmd.Flags().StringVar(&clusterAlias, "cluster", "", "Platform cluster alias when multiple clusters exist")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output cluster status as JSON")
 	return cmd
 }
 
-func newK8sKubeconfigCommand(opts *CLIOptions) *cobra.Command {
-	var f k8sTargetFlags
-	var writePath string
+func newK8sKubeconfigCommand(bctx *BasedContext) *cobra.Command {
+	var clusterAlias, writePath string
 	cmd := &cobra.Command{
 		Use:   "kubeconfig",
-		Short: "Print or write kubeconfig from the local kind cluster or platform openbaseManifest",
+		Short: "Print or write the platform cluster kubeconfig from openbaseManifest",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return runK8sKubeconfig(cmd, opts, f, writePath)
+			return runK8sKubeconfig(cmd, bctx, clusterAlias, writePath)
 		},
 	}
-	addK8sTargetFlags(cmd, &f)
+	cmd.Flags().StringVar(&clusterAlias, "cluster", "", "Platform cluster alias when multiple clusters exist")
 	cmd.Flags().StringVar(&writePath, "write", "", "Write kubeconfig to file (0600) instead of stdout")
 	return cmd
 }
 
-func addK8sTargetFlags(cmd *cobra.Command, f *k8sTargetFlags) {
-	cmd.Flags().StringVar(&f.name, "name", DefaultKindClusterName, "Local kind cluster name")
-	cmd.Flags().BoolVar(&f.local, "local", false, "Target local kind cluster (default)")
-	cmd.Flags().BoolVar(&f.platform, "platform", false, "Target platform k8s.Cluster from openbaseManifest")
-	cmd.Flags().StringVar(&f.cluster, "cluster", "", "Platform cluster alias when multiple clusters exist")
-}
-
-func runK8sUp(cmd *cobra.Command, opts *CLIOptions, f k8sUpFlags) error {
-	ctx := cmd.Context()
-	if f.all {
-		f.calico, f.knative, f.agentSandbox = true, true, true
-	}
-	created, err := ensureKindCluster(ctx, opts, f)
-	if err != nil {
-		return err
-	}
-	if created {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Created kind cluster %q.\n", f.name)
-	} else {
-		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Reusing existing kind cluster %q.\n", f.name)
-	}
-	kcPath, cleanup, err := resolveKindKubeconfigFile(ctx, opts, f.name, f.kubeconfig)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-	if err := installKindAddons(ctx, cmd.OutOrStdout(), opts, kcPath, f); err != nil {
-		return err
-	}
-	_, err = fmt.Fprintf(cmd.OutOrStdout(), "Cluster %q is ready (GatewayClass: eg, namespace: openbase-gateway).\n", f.name)
-	return err
-}
-
-func ensureKindCluster(ctx context.Context, opts *CLIOptions, f k8sUpFlags) (bool, error) {
-	out, err := opts.runner().Run(ctx, ExecSpec{Name: "kind", Args: []string{"get", "clusters"}})
-	if err == nil && slicesContainsLine(out, f.name) {
-		return false, nil
-	}
-	args := []string{"create", "cluster", "--name", f.name}
-	if f.kubeconfig != "" {
-		args = append(args, "--kubeconfig", f.kubeconfig)
-	}
-	if f.calico {
-		cfgPath, cleanup, err := writeTempFile("based-kind-cfg-*.yaml", kindCalicoConfigYAML)
-		if err != nil {
-			return false, err
-		}
-		defer cleanup()
-		args = append(args, "--config", cfgPath)
-	}
-	if _, err := opts.runner().Run(ctx, ExecSpec{Name: "kind", Args: args}); err != nil {
-		return false, err
-	}
-	return true, nil
-}
-
-func installKindAddons(ctx context.Context, w io.Writer, opts *CLIOptions, kcPath string, f k8sUpFlags) error {
-	if f.calico {
-		if err := installCalico(ctx, w, opts, kcPath); err != nil {
-			return err
-		}
-	}
-	if err := installEnvoyGateway(ctx, w, opts, kcPath); err != nil {
-		return err
-	}
-	if f.knative {
-		if err := installKnativeServing(ctx, w, opts, kcPath); err != nil {
-			return err
-		}
-	}
-	if f.agentSandbox {
-		if err := installAgentSandbox(ctx, w, opts, kcPath); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func installCalico(ctx context.Context, w io.Writer, opts *CLIOptions, kcPath string) error {
-	_, _ = fmt.Fprintln(w, "Installing Calico CNI...")
-	if err := runKubectl(ctx, opts, kcPath, "apply", "-f", calicoManifestURL); err != nil {
-		return err
-	}
-	if err := runKubectl(ctx, opts, kcPath, "rollout", "status", "daemonset/calico-node", "-n", "kube-system", "--timeout=240s"); err != nil {
-		return err
-	}
-	return runKubectl(ctx, opts, kcPath, "rollout", "status", "deployment/coredns", "-n", "kube-system", "--timeout=180s")
-}
-
-func installEnvoyGateway(ctx context.Context, w io.Writer, opts *CLIOptions, kcPath string) error {
-	_, _ = fmt.Fprintln(w, "Installing Envoy Gateway (GatewayClass: eg)...")
-	if err := runKubectl(ctx, opts, kcPath, "apply", "--server-side", "--force-conflicts", "-f", envoyGatewayManifestURL); err != nil {
-		return err
-	}
-	if err := runKubectl(ctx, opts, kcPath, "patch", "configmap/envoy-gateway-config", "-n", "envoy-gateway-system",
-		"--type=merge", "-p", envoyBackendConfigMapPatch); err != nil {
-		return err
-	}
-	if err := runKubectl(ctx, opts, kcPath, "rollout", "restart", "deployment/envoy-gateway", "-n", "envoy-gateway-system"); err != nil {
-		return err
-	}
-	if err := runKubectl(ctx, opts, kcPath, "rollout", "status", "deployment/envoy-gateway", "-n", "envoy-gateway-system", "--timeout=240s"); err != nil {
-		return err
-	}
-	return applyKubectlStdin(ctx, opts, kcPath, defaultGatewayClassYAML)
-}
-
-func installKnativeServing(ctx context.Context, w io.Writer, opts *CLIOptions, kcPath string) error {
-	_, _ = fmt.Fprintln(w, "Installing Knative Serving + net-gateway-api...")
-	for _, url := range []string{knativeCRDsManifestURL, knativeCoreManifestURL, knativeNetGatewayAPIURL} {
-		if err := runKubectl(ctx, opts, kcPath, "apply", "--server-side", "--force-conflicts", "-f", url); err != nil {
-			return err
-		}
-	}
-	if err := applyKubectlStdin(ctx, opts, kcPath, knativeLocalGatewayYAML); err != nil {
-		return err
-	}
-	svcName, err := waitForEnvoyProxyService(ctx, opts, kcPath, "knative-serving", "knative-local-gateway")
-	if err != nil {
-		return err
-	}
-	gwPatch := fmt.Sprintf(`{"data":{"local-gateways":"- class: eg\n  gateway: knative-serving/knative-local-gateway\n  service: envoy-gateway-system/%s\n"}}`, svcName)
-	patches := [][2]string{
-		{"configmap/config-network", `{"data":{"ingress-class":"gateway-api.ingress.networking.knative.dev"}}`},
-		{"configmap/config-gateway", gwPatch},
-		{"configmap/config-defaults", `{"data":{"max-revision-timeout-seconds":"3600","revision-timeout-seconds":"300"}}`},
-	}
-	for _, p := range patches {
-		if err := runKubectl(ctx, opts, kcPath, "patch", p[0], "-n", "knative-serving", "--type=merge", "-p", p[1]); err != nil {
-			return err
-		}
-	}
-	for _, dep := range []string{"deployment/controller", "deployment/activator", "deployment/net-gateway-api-controller"} {
-		if err := runKubectl(ctx, opts, kcPath, "rollout", "status", dep, "-n", "knative-serving", "--timeout=240s"); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func installAgentSandbox(ctx context.Context, w io.Writer, opts *CLIOptions, kcPath string) error {
-	_, _ = fmt.Fprintln(w, "Installing kubernetes-sigs/agent-sandbox...")
-	if err := runKubectl(ctx, opts, kcPath, "apply", "--server-side", "--force-conflicts", "-f", agentSandboxManifestURL); err != nil {
-		return err
-	}
-	return runKubectl(ctx, opts, kcPath, "rollout", "status", "deployment/agent-sandbox-controller", "-n", "agent-sandbox-system", "--timeout=240s")
-}
-
-func waitForEnvoyProxyService(ctx context.Context, opts *CLIOptions, kcPath, gwNS, gwName string) (string, error) {
-	selector := fmt.Sprintf("gateway.envoyproxy.io/owning-gateway-namespace=%s,gateway.envoyproxy.io/owning-gateway-name=%s", gwNS, gwName)
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		out, err := opts.runner().Run(ctx, ExecSpec{
-			Name: "kubectl",
-			Args: buildKubectlArgs(kcPath, "get", "svc", "-n", "envoy-gateway-system", "-l", selector, "-o", "jsonpath={.items[0].metadata.name}"),
-		})
-		if err == nil && strings.TrimSpace(out) != "" {
-			return strings.TrimSpace(out), nil
-		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
-			return "", fmt.Errorf("timed out waiting for Envoy proxy Service for %s/%s", gwNS, gwName)
-		}
-		time.Sleep(2 * time.Second)
-	}
-}
-
-func runK8sKubeconfig(cmd *cobra.Command, opts *CLIOptions, f k8sTargetFlags, writePath string) error {
-	raw, _, err := fetchTargetKubeconfig(cmd.Context(), opts, f)
+func runK8sKubeconfig(cmd *cobra.Command, bctx *BasedContext, clusterAlias, writePath string) error {
+	raw, _, err := fetchPlatformKubeconfig(cmd.Context(), bctx.client(), clusterAlias)
 	if err != nil {
 		return err
 	}
@@ -339,75 +98,52 @@ func runK8sKubeconfig(cmd *cobra.Command, opts *CLIOptions, f k8sTargetFlags, wr
 	return err
 }
 
-func runK8sStatus(cmd *cobra.Command, opts *CLIOptions, f k8sTargetFlags, asJSON bool) error {
-	rawKC, targetLabel, err := fetchTargetKubeconfig(cmd.Context(), opts, f)
+func runK8sStatus(cmd *cobra.Command, bctx *BasedContext, clusterAlias string, asJSON bool) error {
+	c := bctx.client()
+	rawKC, targetLabel, err := fetchPlatformKubeconfig(cmd.Context(), c, clusterAlias)
 	if err != nil {
 		return err
 	}
-	kcPath, cleanup, err := writeTempKubeconfig(rawKC)
+	kcPath, cleanup, err := osx.WriteTempFile("based-kubeconfig-*.yaml", rawKC, 0o600)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	status := collectK8sStatus(cmd.Context(), opts, kcPath, targetLabel)
+	status := collectK8sStatus(cmd.Context(), c.RunnerOrDefault(), kcPath, targetLabel)
 	if asJSON {
 		return writeJSON(cmd.OutOrStdout(), status)
 	}
 	return renderK8sStatus(cmd.OutOrStdout(), status)
 }
 
-func fetchTargetKubeconfig(ctx context.Context, opts *CLIOptions, f k8sTargetFlags) (string, string, error) {
-	if f.local && f.platform {
-		return "", "", ErrConflictingClusterFlags
-	}
-	if f.platform {
-		cluster, err := opts.resolvePlatformCluster(ctx, f.cluster, "")
-		if err != nil {
-			return "", "", err
-		}
-		raw := strings.TrimSpace(cluster.Attributes["kubeconfig"])
-		if raw == "" {
-			return "", "", fmt.Errorf("%w: kubeconfig attribute is empty on platform cluster %q", ErrAttributeNotFound, cluster.Name)
-		}
-		return raw + "\n", "platform:" + cluster.Name, nil
-	}
-	out, err := opts.runner().Run(ctx, ExecSpec{
-		Name: "kind",
-		Args: []string{"get", "kubeconfig", "--name", f.name},
-	})
+func fetchPlatformKubeconfig(ctx context.Context, c *openbase.Client, clusterAlias string) (string, string, error) {
+	cluster, err := c.ResolvePlatformCluster(ctx, clusterAlias, "")
 	if err != nil {
-		return "", "", fmt.Errorf("fetch local kind kubeconfig for %q: %w", f.name, err)
+		return "", "", err
 	}
-	return out, "kind:" + f.name, nil
+	raw := strings.TrimSpace(cluster.Attributes["kubeconfig"])
+	if raw == "" {
+		return "", "", fmt.Errorf("%w: kubeconfig attribute is empty on platform cluster %q", openbase.ErrAttributeNotFound, cluster.Name)
+	}
+	return raw + "\n", "platform:" + cluster.Name, nil
 }
 
-func resolveKindKubeconfigFile(ctx context.Context, opts *CLIOptions, name, explicitPath string) (string, func(), error) {
-	if explicitPath != "" {
-		return explicitPath, func() {}, nil
-	}
-	raw, err := opts.runner().Run(ctx, ExecSpec{Name: "kind", Args: []string{"get", "kubeconfig", "--name", name}})
-	if err != nil {
-		return "", func() {}, err
-	}
-	return writeTempKubeconfig(raw)
-}
-
-func collectK8sStatus(ctx context.Context, opts *CLIOptions, kcPath, targetLabel string) K8sClusterStatus {
+func collectK8sStatus(ctx context.Context, runner osx.CommandRunner, kcPath, targetLabel string) K8sClusterStatus {
 	status := K8sClusterStatus{
 		Target:         targetLabel,
 		GatewayClass:   "eg",
-		EnvoyGateway:   checkDeploymentReady(ctx, opts, kcPath, "envoy-gateway-system", "envoy-gateway"),
-		KnativeServing: checkDeploymentReady(ctx, opts, kcPath, "knative-serving", "controller"),
-		AgentSandbox:   checkDeploymentReady(ctx, opts, kcPath, "agent-sandbox-system", "agent-sandbox-controller"),
+		EnvoyGateway:   checkDeploymentReady(ctx, runner, kcPath, "envoy-gateway-system", "envoy-gateway"),
+		KnativeServing: checkDeploymentReady(ctx, runner, kcPath, "knative-serving", "controller"),
+		AgentSandbox:   checkDeploymentReady(ctx, runner, kcPath, "agent-sandbox-system", "agent-sandbox-controller"),
 	}
-	status.NodesReady, status.NodesTotal = checkNodesReady(ctx, opts, kcPath)
-	status.GatewayAccepted = checkGatewayClassAccepted(ctx, opts, kcPath, "eg")
-	status.Gateways = listClusterGateways(ctx, opts, kcPath)
+	status.NodesReady, status.NodesTotal = checkNodesReady(ctx, runner, kcPath)
+	status.GatewayAccepted = checkGatewayClassAccepted(ctx, runner, kcPath, "eg")
+	status.Gateways = listClusterGateways(ctx, runner, kcPath)
 	return status
 }
 
-func checkNodesReady(ctx context.Context, opts *CLIOptions, kcPath string) (int, int) {
-	out, err := opts.runner().Run(ctx, ExecSpec{
+func checkNodesReady(ctx context.Context, runner osx.CommandRunner, kcPath string) (int, int) {
+	out, err := runner.Run(ctx, osx.ExecSpec{
 		Name: "kubectl",
 		Args: buildKubectlArgs(kcPath, "get", "nodes", "-o", "json"),
 	})
@@ -439,16 +175,16 @@ func checkNodesReady(ctx context.Context, opts *CLIOptions, kcPath string) (int,
 	return ready, len(payload.Items)
 }
 
-func checkGatewayClassAccepted(ctx context.Context, opts *CLIOptions, kcPath, className string) bool {
-	out, err := opts.runner().Run(ctx, ExecSpec{
+func checkGatewayClassAccepted(ctx context.Context, runner osx.CommandRunner, kcPath, className string) bool {
+	out, err := runner.Run(ctx, osx.ExecSpec{
 		Name: "kubectl",
 		Args: buildKubectlArgs(kcPath, "get", "gatewayclass", className, "-o", "jsonpath={.status.conditions[?(@.type=='Accepted')].status}"),
 	})
 	return err == nil && strings.TrimSpace(out) == "True"
 }
 
-func checkDeploymentReady(ctx context.Context, opts *CLIOptions, kcPath, namespace, name string) string {
-	out, err := opts.runner().Run(ctx, ExecSpec{
+func checkDeploymentReady(ctx context.Context, runner osx.CommandRunner, kcPath, namespace, name string) string {
+	out, err := runner.Run(ctx, osx.ExecSpec{
 		Name: "kubectl",
 		Args: buildKubectlArgs(kcPath, "get", "deployment", name, "-n", namespace, "-o", "jsonpath={.status.readyReplicas}/{.spec.replicas}"),
 	})
@@ -462,8 +198,8 @@ func checkDeploymentReady(ctx context.Context, opts *CLIOptions, kcPath, namespa
 	return fmt.Sprintf("not-ready (%s)", strings.TrimSpace(out))
 }
 
-func listClusterGateways(ctx context.Context, opts *CLIOptions, kcPath string) []K8sGatewaySummary {
-	out, err := opts.runner().Run(ctx, ExecSpec{
+func listClusterGateways(ctx context.Context, runner osx.CommandRunner, kcPath string) []K8sGatewaySummary {
+	out, err := runner.Run(ctx, osx.ExecSpec{
 		Name: "kubectl",
 		Args: buildKubectlArgs(kcPath, "get", "gateway", "-A", "-o", "json"),
 	})
@@ -539,48 +275,4 @@ func renderK8sStatus(w io.Writer, s K8sClusterStatus) error {
 		_, _ = fmt.Fprintf(gtw, "%s\t%s\t%s\t%s\t%t\n", gw.Namespace, gw.Name, gw.ClassName, addr, gw.Programmed)
 	}
 	return gtw.Flush()
-}
-
-func runKubectl(ctx context.Context, opts *CLIOptions, kcPath string, args ...string) error {
-	_, err := opts.runner().Run(ctx, ExecSpec{
-		Name: "kubectl",
-		Args: buildKubectlArgs(kcPath, args...),
-	})
-	return err
-}
-
-func applyKubectlStdin(ctx context.Context, opts *CLIOptions, kcPath, manifest string) error {
-	_, err := opts.runner().Run(ctx, ExecSpec{
-		Name:  "kubectl",
-		Args:  buildKubectlArgs(kcPath, "apply", "-f", "-"),
-		Stdin: strings.NewReader(manifest),
-	})
-	return err
-}
-
-func writeTempFile(pattern, content string) (string, func(), error) {
-	f, err := os.CreateTemp("", pattern)
-	if err != nil {
-		return "", func() {}, err
-	}
-	path := f.Name()
-	if _, err := f.WriteString(content); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
-		return "", func() {}, err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(path)
-		return "", func() {}, err
-	}
-	return path, func() { _ = os.Remove(path) }, nil
-}
-
-func slicesContainsLine(text, target string) bool {
-	for _, line := range strings.Split(text, "\n") {
-		if strings.TrimSpace(line) == target {
-			return true
-		}
-	}
-	return false
 }

@@ -16,12 +16,14 @@
 
 ### Repository layout
 
-- Place cross-stack lookup helpers (`LookupPlatform`, `LookupShared`, and `LookupEnv`) in the root `libs/components` package, shared lifecycle contracts in `libs/components/core`, provider packages in `libs/components/{gcp,vercel,neon,kinde,synthetic}`, flat general Go helpers in `libs/goutils`, and flat test-only helpers in `libs/testutils`. See [docs/architecture/index.md](./docs/architecture/index.md).
+- Place CLI-independent core OpenBase primitives (repo config discovery, shared Pulumi backend queries, `openbaseManifest` parsing, stack coordinate resolution, and service discovery) in `libs/openbase`; keep `apps/based` thin with `BasedContext` CLI wiring only.
+- Place cross-stack lookup helpers (`LookupPlatform`, `LookupShared`, and `LookupEnv`) in the root `libs/components` package, shared lifecycle contracts in `libs/components/core` ([Proposed] consolidate `libs/components/core` into `libs/openbase` in a dedicated follow-up), provider packages in `libs/components/{gcp,vercel,neon,kinde,synthetic}`, flat general Go helpers in `libs/goutils`, OS/process extensions in `libs/goutils/osx`, generic Pulumi SDK and CLI helpers in `libs/goutils/pulumix`, and flat test-only helpers in `libs/testutils`. See [docs/architecture/index.md](./docs/architecture/index.md).
+- Keep OpenBase libraries and `apps/based` decoupled from Premise: never read `premise.yaml` or depend on Premise-specific config inside OpenBase code.
 - Keep top-level `e2e/` organized by target suite, with component end-to-end suites and consumer fixtures under [e2e/components](./e2e/README.md).
 
 ### File layout
 
-- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place typed package-private Kubernetes CRD wrappers one-per-file under `<provider>/internal/crds/`, reusable test harness utilities in `libs/testutils`, general Go helpers in `libs/goutils`, and Pulumi SDK output extensions in `libs/goutils/pulumix` (`pulumix.*`) (prefer Go standard library utilities over custom wrappers).
+- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place typed package-private Kubernetes CRD wrappers one-per-file under `<provider>/internal/crds/`, reusable test harness utilities in `libs/testutils`, general Go helpers in `libs/goutils`, OS/process extensions in `libs/goutils/osx`, and generic Pulumi SDK/CLI extensions in `libs/goutils/pulumix` (`pulumix.*`) (prefer Go standard library utilities over custom wrappers).
 - Order declarations under `// Public API` as constants and errors, then all exported types/structs, then exported constructors, lookups, and methods, followed by unexported helpers under `// Private helpers` in handwritten Go files.
 
 ## Style

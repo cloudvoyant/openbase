@@ -1,8 +1,8 @@
 # based (`ob`)
 
-The OpenBase command-line interface for shared-backend discovery, `openbaseManifest` lookups, authenticated service probing and proxying, and local `kind` Kubernetes clusters.
+The OpenBase command-line interface for shared-backend discovery, `openbaseManifest` lookups, authenticated service probing and proxying, and platform Kubernetes inspection.
 
-`based` reads `PULUMI_BACKEND_URL` (or your logged-in Pulumi backend / `Pulumi.yaml`) and `openbaseManifest` stack outputs directly, so developers and CI jobs can inspect and reach `public`, `authenticated`, `internal`, and `private` services across repositories without extra config files.
+`based` reads `PULUMI_BACKEND_URL` (or your logged-in Pulumi backend / `Pulumi.yaml`) and `openbaseManifest` stack outputs directly via `libs/openbase`, so developers and CI jobs can inspect and reach `public`, `authenticated`, `internal`, and `private` services across repositories without extra config files.
 
 ## Install
 
@@ -20,7 +20,7 @@ The workspace build task creates both `dist/based` and the short `dist/ob` symli
 
 - **Backend URL:** Resolved in order from `--backend`, `PULUMI_BACKEND_URL`, `Pulumi.yaml` (`backend.url`), or the currently logged-in Pulumi backend.
 - **Organization:** Resolved from `--org`, auto-detected from stacks in the backend, or defaults to `organization` for self-hosted `file://`/`gs://` backends.
-- **Project (`--project` / `-p`):** Inside an application repository, `based` walks upward and reads `infra/env/Pulumi.yaml`, `infra/shared/Pulumi.yaml` (stripping `-shared`), `Pulumi.yaml`, or `premise.yaml`. Outside a repository, pass `--project <name>`.
+- **Project (`--project` / `-p`):** Inside an application repository, `based` walks upward and reads `infra/env/Pulumi.yaml`, `infra/shared/Pulumi.yaml` (stripping `-shared`), or `./Pulumi.yaml`. Outside a repository, pass `--project <name>`.
 - **Environment (`--env` / `-e`):** Uses `--env`, `OPENBASE_ENV`, `"platform"` when `--project platform`, the active Git branch if it starts with `preview-`, or defaults to `dev`.
 
 ## Commands
@@ -71,29 +71,20 @@ based service proxy ops --project difflab-io --env preview-pr-42 --port 8080
 based service proxy worker --project difflab-io --env preview-pr-42 --port 8081
 ```
 
-When targeting a local `kind` cluster whose `*.openbase.local` hostname is not in public DNS, pass `--gateway-addr 127.0.0.1:<port>` (or set `OPENBASE_GATEWAY_ADDR`) so `curl` and `proxy` dial the port-forwarded Envoy Gateway while preserving the `Host` header.
+When targeting a port-forwarded cluster whose hostname is not in public DNS, pass `--gateway-addr 127.0.0.1:<port>` (or set `OPENBASE_GATEWAY_ADDR`) so `curl` and `proxy` dial the port-forwarded Envoy Gateway while preserving the `Host` header.
 
 ### `based k8s`
 
-Manage disposable local `kind` clusters pre-wired with Envoy Gateway and inspect local or platform clusters:
+Inspect platform Kubernetes clusters and export kubeconfig directly from `openbaseManifest`:
 
 ```sh
-# Start a local kind cluster with Envoy Gateway (GatewayClass: eg)
-based k8s up
+# Check node, GatewayClass (eg), Gateway, and controller readiness on the platform cluster
+based k8s status
+based k8s status --cluster k8s-prod --json
 
-# Start with Calico CNI, Knative Serving, and agent-sandbox enabled
-based k8s up --all
-
-# Check node, GatewayClass, Gateway, and controller readiness
-based k8s status --local
-based k8s status --platform
-
-# Export kubeconfig from local kind or platform openbaseManifest
-based k8s kubeconfig --local --write /tmp/local.kubeconfig
-based k8s kubeconfig --platform --write /tmp/platform.kubeconfig
-
-# Tear down the local kind cluster
-based k8s down
+# Export the platform cluster kubeconfig to stdout or a 0600 file
+based k8s kubeconfig
+based k8s kubeconfig --cluster k8s --write /tmp/platform.kubeconfig
 ```
 
 ## Develop
