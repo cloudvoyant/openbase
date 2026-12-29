@@ -26,10 +26,6 @@ var (
 	_ core.Resource        = (*ServiceRef)(nil)
 )
 
-func init() {
-	core.RegisterRemoteBindingsHandler("k8s-service", remoteServiceBindings)
-}
-
 const (
 	// VisibilityPublic exposes the service externally through PublicGateway (auto-protecting preview-* unless disabled).
 	VisibilityPublic = core.VisibilityPublic
@@ -1748,18 +1744,6 @@ func buildServiceLink(meta core.ResourceMeta, res *Service) core.LinkDescriptor 
 			)
 		},
 	}
-}
-
-func remoteServiceBindings(g core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-	return resolveClusterAwareServiceBindings(
-		remote.Name(),
-		remote.Attr("clusterId"),
-		remote.Attr("visibility"),
-		remote.Attr("internalUrl"),
-		remote.Attr("externalUrl"),
-		remote.Attr("url"),
-		g,
-	)
 }
 
 func resolveClusterAwareServiceBindings(

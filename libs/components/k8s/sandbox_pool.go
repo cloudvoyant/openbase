@@ -17,10 +17,64 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatelessResource = (*SandboxPool)(nil)
+var (
+	_ core.StatelessResource = (*SandboxPool)(nil)
+	_ core.Resource          = (*SandboxPoolRef)(nil)
+)
 
-func init() {
-	core.RegisterRemoteBindingsHandler("k8s-sandbox-pool", remoteSandboxPoolBindings)
+// SandboxPoolRef provides typed, linkable cross-stack access to a k8s.SandboxPool exported in openbaseManifest.
+type SandboxPoolRef struct {
+	pulumi.ResourceState
+
+	Name         string
+	Namespace    pulumi.StringOutput
+	TemplateName pulumi.StringOutput
+	IdleTTLSecs  pulumi.StringOutput
+	MaxSandboxes pulumi.StringOutput
+}
+
+// LookupSandboxPool resolves a linkable k8s.SandboxPool by alias name from an openbase.LookupEnv ScopeRef.
+func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &SandboxPoolRef{
+		Name:         name,
+		Namespace:    scope.ManifestAttr("k8s-sandbox-pool", alias, "namespace"),
+		TemplateName: scope.ManifestAttr("k8s-sandbox-pool", alias, "templateName"),
+		IdleTTLSecs:  scope.ManifestAttr("k8s-sandbox-pool", alias, "idleTtlSecs"),
+		MaxSandboxes: scope.ManifestAttr("k8s-sandbox-pool", alias, "maxSandboxes"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up SandboxPool handle.
+func (r *SandboxPoolRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "k8s-sandbox-pool"}
+}
+
+// Link returns the SANDBOX_* runtime bindings for the looked-up SandboxPool.
+func (r *SandboxPoolRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "k8s-sandbox-pool",
+		Attributes: map[string]pulumi.StringOutput{
+			"namespace":    r.Namespace,
+			"templateName": r.TemplateName,
+			"idleTtlSecs":  r.IdleTTLSecs,
+			"maxSandboxes": r.MaxSandboxes,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"SANDBOX_NAMESPACE":     r.Namespace,
+					"SANDBOX_TEMPLATE_NAME": r.TemplateName,
+					"SANDBOX_IDLE_TTL_SECS": r.IdleTTLSecs,
+					"SANDBOX_MAX_COUNT":     r.MaxSandboxes,
+				},
+			}, nil
+		},
+	}
 }
 
 const (
@@ -571,17 +625,6 @@ func buildSandboxPoolLink(meta core.ResourceMeta, res *SandboxPool) core.LinkDes
 			}, nil
 		},
 	}
-}
-
-func remoteSandboxPoolBindings(_ core.LinkGrantContext, remote *core.RemoteResource) (core.LinkBindings, error) {
-	return core.LinkBindings{
-		Env: map[string]pulumi.StringOutput{
-			"SANDBOX_NAMESPACE":     remote.Attr("namespace"),
-			"SANDBOX_TEMPLATE_NAME": remote.Attr("templateName"),
-			"SANDBOX_IDLE_TTL_SECS": remote.Attr("idleTtlSecs"),
-			"SANDBOX_MAX_COUNT":     remote.Attr("maxSandboxes"),
-		},
-	}, nil
 }
 
 func registerSandboxPoolOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *SandboxPool) error {
