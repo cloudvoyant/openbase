@@ -154,7 +154,7 @@ type Service struct {
 	K8sService *corev1.Service
 	// HTTPRoute is the Gateway API HTTPRoute attaching this service to PublicGateway or InternalGateway (nil when private).
 	HTTPRoute *apiextensions.CustomResource
-	// BypassSecret is the Kubernetes Secret backing Envoy Gateway apiKeyAuth when edge auth is active.
+	// BypassSecret is the Kubernetes Secret backing Envoy Gateway apiKeyAuth when Gateway auth is active.
 	BypassSecret *corev1.Secret
 	// OIDCSecret is the Kubernetes Secret backing Envoy Gateway oidc when staff OIDC is configured.
 	OIDCSecret *corev1.Secret
@@ -304,7 +304,7 @@ func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pul
 
 // Private helpers ------------------------------------------------------------
 
-type resolvedEdgeAuth struct {
+type resolvedGatewayAuth struct {
 	active           bool
 	isRemoteCluster  bool
 	bypassHeader     pulumi.StringOutput
@@ -376,7 +376,7 @@ func provisionService(
 	clusterData k8sClusterData,
 	res *Service,
 ) error {
-	authCfg, err := resolveServiceEdgeAuth(meta, spec, clusterData)
+	authCfg, err := resolveServiceGatewayAuth(meta, spec, clusterData)
 	if err != nil {
 		return err
 	}
@@ -420,21 +420,21 @@ func provisionService(
 	return createServiceNetworkPolicy(ctx, name, meta, spec, clusterData, prov, nsState, labels, res)
 }
 
-func resolveServiceEdgeAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) (resolvedEdgeAuth, error) {
+func resolveServiceGatewayAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) (resolvedGatewayAuth, error) {
 	if spec.Visibility == VisibilityAuthenticated {
 		return resolveAuthenticatedServiceAuth(spec.Auth)
 	}
-	if !serviceRequiresEdgeAuth(meta, spec) {
-		return resolvedEdgeAuth{}, nil
+	if !serviceRequiresGatewayAuth(meta, spec) {
+		return resolvedGatewayAuth{}, nil
 	}
-	svcHasAuth := edgeAuthHasProvider(spec.Auth)
+	svcHasAuth := authConfigHasProvider(spec.Auth)
 	if !svcHasAuth && clusterData.hasInternalAuthKnown && !clusterData.hasInternalAuth {
 		if spec.Visibility == VisibilityInternal {
-			return resolvedEdgeAuth{}, ErrInternalAuthRequired
+			return resolvedGatewayAuth{}, ErrInternalAuthRequired
 		}
-		return resolvedEdgeAuth{}, nil
+		return resolvedGatewayAuth{}, nil
 	}
-	out := mergeEdgeAuth(spec.Auth, clusterData)
+	out := mergeGatewayAuth(spec.Auth, clusterData)
 	out.active = true
 	if spec.Visibility == VisibilityInternal && !svcHasAuth && !clusterData.hasInternalAuthKnown {
 		out.bypassSecret = enforceRemoteInternalAuth(clusterData.hasInternalAuthOut, out.bypassSecret)
@@ -442,23 +442,23 @@ func resolveServiceEdgeAuth(meta core.ResourceMeta, spec ServiceArgs, clusterDat
 	return out, nil
 }
 
-func resolveAuthenticatedServiceAuth(cfg *AuthConfig) (resolvedEdgeAuth, error) {
-	if !edgeAuthHasProvider(cfg) {
-		return resolvedEdgeAuth{}, ErrAuthRequired
+func resolveAuthenticatedServiceAuth(cfg *AuthConfig) (resolvedGatewayAuth, error) {
+	if !authConfigHasProvider(cfg) {
+		return resolvedGatewayAuth{}, ErrAuthRequired
 	}
 	out := buildExplicitAuth(cfg)
 	out.active = true
 	return out, nil
 }
 
-func serviceRequiresEdgeAuth(meta core.ResourceMeta, spec ServiceArgs) bool {
+func serviceRequiresGatewayAuth(meta core.ResourceMeta, spec ServiceArgs) bool {
 	if spec.Visibility == VisibilityInternal {
 		return true
 	}
 	return spec.Visibility == VisibilityPublic && meta.Environment.IsPreview() && boolPtrOrDefault(spec.ProtectPreviews, true)
 }
 
-func edgeAuthHasProvider(cfg *AuthConfig) bool {
+func authConfigHasProvider(cfg *AuthConfig) bool {
 	if cfg == nil {
 		return false
 	}
@@ -468,9 +468,9 @@ func edgeAuthHasProvider(cfg *AuthConfig) bool {
 	return hasOIDC || hasJWT || hasBypass
 }
 
-func buildExplicitAuth(cfg *AuthConfig) resolvedEdgeAuth {
+func buildExplicitAuth(cfg *AuthConfig) resolvedGatewayAuth {
 	empty := pulumi.String("").ToStringOutput()
-	out := resolvedEdgeAuth{
+	out := resolvedGatewayAuth{
 		bypassHeader:     pulumi.String(DefaultBypassHeaderName).ToStringOutput(),
 		bypassSecret:     empty,
 		oidcIssuerURL:    empty,
@@ -483,12 +483,12 @@ func buildExplicitAuth(cfg *AuthConfig) resolvedEdgeAuth {
 		jwtAudiences:     empty,
 		publicPaths:      empty,
 	}
-	applyEdgeAuthOverrides(&out, cfg)
+	applyGatewayAuthOverrides(&out, cfg)
 	return out
 }
 
-func mergeEdgeAuth(override *AuthConfig, clusterData k8sClusterData) resolvedEdgeAuth {
-	out := resolvedEdgeAuth{
+func mergeGatewayAuth(override *AuthConfig, clusterData k8sClusterData) resolvedGatewayAuth {
+	out := resolvedGatewayAuth{
 		bypassHeader:     nonEmptyOutputOr(clusterData.bypassHeader, DefaultBypassHeaderName),
 		bypassSecret:     clusterData.bypassSecret,
 		oidcIssuerURL:    clusterData.oidcIssuerURL,
@@ -508,23 +508,23 @@ func mergeEdgeAuth(override *AuthConfig, clusterData k8sClusterData) resolvedEdg
 	if override == nil {
 		return out
 	}
-	applyEdgeAuthOverrides(&out, override)
+	applyGatewayAuthOverrides(&out, override)
 	return out
 }
 
-func applyEdgeAuthOverrides(out *resolvedEdgeAuth, override *AuthConfig) {
+func applyGatewayAuthOverrides(out *resolvedGatewayAuth, override *AuthConfig) {
 	if override == nil {
 		return
 	}
 	applyBypassAuthOverrides(out, override.Bypass)
-	applyOIDCEdgeAuthOverrides(out, override.OIDC)
+	applyOIDCGatewayAuthOverrides(out, override.OIDC)
 	applyJWTAuthOverrides(out, override.JWT)
 	if len(override.PublicPaths) > 0 {
 		out.publicPaths = mergeCSVOutputs(out.publicPaths, override.PublicPaths)
 	}
 }
 
-func applyBypassAuthOverrides(out *resolvedEdgeAuth, bypass *BypassAuthConfig) {
+func applyBypassAuthOverrides(out *resolvedGatewayAuth, bypass *BypassAuthConfig) {
 	if bypass == nil {
 		return
 	}
@@ -537,7 +537,7 @@ func applyBypassAuthOverrides(out *resolvedEdgeAuth, bypass *BypassAuthConfig) {
 	}
 }
 
-func applyJWTAuthOverrides(out *resolvedEdgeAuth, jwt *JWTAuthConfig) {
+func applyJWTAuthOverrides(out *resolvedGatewayAuth, jwt *JWTAuthConfig) {
 	if jwt == nil {
 		return
 	}
@@ -553,7 +553,7 @@ func applyJWTAuthOverrides(out *resolvedEdgeAuth, jwt *JWTAuthConfig) {
 	}
 }
 
-func applyOIDCEdgeAuthOverrides(out *resolvedEdgeAuth, oidc *OIDCAuthConfig) {
+func applyOIDCGatewayAuthOverrides(out *resolvedGatewayAuth, oidc *OIDCAuthConfig) {
 	if oidc == nil {
 		return
 	}
@@ -1151,7 +1151,7 @@ func createServiceRoutingAndAuth(
 	_ core.ResourceMeta,
 	spec ServiceArgs,
 	clusterData k8sClusterData,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1199,7 +1199,7 @@ func createServiceRoutingAndAuth(
 	if !authCfg.active {
 		return nil
 	}
-	return createEdgeSecurityPolicies(ctx, name, routeName, authCfg, prov, nsState, labels, route, res)
+	return createGatewaySecurityPolicies(ctx, name, routeName, authCfg, prov, nsState, labels, route, res)
 }
 
 func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, rules pulumi.Output) pulumi.Output {
@@ -1225,7 +1225,7 @@ func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, rules pulumi.Out
 	})
 }
 
-func buildHTTPRouteRules(name, nsName string, spec ServiceArgs, authCfg resolvedEdgeAuth) pulumi.Output {
+func buildHTTPRouteRules(name, nsName string, spec ServiceArgs, authCfg resolvedGatewayAuth) pulumi.Output {
 	backend := buildHTTPRouteBackend(name, nsName, spec)
 	if !authCfg.active {
 		return pulumi.ToOutput([]map[string]any{
@@ -1369,10 +1369,10 @@ func newHTTPRouteRule(ruleName string, matches []map[string]any, backend routeBa
 	return rule
 }
 
-func createEdgeSecurityPolicies(
+func createGatewaySecurityPolicies(
 	ctx *pulumi.Context,
 	name, routeName string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1406,7 +1406,7 @@ func createEdgeSecurityPolicies(
 func createBypassAuthSecret(
 	ctx *pulumi.Context,
 	name string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1479,7 +1479,7 @@ func createBypassSecurityPolicy(
 func createOptionalJWTSecurityPolicy(
 	ctx *pulumi.Context,
 	name, routeName string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1504,7 +1504,7 @@ func createOptionalJWTSecurityPolicy(
 func newJWTSecurityPolicy(
 	ctx *pulumi.Context,
 	name, routeName string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1554,7 +1554,7 @@ func newJWTSecurityPolicy(
 func createBrowserSecurityPolicy(
 	ctx *pulumi.Context,
 	name, routeName, bypassSecName string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -1601,7 +1601,7 @@ func createBrowserSecurityPolicy(
 
 func buildBrowserSecurityPolicySpec(
 	routeName, bypassSecName, oidcSecName string,
-	authCfg resolvedEdgeAuth,
+	authCfg resolvedGatewayAuth,
 	externalURL pulumi.StringOutput,
 ) pulumi.Output {
 	return pulumi.All(

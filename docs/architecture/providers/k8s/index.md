@@ -36,7 +36,7 @@ flowchart LR
 
 - **Zero `NewEnvironment` boilerplate:** App stacks pass `Cluster` directly into `k8s.NewService` and `k8s.NewSandboxPool`, inferring the tier from `ctx.Stack()` identically to `gcp`, `vercel`, `neon`, and `kinde`.
 - **Stateless-only scope:** Stateful K8s Postgres (`based pg`) and K8s object storage (`based storage`) remain deferred; services link `neon.Database`, `gcp.Bucket`, or external BYO credentials through `Links`.
-- **Zero third-party VPN/mesh SaaS coupling:** All ingress, TLS, and edge auth use standard CNCF Gateway API, Envoy Gateway, `cert-manager`, Knative Serving, and Kubernetes `NetworkPolicy`.
+- **Zero third-party VPN/mesh SaaS coupling:** All ingress, TLS, and Gateway auth use standard CNCF Gateway API, Envoy Gateway, `cert-manager`, Knative Serving, and Kubernetes `NetworkPolicy`.
 
 ## References
 

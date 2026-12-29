@@ -9,7 +9,7 @@ order: 2
 
 `k8s.NewService` implements `core.ServiceResource` (`openbase:k8s:Service`, manifest kind `"k8s-service"`). It deploys one unified Kubernetes compute primitive covering web apps, REST APIs, WebSockets, SSE, and gRPC/ConnectRPC (`h2c`), hiding raw `Namespace`, `LimitRange`, `Secret`, `ksvc`/`Deployment`, `Backend`, `HTTPRoute`, `SecurityPolicy`, and `NetworkPolicy` boilerplate behind OpenBase's 4-tier `Visibility` and `Links` contracts.
 
-## Routing and dual-rule edge auth
+## Routing and Envoy Gateway auth
 
 ```mermaid
 flowchart TD

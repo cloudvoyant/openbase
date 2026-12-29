@@ -65,7 +65,7 @@ func TestServiceIntegration(t *testing.T) {
 				require.Contains(t, rb, "openbase-workload-binding")
 			})
 
-			t.Run("then the public service returns HTTP 200 via PublicGateway without edge auth", func(t *testing.T) {
+			t.Run("then the public service returns HTTP 200 via PublicGateway without Gateway auth", func(t *testing.T) {
 				resp := h.probeGateway(t, outputStr(providerDev.Outputs, "providerApiHost"), "/", nil)
 				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 				require.Contains(t, resp.Body, "dev-a1b2")
@@ -126,8 +126,8 @@ func TestServiceIntegration(t *testing.T) {
 			require.Equal(t, http.StatusOK, resp.StatusCode)
 		})
 
-		h.writeArtifact(t, "edge-auth-traces.txt", trace.String())
-		h.logEvent(t, "INFO", "k8s.edge_auth.verified", map[string]any{
+		h.writeArtifact(t, "gateway-auth-traces.txt", trace.String())
+		h.logEvent(t, "INFO", "k8s.gateway_auth.verified", map[string]any{
 			"oidc_redirect_url": kindOIDCRedirect,
 			"cookie_domain":     kindCookieDomain,
 		})
