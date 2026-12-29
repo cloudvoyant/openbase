@@ -209,12 +209,12 @@ func TestVercelWebApp(t *testing.T) {
 			mocks.assertCount(t, "vercel:index/deployment:Deployment", 1)
 			mocks.assertCount(t, "vercel:index/alias:Alias", 1)
 		})
-		t.Run("when Visibility is unset, internal, or invalid, then WebApp exposes normalized ServiceVisibility and rejects invalid values", func(t *testing.T) {
+		t.Run("when Visibility is unset or internal", func(t *testing.T) {
 			// Arrange.
 			var pubSvc, intSvc core.ServiceResource
 
 			// Act.
-			errValid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				a, err := vercel.NewWebApp(ctx, "web-pub", &vercel.WebAppArgs{
 					VercelProjectID: pulumi.String("prj_123"),
 				})
@@ -231,8 +231,26 @@ func TestVercelWebApp(t *testing.T) {
 				pubSvc, intSvc = a, b
 				return nil
 			}, pulumi.WithMocks("storefront", "dev", newVercelMocks()))
+			requireVercelNoErr(t, err)
 
-			errInvalid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			t.Run("then unset Visibility defaults to core.VisibilityPublic", func(t *testing.T) {
+				// Assert.
+				if pubSvc.ServiceVisibility() != core.VisibilityPublic {
+					t.Fatalf("default visibility = %q, want public", pubSvc.ServiceVisibility())
+				}
+			})
+
+			t.Run("then explicit internal Visibility exposes core.VisibilityInternal", func(t *testing.T) {
+				// Assert.
+				if intSvc.ServiceVisibility() != core.VisibilityInternal {
+					t.Fatalf("internal visibility = %q, want internal", intSvc.ServiceVisibility())
+				}
+			})
+		})
+
+		t.Run("when Visibility is invalid, then NewWebApp returns core.ErrInvalidVisibility", func(t *testing.T) {
+			// Arrange / Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := vercel.NewWebApp(ctx, "web-bad", &vercel.WebAppArgs{
 					VercelProjectID: pulumi.String("prj_123"),
 					Visibility:      "external-only",
@@ -241,15 +259,8 @@ func TestVercelWebApp(t *testing.T) {
 			}, pulumi.WithMocks("storefront", "dev", newVercelMocks()))
 
 			// Assert.
-			requireVercelNoErr(t, errValid)
-			if pubSvc.ServiceVisibility() != core.VisibilityPublic {
-				t.Fatalf("default visibility = %q, want public", pubSvc.ServiceVisibility())
-			}
-			if intSvc.ServiceVisibility() != core.VisibilityInternal {
-				t.Fatalf("internal visibility = %q, want internal", intSvc.ServiceVisibility())
-			}
-			if !errors.Is(errInvalid, core.ErrInvalidVisibility) {
-				t.Fatalf("expected ErrInvalidVisibility, got %v", errInvalid)
+			if !errors.Is(err, core.ErrInvalidVisibility) {
+				t.Fatalf("expected ErrInvalidVisibility, got %v", err)
 			}
 		})
 

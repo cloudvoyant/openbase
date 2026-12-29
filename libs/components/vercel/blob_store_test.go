@@ -92,7 +92,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 			require.Empty(t, <-seedTokCh)
 		})
 
-		t.Run("when using BranchConfig Disabled and LinkBindings, then Disabled skips seeding and Links emit BLOB_BASE_URL and BLOB_READ_WRITE_TOKEN", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true and the BlobStore is linked into a consumer", func(t *testing.T) {
 			// Arrange.
 			mocks := &blobTestMocks{counts: map[string]int{}}
 			baseCh := make(chan string, 1)
@@ -123,12 +123,20 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 				res.Bindings.Secrets["BLOB_READ_WRITE_TOKEN"].ApplyT(func(v string) string { tokCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("storefront", "preview-pr-11", mocks))
-
-			// Assert.
 			require.NoError(t, err)
-			require.Empty(t, branchSrc)
-			require.Equal(t, "https://abcxyz.public.blob.vercel-storage.com", <-baseCh)
-			require.Equal(t, "vercel_blob_rw_prev", <-tokCh)
+			baseURL := <-baseCh
+			rwTok := <-tokCh
+
+			t.Run("then BranchSource is empty", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, branchSrc)
+			})
+
+			t.Run("then Links emit BLOB_BASE_URL and secret BLOB_READ_WRITE_TOKEN bindings", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "https://abcxyz.public.blob.vercel-storage.com", baseURL)
+				require.Equal(t, "vercel_blob_rw_prev", rwTok)
+			})
 		})
 	})
 

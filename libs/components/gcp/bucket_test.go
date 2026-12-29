@@ -105,7 +105,7 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 			require.Empty(t, <-seedSrcCh)
 		})
 
-		t.Run("when BranchConfig disables preview branching or seeds stage from prod with SeedLimits, then SeedSource and STORAGE_* link bindings match the configuration", func(t *testing.T) {
+		t.Run("when BranchConfig disables preview branching or seeds stage from prod with SeedLimits", func(t *testing.T) {
 			// Arrange.
 			mocks := &bucketTestMocks{}
 			bucketBindingCh := make(chan string, 1)
@@ -154,14 +154,28 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 				resolved.Bindings.Env["GCP_PROJECT_ID"].ApplyT(func(v string) string { projBindingCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("storefront", "stage", mocks))
-
-			// Assert.
 			require.NoError(t, err)
-			require.Empty(t, disabledSrc)
-			require.Equal(t, "cv-openbase-storefront-prod-stage-uploads", <-stageSeedSrcCh)
-			require.Equal(t, "cv-openbase-storefront-stage-stage-uploads", <-bucketBindingCh)
-			require.Equal(t, "gs://cv-openbase-storefront-stage-stage-uploads", <-urlBindingCh)
-			require.Equal(t, "cloudvoyant-openbase", <-projBindingCh)
+			stageSeedSrc := <-stageSeedSrcCh
+			bucketBinding := <-bucketBindingCh
+			urlBinding := <-urlBindingCh
+			projBinding := <-projBindingCh
+
+			t.Run("then Branch.Disabled clears BranchSource on preview", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, disabledSrc)
+			})
+
+			t.Run("then StageFrom resolves the configured SeedSource", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "cv-openbase-storefront-prod-stage-uploads", stageSeedSrc)
+			})
+
+			t.Run("then Links emit STORAGE_BUCKET, STORAGE_BUCKET_URL, and GCP_PROJECT_ID bindings", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "cv-openbase-storefront-stage-stage-uploads", bucketBinding)
+				require.Equal(t, "gs://cv-openbase-storefront-stage-stage-uploads", urlBinding)
+				require.Equal(t, "cloudvoyant-openbase", projBinding)
+			})
 		})
 	})
 

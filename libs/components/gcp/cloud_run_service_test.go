@@ -143,7 +143,7 @@ func TestCloudRunService(t *testing.T) {
 			assertCloudRunBaseDomainAndMappings(t)
 		})
 
-		t.Run("when Visibility is private, then ServiceVisibility resolves to private with internal-only ingress", func(t *testing.T) {
+		t.Run("when Visibility is private", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 			var privSvc core.ServiceResource
@@ -162,19 +162,25 @@ func TestCloudRunService(t *testing.T) {
 				privSvc = p
 				return nil
 			}, pulumi.WithMocks("storefront", "dev", mocks))
-
-			// Assert.
 			requireGCPNoErr(t, err)
-			if privSvc.ServiceVisibility() != core.VisibilityPrivate {
-				t.Fatalf("expected private visibility, got %q", privSvc.ServiceVisibility())
-			}
-			svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
-			if !ok || svcRec.inputs["ingress"].StringValue() != "INGRESS_TRAFFIC_INTERNAL_ONLY" {
-				t.Fatalf("expected INGRESS_TRAFFIC_INTERNAL_ONLY, got %+v", svcRec.inputs["ingress"])
-			}
+
+			t.Run("then ServiceVisibility returns core.VisibilityPrivate", func(t *testing.T) {
+				// Assert.
+				if privSvc.ServiceVisibility() != core.VisibilityPrivate {
+					t.Fatalf("expected private visibility, got %q", privSvc.ServiceVisibility())
+				}
+			})
+
+			t.Run("then Cloud Run ingress is set to INGRESS_TRAFFIC_INTERNAL_ONLY", func(t *testing.T) {
+				// Assert.
+				svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
+				if !ok || svcRec.inputs["ingress"].StringValue() != "INGRESS_TRAFFIC_INTERNAL_ONLY" {
+					t.Fatalf("expected INGRESS_TRAFFIC_INTERNAL_ONLY, got %+v", svcRec.inputs["ingress"])
+				}
+			})
 		})
 
-		t.Run("when linking a bucket and peer service with caller Env overrides, then default LinkBindings wire automatically while caller Env wins", func(t *testing.T) {
+		t.Run("when linking a bucket and peer service with caller Env overrides", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 
@@ -209,20 +215,26 @@ func TestCloudRunService(t *testing.T) {
 				})
 				return err
 			}, pulumi.WithMocks("storefront", "dev", mocks))
-
-			// Assert.
 			requireGCPNoErr(t, err)
 			webRec, ok := mocks.findByName("gcp:cloudrunv2/service:Service", "web-svc")
 			if !ok {
 				t.Fatal("expected web-svc Cloud Run service")
 			}
 			envVals := extractCloudRunEnvMap(webRec)
-			if envVals["STORAGE_BUCKET"] != "custom-override-bucket" {
-				t.Fatalf("expected caller override STORAGE_BUCKET, got %q", envVals["STORAGE_BUCKET"])
-			}
-			if envVals["BILLING_API_URL"] == "" || envVals["STORAGE_BUCKET_URL"] == "" || envVals["GCP_PROJECT_ID"] != "cloudvoyant-openbase" {
-				t.Fatalf("expected auto-wired LinkBindings in CloudRun env, got %+v", envVals)
-			}
+
+			t.Run("then explicit caller Env overrides the linked default", func(t *testing.T) {
+				// Assert.
+				if envVals["STORAGE_BUCKET"] != "custom-override-bucket" {
+					t.Fatalf("expected caller override STORAGE_BUCKET, got %q", envVals["STORAGE_BUCKET"])
+				}
+			})
+
+			t.Run("then non-overridden bucket and peer service bindings wire automatically", func(t *testing.T) {
+				// Assert.
+				if envVals["BILLING_API_URL"] == "" || envVals["STORAGE_BUCKET_URL"] == "" || envVals["GCP_PROJECT_ID"] != "cloudvoyant-openbase" {
+					t.Fatalf("expected auto-wired LinkBindings in CloudRun env, got %+v", envVals)
+				}
+			})
 		})
 	})
 }

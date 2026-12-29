@@ -75,7 +75,7 @@ func TestSyntheticComponents(t *testing.T) {
 				t.Fatalf("granted = %v, want %v", granted, wantGrants)
 			}
 		})
-		t.Run("when linking branched storage and a private peer service via BranchConfig and Visibility, then default bindings resolve cleanly and Disabled clears BranchSource", func(t *testing.T) {
+		t.Run("when linking branched storage and a private peer service via BranchConfig and Visibility", func(t *testing.T) {
 			// Arrange.
 			autoBucketCh := make(chan string, 1)
 			fallbackCh := make(chan string, 1)
@@ -124,14 +124,27 @@ func TestSyntheticComponents(t *testing.T) {
 				web.ResolvedEnv["PREMISE_API_URL"].ApplyT(func(v string) string { peerURLCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("storefront", "preview-pr-12", &mockMonitor{}))
-
-			// Assert.
 			require.NoError(t, err)
-			require.Empty(t, disabledSrc)
-			require.Equal(t, core.VisibilityPrivate, vis)
-			require.Equal(t, "storefront-preview-pr-12-uploads", <-autoBucketCh)
-			require.Equal(t, "storefront-dev-uploads", <-fallbackCh)
-			require.Equal(t, "https://storefront-preview-pr-12-premise-api.synthetic.local", <-peerURLCh)
+			autoBucket := <-autoBucketCh
+			fallbackBucket := <-fallbackCh
+			peerURL := <-peerURLCh
+
+			t.Run("then Branch.Disabled clears BranchSource", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, disabledSrc)
+			})
+
+			t.Run("then VisibilityPrivate exposes core.VisibilityPrivate", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, core.VisibilityPrivate, vis)
+			})
+
+			t.Run("then Links auto-wire STORAGE_BUCKET, STORAGE_FALLBACK_BUCKET, and PREMISE_API_URL", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "storefront-preview-pr-12-uploads", autoBucket)
+				require.Equal(t, "storefront-dev-uploads", fallbackBucket)
+				require.Equal(t, "https://storefront-preview-pr-12-premise-api.synthetic.local", peerURL)
+			})
 		})
 	})
 }

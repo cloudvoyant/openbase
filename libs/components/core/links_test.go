@@ -56,7 +56,7 @@ func TestLinksAndTags(t *testing.T) {
 			require.Equal(t, "orders-preview-pr-7-api", <-grantedCh)
 			require.Equal(t, "db.internal", <-attrCh)
 		})
-		t.Run("when linking duplicate kinds with caller overrides, then duplicate keys are name-prefixed and caller values win", func(t *testing.T) {
+		t.Run("when linking duplicate kinds with caller overrides", func(t *testing.T) {
 			// Arrange.
 			primaryDBCh := make(chan string, 1)
 			analyticsDBCh := make(chan string, 1)
@@ -110,15 +110,25 @@ func TestLinksAndTags(t *testing.T) {
 				plain["DIRECT_URL"].ApplyT(func(v string) string { overrideCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("orders", "dev", &noopMocks{}))
-
-			// Assert.
 			require.NoError(t, err)
-			require.Equal(t, "postgres://caller-secret", <-primaryDBCh)
-			require.Equal(t, "postgres://analytics", <-analyticsDBCh)
-			require.Equal(t, "caller-bucket", <-bucketCh)
-			require.Equal(t, "postgres://caller-plain-direct", <-overrideCh)
-			require.True(t, plainKeys["DIRECT_URL"])
-			require.False(t, secretKeys["DIRECT_URL"])
+			primaryDB := <-primaryDBCh
+			analyticsDB := <-analyticsDBCh
+			bucketVal := <-bucketCh
+			directOverride := <-overrideCh
+
+			t.Run("then duplicate kinds are disambiguated with normalized name prefixes", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "postgres://analytics", analyticsDB)
+			})
+
+			t.Run("then caller Env and Secrets overrides win and clear opposite-visibility entries", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "postgres://caller-secret", primaryDB)
+				require.Equal(t, "caller-bucket", bucketVal)
+				require.Equal(t, "postgres://caller-plain-direct", directOverride)
+				require.True(t, plainKeys["DIRECT_URL"])
+				require.False(t, secretKeys["DIRECT_URL"])
+			})
 		})
 
 		t.Run("when two linked resources share the same name and emit the same binding key, then ResolveLinks fails with ErrDuplicateLinkBinding", func(t *testing.T) {
@@ -167,21 +177,27 @@ func TestLinksAndTags(t *testing.T) {
 		dbDefaults := core.BranchDefaults{StageFromProd: true, PreviewFromDev: true}
 		bucketDefaults := core.BranchDefaults{StageFromProd: false, PreviewFromDev: true}
 
-		t.Run("when BranchConfig is nil on stage and preview, then provider defaults apply cleanly", func(t *testing.T) {
+		t.Run("when BranchConfig is nil on stage and preview", func(t *testing.T) {
 			// Act.
 			stageDB := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, dbDefaults)
 			prevDB := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, dbDefaults)
 			stageBkt := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, bucketDefaults)
 			prevBkt := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, bucketDefaults)
 
-			// Assert.
-			require.Equal(t, "prod", stageDB.From)
-			require.Equal(t, "dev", prevDB.From)
-			require.Empty(t, stageBkt.From)
-			require.Equal(t, "dev", prevBkt.From)
+			t.Run("then database defaults branch stage from prod and preview from dev", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "prod", stageDB.From)
+				require.Equal(t, "dev", prevDB.From)
+			})
+
+			t.Run("then storage defaults leave stage empty and branch preview from dev", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, stageBkt.From)
+				require.Equal(t, "dev", prevBkt.From)
+			})
 		})
 
-		t.Run("when BranchConfig sets Disabled, StageFrom, PreviewFrom, or SeedLimits, then it overrides tier defaults", func(t *testing.T) {
+		t.Run("when BranchConfig sets Disabled, StageFrom, PreviewFrom, or SeedLimits", func(t *testing.T) {
 			// Act.
 			disabled := core.ResolveBranchConfig(nil, core.Environment("preview-pr-5"), "orders", &core.BranchConfig{
 				Disabled: true,
@@ -192,16 +208,22 @@ func TestLinksAndTags(t *testing.T) {
 				Seed:        &core.SeedLimits{MaxObjects: 250, MaxBytes: 128 << 20},
 			}, bucketDefaults)
 
-			// Assert.
-			require.True(t, disabled.Disabled)
-			require.True(t, disabled.SeedDisabled)
-			require.Empty(t, disabled.From)
-			require.Equal(t, "prod", stageSeeded.From)
-			require.Equal(t, 250, stageSeeded.MaxObjects)
-			require.Equal(t, int64(128<<20), stageSeeded.MaxBytes)
+			t.Run("then Disabled clears From and disables seeding", func(t *testing.T) {
+				// Assert.
+				require.True(t, disabled.Disabled)
+				require.True(t, disabled.SeedDisabled)
+				require.Empty(t, disabled.From)
+			})
+
+			t.Run("then StageFrom and SeedLimits override tier defaults", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "prod", stageSeeded.From)
+				require.Equal(t, 250, stageSeeded.MaxObjects)
+				require.Equal(t, int64(128<<20), stageSeeded.MaxBytes)
+			})
 		})
 
-		t.Run("when CustomStateful configures BranchConfig vs Disabled, then BranchSource reflects the resolved lineage", func(t *testing.T) {
+		t.Run("when CustomStateful configures BranchConfig vs Disabled", func(t *testing.T) {
 			// Arrange.
 			var branchedSrc, disabledSrc string
 
@@ -227,11 +249,17 @@ func TestLinksAndTags(t *testing.T) {
 				disabledSrc = b.BranchSource()
 				return nil
 			}, pulumi.WithMocks("orders", "preview-pr-9", &noopMocks{}))
-
-			// Assert.
 			require.NoError(t, err)
-			require.Equal(t, "dev", branchedSrc)
-			require.Empty(t, disabledSrc)
+
+			t.Run("then PreviewFrom sets BranchSource to dev", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "dev", branchedSrc)
+			})
+
+			t.Run("then Disabled leaves BranchSource empty", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, disabledSrc)
+			})
 		})
 	})
 

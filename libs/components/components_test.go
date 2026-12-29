@@ -75,7 +75,7 @@ func TestComponentsComposition(t *testing.T) {
 			}
 		})
 
-		t.Run("when passing WithEnv or WithStackRef overrides, then LookupEnv targets the requested stack and rejects invalid inputs", func(t *testing.T) {
+		t.Run("when passing WithEnv or WithStackRef overrides", func(t *testing.T) {
 			// Arrange.
 			var envOverrideRef, fullOverrideRef string
 
@@ -93,7 +93,25 @@ func TestComponentsComposition(t *testing.T) {
 				fullOverrideRef = b.StackName()
 				return nil
 			}, pulumi.WithMocks("difflab-io", "preview-pr-42", newScopeMocks(false)))
+			requireNoErr(t, errValid)
 
+			t.Run("then WithEnv targets the requested preview stack", func(t *testing.T) {
+				// Assert.
+				if envOverrideRef != "organization/premise-io/preview-pr-99" {
+					t.Fatalf("WithEnv ref = %q", envOverrideRef)
+				}
+			})
+
+			t.Run("then WithStackRef targets the explicit stack coordinate", func(t *testing.T) {
+				// Assert.
+				if fullOverrideRef != "cloudvoyant/billing-api/stage" {
+					t.Fatalf("WithStackRef ref = %q", fullOverrideRef)
+				}
+			})
+		})
+
+		t.Run("when passing shared or an invalid project name to LookupEnv", func(t *testing.T) {
+			// Act.
 			errSharedEnv := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv("shared"))
 				return err
@@ -104,25 +122,24 @@ func TestComponentsComposition(t *testing.T) {
 				return err
 			}, pulumi.WithMocks("difflab-io", "dev", newScopeMocks(false)))
 
-			// Assert.
-			requireNoErr(t, errValid)
-			if envOverrideRef != "organization/premise-io/preview-pr-99" {
-				t.Fatalf("WithEnv ref = %q", envOverrideRef)
-			}
-			if fullOverrideRef != "cloudvoyant/billing-api/stage" {
-				t.Fatalf("WithStackRef ref = %q", fullOverrideRef)
-			}
-			if !errors.Is(errSharedEnv, core.ErrInvalidEnvironment) {
-				t.Fatalf("expected ErrInvalidEnvironment for WithEnv(shared), got %v", errSharedEnv)
-			}
-			if !errors.Is(errBadProject, core.ErrInvalidIdentifier) {
-				t.Fatalf("expected ErrInvalidIdentifier for invalid project, got %v", errBadProject)
-			}
+			t.Run("then WithEnv(shared) returns core.ErrInvalidEnvironment", func(t *testing.T) {
+				// Assert.
+				if !errors.Is(errSharedEnv, core.ErrInvalidEnvironment) {
+					t.Fatalf("expected ErrInvalidEnvironment for WithEnv(shared), got %v", errSharedEnv)
+				}
+			})
+
+			t.Run("then an invalid project identifier returns core.ErrInvalidIdentifier", func(t *testing.T) {
+				// Assert.
+				if !errors.Is(errBadProject, core.ErrInvalidIdentifier) {
+					t.Fatalf("expected ErrInvalidIdentifier for invalid project, got %v", errBadProject)
+				}
+			})
 		})
 	})
 
 	t.Run("given typed LookupBucket and LookupCloudRunService refs from LookupShared and LookupEnv", func(t *testing.T) {
-		t.Run("when passing them into Links, then IAM grants and default Bindings resolve across stacks", func(t *testing.T) {
+		t.Run("when passing them into Links", func(t *testing.T) {
 			// Arrange.
 			mocks := newScopeMocks(false)
 			bucketCh := make(chan string, 1)
@@ -167,16 +184,24 @@ func TestComponentsComposition(t *testing.T) {
 				resolved.Bindings.Env["PREMISE_API_URL"].ApplyT(func(v string) string { peerURLCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("difflab", "preview-pr-9", mocks))
-
-			// Assert.
 			requireNoErr(t, err)
-			if got := <-bucketCh; got != "cloudvoyant-openbase-storefront-shared-assets" {
-				t.Fatalf("STORAGE_BUCKET = %q", got)
-			}
-			if got := <-peerURLCh; got != "https://premise-api-dev.a.run.app" {
-				t.Fatalf("PREMISE_API_URL = %q", got)
-			}
-			mocks.assertCount(t, "gcp:storage/bucketIAMMember:BucketIAMMember", 1)
+			bucketName := <-bucketCh
+			peerURL := <-peerURLCh
+
+			t.Run("then default STORAGE_BUCKET and PREMISE_API_URL bindings resolve across stacks", func(t *testing.T) {
+				// Assert.
+				if bucketName != "cloudvoyant-openbase-storefront-shared-assets" {
+					t.Fatalf("STORAGE_BUCKET = %q", bucketName)
+				}
+				if peerURL != "https://premise-api-dev.a.run.app" {
+					t.Fatalf("PREMISE_API_URL = %q", peerURL)
+				}
+			})
+
+			t.Run("then bucket IAM access is granted to the federated principal", func(t *testing.T) {
+				// Assert.
+				mocks.assertCount(t, "gcp:storage/bucketIAMMember:BucketIAMMember", 1)
+			})
 		})
 	})
 }
