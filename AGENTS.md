@@ -23,6 +23,7 @@
 - Do not mock `libs/goutils/osx` in integration tests; run real processes against temporary local backends and use injectable `*slog.Logger` for E2E verifiability.
 - Maintain architecture docs under `docs/architecture/openbase/` and `docs/architecture/based/` alongside `docs/architecture/index.md` using the Difflab `software-architecture-design.md` template structure.
 - Keep top-level `e2e/` organized by target suite, with component end-to-end suites and consumer fixtures under [e2e/components](./e2e/README.md).
+- Keep `apps/based` focused on end-user platform CLI commands; put repo-internal E2E and maintenance scripts under `e2e/cmd/` instead of shipping them in the CLI.
 
 ### File layout
 

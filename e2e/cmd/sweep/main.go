@@ -20,37 +20,59 @@ import (
 // Public API -----------------------------------------------------------------
 
 // ErrProtectedGCPProject reports an attempt to sweep a production or protected GCP project.
-var ErrProtectedGCPProject = errors.New("based sweep: refusing to sweep protected GCP project")
+var ErrProtectedGCPProject = errors.New("e2e-sweep: refusing to sweep protected GCP project")
 
 // SweepOptions configures an orphan-reaping run across a sandbox GCP project and local E2E manifests.
 type SweepOptions struct {
+	// GCPProject is the dedicated sandbox GCP project ID to sweep.
 	GCPProject string
-	DryRun     bool
+	// DryRun reports expired resources without deleting them.
+	DryRun bool
+	// JSONOutput emits the sweep report as formatted JSON.
 	JSONOutput bool
+	// OutputsDir is the local E2E outputs directory scanned for expired run manifests.
 	OutputsDir string
-	Now        time.Time
+	// Now is the reference timestamp used for TTL expiration checks.
+	Now time.Time
 }
 
-// SweepItem describes one expired E2E resource discovered or deleted by based sweep.
+// SweepItem describes one expired E2E resource discovered or deleted by e2e-sweep.
 type SweepItem struct {
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	Scope     string `json:"scope,omitempty"`
-	RunID     string `json:"runId,omitempty"`
-	ExpiresAt int64  `json:"expiresAt,omitempty"`
-	Action    string `json:"action"`
-	Error     string `json:"error,omitempty"`
+	// Kind is the cloud or local resource kind (for example "gke-cluster" or "gcs-bucket").
+	Kind string `json:"kind"`
+	// Name is the resource name or manifest path.
+	Name string `json:"name"`
+	// Scope records the zone, region, or VPC scope of the resource.
+	Scope string `json:"scope,omitempty"`
+	// RunID records the openbase-e2e-run identifier associated with the resource.
+	RunID string `json:"runId,omitempty"`
+	// ExpiresAt records the Unix epoch TTL expiration timestamp.
+	ExpiresAt int64 `json:"expiresAt,omitempty"`
+	// Action records the sweep outcome ("dry-run", "deleted", "marked-cleaned", or "error").
+	Action string `json:"action"`
+	// Error records any deletion error encountered for this item.
+	Error string `json:"error,omitempty"`
 }
 
-// SweepReport summarizes the outcome of a based sweep run.
+// SweepReport summarizes the outcome of an e2e-sweep run.
 type SweepReport struct {
-	GCPProject string      `json:"gcpProject"`
-	DryRun     bool        `json:"dryRun"`
-	NowUnix    int64       `json:"nowUnix"`
-	Items      []SweepItem `json:"items"`
+	// GCPProject is the swept sandbox GCP project ID.
+	GCPProject string `json:"gcpProject"`
+	// DryRun indicates whether deletion was suppressed.
+	DryRun bool `json:"dryRun"`
+	// NowUnix is the reference Unix epoch used to evaluate TTL labels.
+	NowUnix int64 `json:"nowUnix"`
+	// Items lists every matched expired resource or manifest.
+	Items []SweepItem `json:"items"`
 }
 
 // Private helpers ------------------------------------------------------------
+
+func main() {
+	if err := newSweepCommand().Execute(); err != nil {
+		os.Exit(1)
+	}
+}
 
 const defaultSweepGCPProject = "cloudvoyant-openbase"
 
@@ -83,7 +105,7 @@ func newSweepCommand() *cobra.Command {
 	}
 	var nowUnix int64
 	cmd := &cobra.Command{
-		Use:   "sweep",
+		Use:   "e2e-sweep",
 		Short: "Delete expired openbase-e2e=true sandbox resources and leftover E2E manifests",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			opts.Now = time.Now().UTC()
@@ -172,7 +194,7 @@ func writeSweepReport(out io.Writer, asJSON bool, report SweepReport) error {
 	if report.DryRun {
 		mode = "dry-run"
 	}
-	if _, err := fmt.Fprintf(out, "based sweep (%s) project=%s now=%d matched=%d\n", mode, report.GCPProject, report.NowUnix, len(report.Items)); err != nil {
+	if _, err := fmt.Fprintf(out, "e2e-sweep (%s) project=%s now=%d matched=%d\n", mode, report.GCPProject, report.NowUnix, len(report.Items)); err != nil {
 		return err
 	}
 	for _, item := range report.Items {

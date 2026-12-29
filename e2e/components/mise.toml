@@ -289,8 +289,8 @@ description = "Run live GKE + K8s E2E suite on cloudvoyant-openbase using smalle
 run = "mise run //e2e/components:e2e gcp_gke"
 
 [tasks."e2e:sweep"]
-description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase via based sweep"
-run = "go run ../../apps/based sweep"
+description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
+run = "go run ../../e2e/cmd/sweep"
 
 [tasks."e2e:neon"]
 description = "Run live Neon Database E2E suite"

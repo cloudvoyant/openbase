@@ -80,7 +80,7 @@ jobs:
 
       - name: Sweep any expired openbase-e2e resources on exit
         if: always()
-        run: go run ./apps/based sweep --gcp-project cloudvoyant-openbase
+        run: go run ./e2e/cmd/sweep --gcp-project cloudvoyant-openbase
 
       - name: Upload redacted E2E logs and artifacts
         if: always()

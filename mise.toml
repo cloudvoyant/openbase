@@ -38,7 +38,7 @@ if [ "${usage_fast:-false}" = "true" ]; then
 fi
 mise run //apps/based:test
 mise run //libs/components:test
-go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/...
+go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/... ./e2e/cmd/...
 go test -c -o /dev/null ./e2e/components
 go test -c -o /dev/null ./e2e/based
 '''
@@ -82,7 +82,7 @@ exec mise run //e2e/components:e2e:cleanup
 '''
 
 [tasks."e2e:sweep"]
-description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase via based sweep"
+description = "Reap expired openbase-e2e=true sandbox resources in cloudvoyant-openbase"
 usage = '''
 flag "--dry-run" help="List expired E2E resources without deleting them"
 flag "--json" help="Emit structured JSON report"
@@ -90,7 +90,7 @@ flag "--gcp-project <project>" help="Target sandbox GCP project (default: cloudv
 '''
 run = '''
 set -eu
-set -- run ./apps/based sweep
+set -- run ./e2e/cmd/sweep
 if [ "${usage_dry_run:-false}" = "true" ]; then
   set -- "$@" --dry-run
 fi

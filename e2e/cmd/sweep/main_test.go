@@ -15,7 +15,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestBasedSweep(t *testing.T) {
+func TestE2ESweep(t *testing.T) {
 	t.Run("given protected production and neokit GCP projects", func(t *testing.T) {
 		for _, proj := range []string{"devops-466002", "neokit-dev", "my-prod-project"} {
 			t.Run("when targeting "+proj+", then sweep refuses with ErrProtectedGCPProject", func(t *testing.T) {
