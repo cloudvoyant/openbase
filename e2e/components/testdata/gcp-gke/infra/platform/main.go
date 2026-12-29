@@ -95,12 +95,16 @@ func main() {
 				DefaultMemoryRequest: "32Mi",
 				DefaultCPULimit:      "500m",
 				DefaultMemoryLimit:   "256Mi",
-				InternalAuth: &k8s.EdgeAuthConfig{
-					OIDCIssuerURL:    pulumi.String(os.Getenv("OPENBASE_E2E_OIDC_ISSUER")),
-					OIDCClientID:     pulumi.String("openbase-staff-client"),
-					OIDCClientSecret: pulumi.String("openbase-staff-secret"),
-					BypassHeaderName: k8s.DefaultBypassHeaderName,
-					BypassSecret:     pulumi.String(os.Getenv("OPENBASE_E2E_BYPASS_SECRET")),
+				InternalAuth: &k8s.AuthConfig{
+					OIDC: &k8s.OIDCAuthConfig{
+						IssuerURL:    pulumi.String(os.Getenv("OPENBASE_E2E_OIDC_ISSUER")),
+						ClientID:     pulumi.String("openbase-staff-client"),
+						ClientSecret: pulumi.String("openbase-staff-secret"),
+					},
+					Bypass: &k8s.BypassAuthConfig{
+						HeaderName: k8s.DefaultBypassHeaderName,
+						Secret:     pulumi.String(os.Getenv("OPENBASE_E2E_BYPASS_SECRET")),
+					},
 				},
 			}))
 			if err != nil {

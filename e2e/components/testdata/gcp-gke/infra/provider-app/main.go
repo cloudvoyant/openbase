@@ -54,7 +54,7 @@ func main() {
 				Image:      pulumi.String(image),
 				Port:       8080,
 				Visibility: k8s.VisibilityInternal,
-				EdgeAuth: &k8s.EdgeAuthConfig{
+				Auth: &k8s.AuthConfig{
 					PublicPaths: []string{"/healthz"},
 				},
 				Env: map[string]pulumi.StringInput{

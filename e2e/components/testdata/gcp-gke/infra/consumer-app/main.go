@@ -55,7 +55,7 @@ func main() {
 			Port:              8080,
 			Visibility:        k8s.VisibilityPublic,
 			IdleScaleDownSecs: idleSecs,
-			EdgeAuth: &k8s.EdgeAuthConfig{
+			Auth: &k8s.AuthConfig{
 				PublicPaths: []string{"/healthz"},
 			},
 			Links: links,
