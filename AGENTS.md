@@ -12,7 +12,7 @@
 
 ### Repository layout
 
-- Place cross-stack lookup helpers (`LookupPlatform` and `LookupShared`) in the root `libs/components` package, shared lifecycle contracts in `libs/components/core`, provider packages in `libs/components/{gcp,vercel,neon,kinde,synthetic}`, flat general Go helpers in `libs/goutils`, and flat test-only helpers in `libs/testutils`. See [docs/architecture/index.md](./docs/architecture/index.md).
+- Place cross-stack lookup helpers (`LookupPlatform`, `LookupShared`, and `LookupEnv`) in the root `libs/components` package, shared lifecycle contracts in `libs/components/core`, provider packages in `libs/components/{gcp,vercel,neon,kinde,synthetic}`, flat general Go helpers in `libs/goutils`, and flat test-only helpers in `libs/testutils`. See [docs/architecture/index.md](./docs/architecture/index.md).
 - Keep top-level `e2e/` organized by target suite, with component end-to-end suites and consumer fixtures under [e2e/components](./e2e/README.md).
 
 ### File layout
@@ -26,7 +26,7 @@
 
 - Follow standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...) (*<Resource>, error)`) and explicit-alias typed lookups (`<provider>.LookupAccount(plat, name)` and `<provider>.LookupProject(shared, name)`) across organization accounts (`<provider>.NewAccount` in `infra/platform/main.go` on a dedicated `platform` stack), shared project resources (`<provider>.NewProject` in `infra/shared/main.go` on `shared`, omitting `env` from canonical naming), and environment resources (concrete products in `infra/env/main.go` across `dev`, `stage`, `prod`, and `preview-<slug>`).
 - Document every exported function, type, and struct field in handwritten Go packages with a short comment explaining its purpose and cloud-provider mapping.
-- [Proposed] Group related optional feature settings on component `*Args` structs into nested config structs (such as `core.SeedConfig` or `vercel.CDNConfig`) instead of repeating flat prefixed fields.
+- [Proposed] Group related optional feature settings on component `*Args` structs into nested config structs (such as `core.BranchConfig` or `vercel.CDNConfig`) instead of repeating flat prefixed fields.
 
 ### Pulumi
 
@@ -36,5 +36,6 @@
 
 - Co-locate fast offline `pulumi.WithMocks` integration and unit tests (`*_test.go`) beside each component package and keep standalone consumer E2E suites in `e2e/components`.
 - Make sure that every component module passes live against cloud sandboxes with `mise run e2e:live` (`//e2e/components:e2e:live`) before release. Skipped live suites do not count as passing validation.
-- Structure Go tests with inline nested `given`/`when`/`then` `t.Run` subtests (never extracting leaf subtests into standalone `run*Spec` helper functions), explicit `Arrange`/`Act`/`Assert` sections, shared setup hoisted to enclosing `given` scopes, and redacted output artifacts under `e2e/outputs/components/`.
+- Structure Go tests with inline nested `given`/`when`/`then` `t.Run` subtests separated by blank lines (never extracting leaf subtests into standalone `run*Spec` helper functions), explicit `Arrange`/`Act`/`Assert` sections, immutable shared fixtures hoisted to enclosing `given` scopes, fresh mocks and one `pulumi.RunErr` per `when` expanded into focused child `then` subtests whenever asserting multiple distinct outcomes, and redacted output artifacts under `e2e/outputs/components/`.
+- Keep one unified inline BDD `Test<Resource>` suite per resource file (separating only dedicated regression or contract-parity suites when justified), name subtests for timeless domain behavior rather than temporary migration or unification wording, and exclude `*_test.go` from `cyclop` in [.golangci.yml](./.golangci.yml) so nested BDD trees are not split across extra `Test*` functions.
 - Emit paired structured JSONL (`.log`) and emoji-formatted pretty (`.pretty.log`) logs in E2E suites (matching Difflab's `LEVEL|timestamp: [logger] message` format) and assert structured debug/info log events in addition to HTTP/cloud assertions.

@@ -21,7 +21,7 @@ func main() {
 			GCPProject:          pulumi.String(gcpProject),
 			EnableDynamicRunner: true,
 			Idle: gcp.VMIdleConfig{
-				ActiveCheckCommand: "test -f /var/run/job-active",
+				ActiveCheckCommand: pulumi.String("test -f /var/run/job-active"),
 			},
 			Bootstrap: gcp.VMBootstrapConfig{
 				ExtraStartupScript: pulumi.String("echo openbase-e2e-ready"),

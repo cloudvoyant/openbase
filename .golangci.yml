@@ -15,6 +15,10 @@ linters:
       max-complexity: 10
   exclusions:
     generated: strict
+    rules:
+      - path: _test\.go
+        linters:
+          - cyclop
 
 formatters:
   enable:

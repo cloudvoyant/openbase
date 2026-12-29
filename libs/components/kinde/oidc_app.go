@@ -12,7 +12,10 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatelessResource = (*OidcApp)(nil)
+var (
+	_ core.StatelessResource = (*OidcApp)(nil)
+	_ core.Resource          = (*OidcAppRef)(nil)
+)
 
 // ErrOidcSourceRequired reports missing Project or explicit credentials on OidcAppArgs.
 var ErrOidcSourceRequired = errors.New("kinde: project or explicit environment outputs are required")
@@ -53,6 +56,60 @@ type OidcApp struct {
 	RedirectURL           pulumi.StringOutput
 	PostLoginRedirectURL  pulumi.StringOutput
 	PostLogoutRedirectURL pulumi.StringOutput
+}
+
+// OidcAppRef provides typed, linkable cross-stack access to a kinde.OidcApp exported in another stack's openbaseManifest.
+type OidcAppRef struct {
+	pulumi.ResourceState
+
+	Name        string
+	IssuerURL   pulumi.StringOutput
+	ClientID    pulumi.StringOutput
+	SiteURL     pulumi.StringOutput
+	RedirectURL pulumi.StringOutput
+}
+
+// LookupOidcApp resolves a linkable kinde.OidcApp by alias name from an openbase.LookupEnv ScopeRef.
+func LookupOidcApp(scope *core.ScopeRef, name string) *OidcAppRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &OidcAppRef{
+		Name:        name,
+		IssuerURL:   scope.ManifestAttr("kinde-oidc-app", alias, "issuerUrl", "kindeIssuerUrl"),
+		ClientID:    scope.ManifestAttr("kinde-oidc-app", alias, "clientId"),
+		SiteURL:     scope.ManifestAttr("kinde-oidc-app", alias, "siteUrl"),
+		RedirectURL: scope.ManifestAttr("kinde-oidc-app", alias, "redirectUrl", "kindeRedirectUrl"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up OidcApp handle.
+func (r *OidcAppRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "kinde-oidc-app"}
+}
+
+// Link returns the OIDC_ISSUER_URL, OIDC_CLIENT_ID, and OIDC_REDIRECT_URL bindings for the looked-up OidcApp.
+func (r *OidcAppRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "kinde-oidc-app",
+		Attributes: map[string]pulumi.StringOutput{
+			"issuerUrl":   r.IssuerURL,
+			"clientId":    r.ClientID,
+			"siteUrl":     r.SiteURL,
+			"redirectUrl": r.RedirectURL,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"OIDC_ISSUER_URL":   r.IssuerURL,
+					"OIDC_CLIENT_ID":    r.ClientID,
+					"OIDC_REDIRECT_URL": r.RedirectURL,
+				},
+			}, nil
+		},
+	}
 }
 
 // NewOidcApp registers a per-environment Kinde OidcApp component satisfying core.StatelessResource.
@@ -221,6 +278,18 @@ func buildOidcLink(meta core.ResourceMeta, res *OidcApp) core.LinkDescriptor {
 		StackExports: map[string]pulumi.Input{
 			"kindeIssuerUrl":   res.IssuerURL,
 			"kindeRedirectUrl": res.RedirectURL,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.LinkBindings{
+				Env: map[string]pulumi.StringOutput{
+					"OIDC_ISSUER_URL":   res.IssuerURL,
+					"OIDC_CLIENT_ID":    res.ClientID,
+					"OIDC_REDIRECT_URL": res.RedirectURL,
+				},
+				Secrets: map[string]pulumi.StringOutput{
+					"OIDC_CLIENT_SECRET": res.ClientSecret,
+				},
+			}, nil
 		},
 	}
 }

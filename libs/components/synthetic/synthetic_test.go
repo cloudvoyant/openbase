@@ -6,6 +6,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/synthetic"
@@ -28,7 +29,7 @@ func TestSyntheticComponents(t *testing.T) {
 				uploads, err := synthetic.NewStorage(ctx, "uploads", &synthetic.StorageArgs{
 					ProjectName: "storefront",
 					Environment: "preview-pr-12",
-					BranchFrom:  "dev",
+					Branch:      &core.BranchConfig{From: "dev"},
 				})
 				if err != nil {
 					return err
@@ -73,6 +74,78 @@ func TestSyntheticComponents(t *testing.T) {
 			if !slices.Equal(granted, wantGrants) {
 				t.Fatalf("granted = %v, want %v", granted, wantGrants)
 			}
+		})
+
+		t.Run("when linking branched storage and a private peer service via BranchConfig and Visibility", func(t *testing.T) {
+			// Arrange.
+			autoBucketCh := make(chan string, 1)
+			fallbackCh := make(chan string, 1)
+			peerURLCh := make(chan string, 1)
+			var disabledSrc string
+			var vis core.Visibility
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				emptySt, err := synthetic.NewStorage(ctx, "empty", &synthetic.StorageArgs{
+					ProjectName: "storefront",
+					Environment: "preview-pr-12",
+					Branch:      &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				disabledSrc = emptySt.BranchSource()
+				uploads, err := synthetic.NewStorage(ctx, "uploads", &synthetic.StorageArgs{
+					ProjectName: "storefront",
+					Environment: "preview-pr-12",
+					Branch:      &core.BranchConfig{PreviewFrom: "dev"},
+				})
+				if err != nil {
+					return err
+				}
+				peer, err := synthetic.NewService(ctx, "premise-api", &synthetic.ServiceArgs{
+					ProjectName: "storefront",
+					Environment: "preview-pr-12",
+					Visibility:  core.VisibilityPrivate,
+				})
+				if err != nil {
+					return err
+				}
+				vis = peer.ServiceVisibility()
+				web, err := synthetic.NewService(ctx, "web", &synthetic.ServiceArgs{
+					ProjectName: "storefront",
+					Environment: "preview-pr-12",
+					Links:       []core.Resource{uploads, peer},
+				})
+				if err != nil {
+					return err
+				}
+				web.ResolvedEnv["STORAGE_BUCKET"].ApplyT(func(v string) string { autoBucketCh <- v; return v })
+				web.ResolvedEnv["STORAGE_FALLBACK_BUCKET"].ApplyT(func(v string) string { fallbackCh <- v; return v })
+				web.ResolvedEnv["PREMISE_API_URL"].ApplyT(func(v string) string { peerURLCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "preview-pr-12", &mockMonitor{}))
+			require.NoError(t, err)
+			autoBucket := <-autoBucketCh
+			fallbackBucket := <-fallbackCh
+			peerURL := <-peerURLCh
+
+			t.Run("then Branch.Disabled clears BranchSource", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, disabledSrc)
+			})
+
+			t.Run("then VisibilityPrivate exposes core.VisibilityPrivate", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, core.VisibilityPrivate, vis)
+			})
+
+			t.Run("then Links auto-wire STORAGE_BUCKET, STORAGE_FALLBACK_BUCKET, and PREMISE_API_URL", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "storefront-preview-pr-12-uploads", autoBucket)
+				require.Equal(t, "storefront-dev-uploads", fallbackBucket)
+				require.Equal(t, "https://storefront-preview-pr-12-premise-api.synthetic.local", peerURL)
+			})
 		})
 	})
 }

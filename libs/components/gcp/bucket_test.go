@@ -59,9 +59,8 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-42",
-					BranchFrom:      "dev",
+					Branch:          &core.BranchConfig{From: "dev", Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
 				})
 				if err != nil {
 					return err
@@ -89,9 +88,8 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-43",
-					BranchFrom:      "dev",
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Disabled: true},
+					Seed:            &core.SeedConfig{Disabled: true}, //nolint:staticcheck // Verifies temporary SeedConfig shim for difflab-io (DIFF-451).
 				})
 				if err != nil {
 					return err
@@ -105,6 +103,79 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 			require.NoError(t, err)
 			require.False(t, hookRegistered)
 			require.Empty(t, <-seedSrcCh)
+		})
+
+		t.Run("when BranchConfig disables preview branching or seeds stage from prod with SeedLimits", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			bucketBindingCh := make(chan string, 1)
+			urlBindingCh := make(chan string, 1)
+			projBindingCh := make(chan string, 1)
+			stageSeedSrcCh := make(chan string, 1)
+			var disabledSrc string
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				emptyPrev, err := NewBucket(ctx, "empty-uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "preview-pr-44",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+					Branch:          &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				disabledSrc = emptyPrev.BranchSource()
+				stageBkt, err := NewBucket(ctx, "stage-uploads", &BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "stage",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+					Branch: &core.BranchConfig{
+						StageFrom: "prod",
+						Source:    pulumi.String("cv-openbase-storefront-prod-stage-uploads"),
+						Seed:      &core.SeedLimits{MaxObjects: 250, MaxBytes: 64 << 20},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				stageBkt.SeedSource.ApplyT(func(v string) string { stageSeedSrcCh <- v; return v })
+				resolved, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.EnvStage,
+				}, []core.Resource{stageBkt})
+				if err != nil {
+					return err
+				}
+				resolved.Bindings.Env["STORAGE_BUCKET"].ApplyT(func(v string) string { bucketBindingCh <- v; return v })
+				resolved.Bindings.Env["STORAGE_BUCKET_URL"].ApplyT(func(v string) string { urlBindingCh <- v; return v })
+				resolved.Bindings.Env["GCP_PROJECT_ID"].ApplyT(func(v string) string { projBindingCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "stage", mocks))
+			require.NoError(t, err)
+			stageSeedSrc := <-stageSeedSrcCh
+			bucketBinding := <-bucketBindingCh
+			urlBinding := <-urlBindingCh
+			projBinding := <-projBindingCh
+
+			t.Run("then Branch.Disabled clears BranchSource on preview", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, disabledSrc)
+			})
+
+			t.Run("then StageFrom resolves the configured SeedSource", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "cv-openbase-storefront-prod-stage-uploads", stageSeedSrc)
+			})
+
+			t.Run("then Links emit STORAGE_BUCKET, STORAGE_BUCKET_URL, and GCP_PROJECT_ID bindings", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "cv-openbase-storefront-stage-stage-uploads", bucketBinding)
+				require.Equal(t, "gs://cv-openbase-storefront-stage-stage-uploads", urlBinding)
+				require.Equal(t, "cloudvoyant-openbase", projBinding)
+			})
 		})
 	})
 

@@ -74,7 +74,7 @@ func TestCloudRunService(t *testing.T) {
 					Links:       []core.Resource{backend},
 					Env:         map[string]pulumi.StringInput{"ORDERS_URL": backend.URL},
 					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
-					Visibility:  gcp.VisibilityWorker,
+					Visibility:  gcp.VisibilityPrivate,
 				})
 				if err != nil {
 					return err
@@ -141,6 +141,100 @@ func TestCloudRunService(t *testing.T) {
 
 		t.Run("when BaseDomain and multiple Domains are configured, then it names the service {project}-{envLabel} for NEG URL mask routing and creates all DomainMappings", func(t *testing.T) {
 			assertCloudRunBaseDomainAndMappings(t)
+		})
+
+		t.Run("when Visibility is private", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+			var privSvc core.ServiceResource
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				p, err := gcp.NewCloudRunService(ctx, "priv-api", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Visibility:  core.VisibilityPrivate,
+				})
+				if err != nil {
+					return err
+				}
+				privSvc = p
+				return nil
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+			requireGCPNoErr(t, err)
+
+			t.Run("then ServiceVisibility returns core.VisibilityPrivate", func(t *testing.T) {
+				// Assert.
+				if privSvc.ServiceVisibility() != core.VisibilityPrivate {
+					t.Fatalf("expected private visibility, got %q", privSvc.ServiceVisibility())
+				}
+			})
+
+			t.Run("then Cloud Run ingress is set to INGRESS_TRAFFIC_INTERNAL_ONLY", func(t *testing.T) {
+				// Assert.
+				svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
+				if !ok || svcRec.inputs["ingress"].StringValue() != "INGRESS_TRAFFIC_INTERNAL_ONLY" {
+					t.Fatalf("expected INGRESS_TRAFFIC_INTERNAL_ONLY, got %+v", svcRec.inputs["ingress"])
+				}
+			})
+		})
+
+		t.Run("when linking a bucket and peer service with caller Env overrides", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
+					ProjectName:     "storefront",
+					Environment:     "dev",
+					GCPProject:      pulumi.String("cloudvoyant-openbase"),
+					BucketNamespace: "cv-openbase",
+				})
+				if err != nil {
+					return err
+				}
+				peer, err := gcp.NewCloudRunService(ctx, "billing-api", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Visibility:  core.VisibilityInternal,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
+					ProjectName: "storefront",
+					Environment: "dev",
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+					Links:       []core.Resource{bkt, peer},
+					Env: map[string]pulumi.StringInput{
+						"STORAGE_BUCKET": pulumi.String("custom-override-bucket"),
+					},
+				})
+				return err
+			}, pulumi.WithMocks("storefront", "dev", mocks))
+			requireGCPNoErr(t, err)
+			webRec, ok := mocks.findByName("gcp:cloudrunv2/service:Service", "web-svc")
+			if !ok {
+				t.Fatal("expected web-svc Cloud Run service")
+			}
+			envVals := extractCloudRunEnvMap(webRec)
+
+			t.Run("then explicit caller Env overrides the linked default", func(t *testing.T) {
+				// Assert.
+				if envVals["STORAGE_BUCKET"] != "custom-override-bucket" {
+					t.Fatalf("expected caller override STORAGE_BUCKET, got %q", envVals["STORAGE_BUCKET"])
+				}
+			})
+
+			t.Run("then non-overridden bucket and peer service bindings wire automatically", func(t *testing.T) {
+				// Assert.
+				if envVals["BILLING_API_URL"] == "" || envVals["STORAGE_BUCKET_URL"] == "" || envVals["GCP_PROJECT_ID"] != "cloudvoyant-openbase" {
+					t.Fatalf("expected auto-wired LinkBindings in CloudRun env, got %+v", envVals)
+				}
+			})
 		})
 	})
 }

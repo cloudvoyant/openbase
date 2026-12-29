@@ -18,20 +18,23 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-var _ core.StatelessResource = (*CloudRunService)(nil)
+var (
+	_ core.ServiceResource = (*CloudRunService)(nil)
+	_ core.Resource        = (*CloudRunServiceRef)(nil)
+)
 
 const (
 	// VisibilityPublic allows unauthenticated internet invocations (allUsers roles/run.invoker).
-	VisibilityPublic = "public"
+	VisibilityPublic = core.VisibilityPublic
 	// VisibilityInternal requires Google Cloud IAM authentication (roles/run.invoker).
-	VisibilityInternal = "internal"
-	// VisibilityWorker restricts ingress to internal VPC/Google traffic with IAM enforcement.
-	VisibilityWorker = "worker"
+	VisibilityInternal = core.VisibilityInternal
+	// VisibilityPrivate restricts ingress to internal VPC/Google traffic with IAM enforcement.
+	VisibilityPrivate = core.VisibilityPrivate
 )
 
 var (
 	// ErrInvalidVisibility reports an unsupported CloudRunService visibility mode.
-	ErrInvalidVisibility = errors.New("gcp: invalid visibility (expected public, internal, or worker)")
+	ErrInvalidVisibility = core.ErrInvalidVisibility
 	// ErrImageRequired reports a missing container image on CloudRunServiceArgs.
 	ErrImageRequired = errors.New("gcp: container image is required")
 )
@@ -64,19 +67,20 @@ type CloudRunServiceArgs struct {
 	Image                    pulumi.StringInput
 	Command                  []string
 	ContainerArgs            []string
-	Visibility               string
-	Ingress                  string
-	Port                     int
-	MinInstances             *int
-	MaxInstances             *int
-	AllowedMembers           []pulumi.StringInput
-	BaseDomain               string
-	Domain                   string
-	Domains                  []string
-	StartupProbe             *ProbeConfig
-	LivenessProbe            *ProbeConfig
-	Revision                 string
-	ExtraLabels              map[string]string
+	// Visibility selects 3-tier exposure (core.VisibilityPublic, core.VisibilityInternal, or core.VisibilityPrivate).
+	Visibility     core.Visibility
+	Ingress        string
+	Port           int
+	MinInstances   *int
+	MaxInstances   *int
+	AllowedMembers []pulumi.StringInput
+	BaseDomain     string
+	Domain         string
+	Domains        []string
+	StartupProbe   *ProbeConfig
+	LivenessProbe  *ProbeConfig
+	Revision       string
+	ExtraLabels    map[string]string
 }
 
 // CloudRunService is the provisioned Cloud Run v2 Service handle with dedicated SA, secrets, and IAM Links.
@@ -94,9 +98,61 @@ type CloudRunService struct {
 	URLs                pulumi.StringArrayOutput
 	ServiceAccountEmail pulumi.StringOutput
 	ServiceAccountID    string
+	visibility          core.Visibility
 }
 
-// NewCloudRunService provisions a Cloud Run v2 Service satisfying core.StatelessResource.
+// ServiceURL returns the primary HTTPS URL of the Cloud Run service.
+func (s *CloudRunService) ServiceURL() pulumi.StringOutput { return s.URL }
+
+// ServiceVisibility returns the normalized 3-tier Visibility mode (public, internal, or private).
+func (s *CloudRunService) ServiceVisibility() core.Visibility { return s.visibility }
+
+// CloudRunServiceRef provides typed, linkable cross-stack access to a gcp.CloudRunService exported in another stack's openbaseManifest.
+type CloudRunServiceRef struct {
+	pulumi.ResourceState
+
+	Name                string
+	URL                 pulumi.StringOutput
+	RegionalURL         pulumi.StringOutput
+	ServiceAccountEmail pulumi.StringOutput
+}
+
+// LookupCloudRunService resolves a linkable gcp.CloudRunService by alias name from an openbase.LookupEnv ScopeRef.
+func LookupCloudRunService(scope *core.ScopeRef, name string) *CloudRunServiceRef {
+	if scope == nil {
+		return nil
+	}
+	alias := []string{name}
+	return &CloudRunServiceRef{
+		Name:                name,
+		URL:                 scope.ManifestAttr("gcp-cloud-run", alias, "url"),
+		RegionalURL:         scope.ManifestAttr("gcp-cloud-run", alias, "regionalUrl"),
+		ServiceAccountEmail: scope.ManifestAttr("gcp-cloud-run", alias, "serviceAccountEmail"),
+	}
+}
+
+// OpenBaseMeta returns minimal metadata for the looked-up Cloud Run service handle.
+func (r *CloudRunServiceRef) OpenBaseMeta() core.ResourceMeta {
+	return core.ResourceMeta{Name: r.Name, Kind: "gcp-cloud-run"}
+}
+
+// Link returns the <NAME>_URL binding descriptor for the looked-up Cloud Run service.
+func (r *CloudRunServiceRef) Link() core.LinkDescriptor {
+	return core.LinkDescriptor{
+		Name: r.Name,
+		Kind: "gcp-cloud-run",
+		Attributes: map[string]pulumi.StringOutput{
+			"url":                 r.URL,
+			"regionalUrl":         r.RegionalURL,
+			"serviceAccountEmail": r.ServiceAccountEmail,
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(r.Name, r.URL), nil
+		},
+	}
+}
+
+// NewCloudRunService provisions a Cloud Run v2 Service satisfying core.ServiceResource.
 func NewCloudRunService(
 	ctx *pulumi.Context,
 	name string,
@@ -106,17 +162,19 @@ func NewCloudRunService(
 	if args == nil {
 		args = &CloudRunServiceArgs{}
 	}
-	if err := validateCloudRunSpec(*args); err != nil {
+	vis, err := validateCloudRunSpec(*args)
+	if err != nil {
 		return nil, err
 	}
 	spec := *args
+	spec.Visibility = vis
 	if spec.Account != nil && spec.GCPProject == nil {
 		acc := spec.Account.gcpAccountValues()
 		if isOutputSet(acc.gcpProject) {
 			spec.GCPProject = nonEmptyStrPtrOutput(acc.gcpProject)
 		}
 	}
-	res := &CloudRunService{}
+	res := &CloudRunService{visibility: vis}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:CloudRunService", "gcp-cloud-run", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
 		Project:     spec.ProjectName,
@@ -168,16 +226,11 @@ type sharedRefs struct {
 	repoID pulumi.StringOutput
 }
 
-func validateCloudRunSpec(spec CloudRunServiceArgs) error {
+func validateCloudRunSpec(spec CloudRunServiceArgs) (core.Visibility, error) {
 	if spec.Image == nil {
-		return ErrImageRequired
+		return "", ErrImageRequired
 	}
-	switch defaultStr(spec.Visibility, VisibilityPublic) {
-	case VisibilityPublic, VisibilityInternal, VisibilityWorker:
-		return nil
-	default:
-		return fmt.Errorf("%w: %q", ErrInvalidVisibility, spec.Visibility)
-	}
+	return core.ParseVisibility(spec.Visibility)
 }
 
 func buildCloudRunResources(
@@ -300,7 +353,7 @@ func resolveEnvsAndSecrets(
 	sa *serviceaccount.Account,
 	parent pulumi.Resource,
 ) (cloudrunv2.ServiceTemplateContainerEnvArray, []pulumi.Resource, error) {
-	if _, err := core.ResolveLinks(core.LinkGrantContext{
+	resolved, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx:          ctx,
 		ConsumerName: meta.CanonicalName,
 		ConsumerMeta: meta,
@@ -309,20 +362,18 @@ func resolveEnvsAndSecrets(
 			Provider: "gcp",
 			NativeID: pulumi.Sprintf("serviceAccount:%s", sa.Email),
 		},
-	}, spec.Links); err != nil {
+	}, spec.Links)
+	if err != nil {
 		return nil, nil, err
 	}
-	plain := make(map[string]pulumi.StringOutput, len(spec.Env)+2)
-	plain["OB_ENVIRONMENT"] = pulumi.String(meta.Environment.String()).ToStringOutput()
+	plain, secrets := core.MergeLinkBindings(resolved.Bindings, spec.Env, spec.Secrets)
+	if _, exists := plain["OB_ENVIRONMENT"]; !exists {
+		plain["OB_ENVIRONMENT"] = pulumi.String(meta.Environment.String()).ToStringOutput()
+	}
 	if spec.Revision != "" {
-		plain["OB_REVISION"] = pulumi.String(spec.Revision).ToStringOutput()
-	}
-	for k, v := range spec.Env {
-		plain[k] = v.ToStringOutput()
-	}
-	secrets := make(map[string]pulumi.StringOutput, len(spec.Secrets))
-	for k, v := range spec.Secrets {
-		secrets[k] = pulumi.ToSecret(v.ToStringOutput()).(pulumi.StringOutput)
+		if _, exists := plain["OB_REVISION"]; !exists {
+			plain["OB_REVISION"] = pulumi.String(spec.Revision).ToStringOutput()
+		}
 	}
 	envs := sortedPlainEnvs(plain)
 	secretEnvs, deps, err := createSecretMounts(ctx, name, meta, spec, secrets, sa, parent)
@@ -491,7 +542,7 @@ func resolveIngress(spec CloudRunServiceArgs) string {
 	if spec.Ingress != "" {
 		return spec.Ingress
 	}
-	if defaultStr(spec.Visibility, VisibilityPublic) == VisibilityWorker {
+	if spec.Visibility == core.VisibilityPrivate {
 		return "INGRESS_TRAFFIC_INTERNAL_ONLY"
 	}
 	return "INGRESS_TRAFFIC_ALL"
@@ -552,8 +603,7 @@ func configureInvokerIAM(
 	svc *cloudrunv2.Service,
 	parent pulumi.Resource,
 ) error {
-	vis := defaultStr(spec.Visibility, VisibilityPublic)
-	if vis == VisibilityPublic {
+	if spec.Visibility == core.VisibilityPublic {
 		_, err := cloudrunv2.NewServiceIamMember(ctx, name+"-public-invoker", &cloudrunv2.ServiceIamMemberArgs{
 			Project:  svc.Project,
 			Location: svc.Location,
@@ -677,6 +727,7 @@ func buildCloudRunLink(name string, meta core.ResourceMeta, spec CloudRunService
 			"url":                 res.URL,
 			"regionalUrl":         res.RegionalURL,
 			"serviceAccountEmail": res.ServiceAccountEmail,
+			"visibility":          pulumi.String(string(res.visibility)).ToStringOutput(),
 		},
 		StackExports: map[string]pulumi.Input{
 			"url":                 res.URL,
@@ -687,7 +738,7 @@ func buildCloudRunLink(name string, meta core.ResourceMeta, spec CloudRunService
 		},
 		GrantAccess: func(g core.LinkGrantContext) error {
 			member, ok := g.Principals["gcp"]
-			if defaultStr(spec.Visibility, VisibilityPublic) == VisibilityPublic || !ok || !isOutputSet(member) {
+			if spec.Visibility == core.VisibilityPublic || !ok || !isOutputSet(member) {
 				return nil
 			}
 			slug := core.BoundedName(g.ConsumerName, 24)
@@ -699,6 +750,9 @@ func buildCloudRunLink(name string, meta core.ResourceMeta, spec CloudRunService
 				Member:   member,
 			}, pulumi.Parent(res))
 			return err
+		},
+		Bindings: func(core.LinkGrantContext) (core.LinkBindings, error) {
+			return core.PeerServiceBindings(meta.Name, res.URL), nil
 		},
 	}
 }

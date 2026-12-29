@@ -188,17 +188,9 @@ func main() {
 			return err
 		}
 
-		branchFrom := ""
-		if env == "stage" {
-			branchFrom = "prod"
-		} else if core.IsPreviewEnvironment(env) {
-			branchFrom = "dev"
-		}
-
 		db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 			Project:     neon.LookupProject(shared, "db"),
 			Environment: env,
-			BranchFrom:  branchFrom,
 		})
 		if err != nil {
 			return err
@@ -207,7 +199,6 @@ func main() {
 		uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
 			Account:     gcp.LookupAccount(plat, "gcp"),
 			Environment: env,
-			BranchFrom:  branchFrom,
 		})
 		if err != nil {
 			return err

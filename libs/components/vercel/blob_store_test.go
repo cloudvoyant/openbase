@@ -44,10 +44,9 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 				prevStore, err := NewBlobStore(ctx, "uploads-preview", &BlobStoreArgs{
 					ProjectName:        "storefront",
 					Environment:        "preview-pr-9",
-					BranchFrom:         "dev",
 					VercelProjectID:    pulumi.String("prj_1"),
 					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
-					Seed:               &core.SeedConfig{Source: pulumi.String("vercel_blob_rw_dev")},
+					Branch:             &core.BranchConfig{From: "dev", Source: pulumi.String("vercel_blob_rw_dev")},
 				})
 				if err != nil {
 					return err
@@ -65,7 +64,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 			require.Equal(t, "vercel_blob_rw_dev", <-seedTokCh)
 		})
 
-		t.Run("when SeedDisabled is true, then SeedSourceToken is empty", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true, then SeedSourceToken is empty", func(t *testing.T) {
 			// Arrange.
 			mocks := &blobTestMocks{counts: map[string]int{}}
 			seedTokCh := make(chan string, 1)
@@ -75,9 +74,8 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 				prevStore, err := NewBlobStore(ctx, "uploads", &BlobStoreArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-10",
-					BranchFrom:      "dev",
 					VercelProjectID: pulumi.String("prj_1"),
-					Seed: &core.SeedConfig{
+					Branch: &core.BranchConfig{
 						Disabled: true,
 						Source:   pulumi.String("vercel_blob_rw_dev"),
 					},
@@ -92,6 +90,53 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 			// Assert.
 			require.NoError(t, err)
 			require.Empty(t, <-seedTokCh)
+		})
+
+		t.Run("when Branch.Disabled is true and the BlobStore is linked into a consumer", func(t *testing.T) {
+			// Arrange.
+			mocks := &blobTestMocks{counts: map[string]int{}}
+			baseCh := make(chan string, 1)
+			tokCh := make(chan string, 1)
+			var branchSrc string
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				store, err := NewBlobStore(ctx, "uploads", &BlobStoreArgs{
+					ProjectName:        "storefront",
+					Environment:        "preview-pr-11",
+					VercelProjectID:    pulumi.String("prj_1"),
+					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
+					Branch:             &core.BranchConfig{Disabled: true},
+				})
+				if err != nil {
+					return err
+				}
+				branchSrc = store.BranchSource()
+				res, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:         ctx,
+					Environment: core.Environment("preview-pr-11"),
+				}, []core.Resource{store})
+				if err != nil {
+					return err
+				}
+				res.Bindings.Env["BLOB_BASE_URL"].ApplyT(func(v string) string { baseCh <- v; return v })
+				res.Bindings.Secrets["BLOB_READ_WRITE_TOKEN"].ApplyT(func(v string) string { tokCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("storefront", "preview-pr-11", mocks))
+			require.NoError(t, err)
+			baseURL := <-baseCh
+			rwTok := <-tokCh
+
+			t.Run("then BranchSource is empty", func(t *testing.T) {
+				// Assert.
+				require.Empty(t, branchSrc)
+			})
+
+			t.Run("then Links emit BLOB_BASE_URL and secret BLOB_READ_WRITE_TOKEN bindings", func(t *testing.T) {
+				// Assert.
+				require.Equal(t, "https://abcxyz.public.blob.vercel-storage.com", baseURL)
+				require.Equal(t, "vercel_blob_rw_prev", rwTok)
+			})
 		})
 	})
 

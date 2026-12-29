@@ -5,21 +5,15 @@ order: 4
 
 # Component Lookups
 
-OpenBase connects your `platform`, `shared`, and `env` Pulumi stacks through typed cross-stack lookups (`openbase.LookupPlatform`, `openbase.LookupShared`, `<pkg>.LookupAccount`, and `<pkg>.LookupProject`) backed by `openbaseManifest` exports.
+OpenBase connects your `platform`, `shared`, and `env` Pulumi stacks—including separate SaaS repositories sharing one backend—through typed cross-stack lookups (`openbase.LookupPlatform`, `openbase.LookupShared`, `openbase.LookupEnv`, `<pkg>.LookupAccount`, and `<pkg>.LookupProject`) backed by `openbaseManifest` exports.
 
-## 1. Publish exports with `core.RecordStackExports`
+## 1. Automatic manifest publication (`PublishLink`)
 
-Every `infra/platform`, `infra/shared`, and `infra/env` program finishes by calling `core.RecordStackExports`:
-
-```go
-return core.RecordStackExports(ctx, gcpAcc, vercelAcc, neonAcc, kindeAcc)
-```
-
-This writes both flat stack outputs and the structured `openbaseManifest` map keyed by each component's alias name (for example `"gcp"`, `"vercel"`, `"web"`, `"db"`).
+Every built-in `NewAccount`, `NewProject`, and environment resource constructor calls `PublishLink(ctx, desc)`, which invokes `core.RecordStackExports(ctx, desc)` automatically. This exports both non-colliding top-level stack outputs and the structured `openbaseManifest` map keyed by each component's alias name (for example `"gcp"`, `"vercel"`, `"web"`, `"db"`).
 
 ## 2. Look up organization accounts (`LookupPlatform` + `LookupAccount`)
 
-In `infra/shared/main.go` (or `infra/env/main.go` when creating account-scoped resources like `gcp.NewBucket` or `gcp.NewWIFBroker`), call `openbase.LookupPlatform(ctx)`:
+In `infra/shared/main.go` (or `infra/env/main.go` when creating account-scoped resources like `gcp.NewBucket` or `gcp.WIFBroker`), call `openbase.LookupPlatform(ctx)`:
 
 ```go
 plat, err := openbase.LookupPlatform(ctx)
@@ -38,7 +32,7 @@ kindeAcc := kinde.LookupAccount(plat, "kinde")
   ```go
   plat, err := openbase.LookupPlatform(ctx, "acme/custom-platform/platform")
   ```
-- **Multiple accounts of the same provider:** Pass the explicit alias you registered in `infra/platform` (for example `gcp.LookupAccount(plat, "gcp-prod")` vs. `gcp.LookupAccount(plat, "gcp-nonprod")`).
+- **Multiple accounts of the same provider:** Pass the explicit alias registered in `infra/platform` (for example `gcp.LookupAccount(plat, "gcp-prod")` vs. `gcp.LookupAccount(plat, "gcp-nonprod")`). Leaving the alias empty when multiple accounts of the same kind exist fails with `core.ErrAmbiguousResource`.
 
 ## 3. Look up shared project resources (`LookupShared` + `LookupProject`)
 
@@ -62,19 +56,50 @@ authProj := kinde.LookupProject(shared, "auth")
   shared, err := openbase.LookupShared(ctx, "acme/storefront-shared/shared")
   ```
 
-## 4. Look up arbitrary shared resources (`shared.Resource`)
+## 4. Look up another project's environment stack (`LookupEnv`)
 
-If `infra/shared` provisions a shared resource such as a `gcp.Bucket` or `core.CustomStateful` that environment stacks need to link against, resolve it with `shared.Resource(...)`:
+When separate repositories share one Pulumi state backend (for example `premise-io` and `difflab-io`), use `openbase.LookupEnv(ctx, project, opts...)` to connect across project boundaries without hardcoding stack reference strings:
 
 ```go
-sharedAssets := shared.Resource("assets", core.WithRemoteKind("gcp-bucket"))
+// Default tier mapping: prod->prod, stage->stage, dev->dev, preview-*->dev
+premiseEnv, err := openbase.LookupEnv(ctx, "premise-io")
+if err != nil {
+	return err
+}
+
+// Coordinated cross-repo PR override (e.g. from Pulumi config "premiseEnv"):
+premiseEnvOverride, err := openbase.LookupEnv(ctx, "premise-io",
+	openbase.WithEnv(cfg.Get("premiseEnv")),
+)
+
+// Explicit full stack coordinate override:
+billingEnv, err := openbase.LookupEnv(ctx, "billing-api",
+	openbase.WithStackRef("cloudvoyant/billing-api/stage"),
+)
+```
+
+| Current stack | Default `LookupEnv` target stack | Override option |
+| --- | --- | --- |
+| `prod` | `<org>/<project>/prod` | `openbase.WithEnv(...)` or `openbase.WithStackRef(...)` |
+| `stage` | `<org>/<project>/stage` | `openbase.WithEnv(...)` or `openbase.WithStackRef(...)` |
+| `dev` | `<org>/<project>/dev` | `openbase.WithEnv(...)` or `openbase.WithStackRef(...)` |
+| `preview-<slug>` | `<org>/<project>/dev` | `openbase.WithEnv("preview-pr-99")` for coordinated PR previews |
+
+`LookupEnv` rejects invalid project identifiers (`core.ErrInvalidIdentifier`) and rejects `WithEnv("shared")` (`core.ErrInvalidEnvironment`; use `LookupShared` for shared stacks).
+
+## 5. Look up cross-stack resources for `Links` (`<pkg>.Lookup<Resource>`)
+
+To link a resource exported by `infra/shared` or by another project's environment stack resolved via `LookupEnv`, use the provider's typed lookup helper:
+
+```go
+sharedAssets := gcp.LookupBucket(shared, "assets")
+premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 
 api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
-	Project:     gcp.LookupProject(shared, "gcp"),
-	Environment: env,
-	Image:       imageRef,
-	Links:       []core.Resource{sharedAssets},
+	Project: gcp.LookupProject(shared, "gcp"),
+	Image:   imageRef,
+	Links:   []core.Resource{sharedAssets, premiseAPI},
 })
 ```
 
-`shared.Resource(...)` returns a `core.Resource` handle backed by the upstream `openbaseManifest`, so `core.ResolveLinks` grants least-privilege IAM permissions to the shared resource automatically.
+Typed lookups (`gcp.LookupBucket`, `gcp.LookupCloudRunService`, `vercel.LookupWebApp`, `vercel.LookupBlobStore`, `neon.LookupDatabase`, `kinde.LookupOidcApp`, `synthetic.LookupService`) return `core.Resource` refs backed by the upstream `openbaseManifest`, so `core.ResolveLinks` automatically wires both least-privilege IAM permissions (`GrantAccess`) and default runtime environment variables (`STORAGE_BUCKET`, `PREMISE_API_URL`). For untyped custom resources, `scope.Resource(name)` remains available. See [Resource Links and Identity Federation](../architecture/links.md) for the `Links`, `LinkBindings`, and `IdentityBroker` architecture.

@@ -90,6 +90,14 @@ func RegisterRemoteGrantHandler(kind string, fn RemoteGrantHandler) {
 	remoteGrantHandlers[kind] = fn
 }
 
+// ResolveParentAttr reads attrKey for the named resource from a parent stack's openbaseManifest, falling back to fallbackTopKey.
+func ResolveParentAttr(sr *pulumi.StackReference, kind, name, attrKey, fallbackTopKey string) pulumi.StringOutput {
+	if sr == nil {
+		return pulumi.String("").ToStringOutput()
+	}
+	return NewStackScopeRef("", sr).ManifestAttr(kind, []string{name}, attrKey, fallbackTopKey)
+}
+
 // RemoteOption configures remote manifest lookup options for ScopeRef.Resource over a StackReference.
 type RemoteOption func(*RemoteResource)
 
@@ -376,7 +384,13 @@ func extractRemoteAttrValue(manifestRoot any, kind, explicitName, attrKey, fallb
 	matches, names := filterManifestEntriesByKind(resources, kind)
 	if explicitName != "" {
 		if entry, ok := resources[explicitName].(map[string]any); ok {
-			return readManifestEntryAttr(entry, attrKey), nil
+			if v := readManifestEntryAttr(entry, attrKey); v != "" {
+				return v, nil
+			}
+			if len(matches) <= 1 && fallback != "" {
+				return fallback, nil
+			}
+			return "", nil
 		}
 		if len(matches) == 0 {
 			return fallback, nil

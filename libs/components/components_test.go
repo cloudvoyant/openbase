@@ -43,6 +43,167 @@ func TestComponentsComposition(t *testing.T) {
 			runMultiGCPAndRawPulumiSpec(t)
 		})
 	})
+
+	t.Run("given cross-project openbase.LookupEnv calls across tiers", func(t *testing.T) {
+		t.Run("when resolving default target stacks for prod, stage, dev, and preview-*, then preview maps to dev and persistent tiers map 1:1", func(t *testing.T) {
+			// Arrange.
+			cases := []struct {
+				stack   string
+				wantRef string
+			}{
+				{stack: "prod", wantRef: "organization/premise-io/prod"},
+				{stack: "stage", wantRef: "organization/premise-io/stage"},
+				{stack: "dev", wantRef: "organization/premise-io/dev"},
+				{stack: "preview-pr-42", wantRef: "organization/premise-io/dev"},
+			}
+
+			// Act / Assert.
+			for _, tc := range cases {
+				var gotRef string
+				err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+					ref, err := openbase.LookupEnv(ctx, "premise-io")
+					if err != nil {
+						return err
+					}
+					gotRef = ref.StackName()
+					return nil
+				}, pulumi.WithMocks("difflab-io", tc.stack, newScopeMocks(false)))
+				requireNoErr(t, err)
+				if gotRef != tc.wantRef {
+					t.Fatalf("LookupEnv(stack=%q) = %q, want %q", tc.stack, gotRef, tc.wantRef)
+				}
+			}
+		})
+
+		t.Run("when passing WithEnv or WithStackRef overrides", func(t *testing.T) {
+			// Arrange.
+			var envOverrideRef, fullOverrideRef string
+
+			// Act.
+			errValid := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				a, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv("preview-pr-99"))
+				if err != nil {
+					return err
+				}
+				b, err := openbase.LookupEnv(ctx, "billing-api", openbase.WithStackRef("cloudvoyant/billing-api/stage"))
+				if err != nil {
+					return err
+				}
+				envOverrideRef = a.StackName()
+				fullOverrideRef = b.StackName()
+				return nil
+			}, pulumi.WithMocks("difflab-io", "preview-pr-42", newScopeMocks(false)))
+			requireNoErr(t, errValid)
+
+			t.Run("then WithEnv targets the requested preview stack", func(t *testing.T) {
+				// Assert.
+				if envOverrideRef != "organization/premise-io/preview-pr-99" {
+					t.Fatalf("WithEnv ref = %q", envOverrideRef)
+				}
+			})
+
+			t.Run("then WithStackRef targets the explicit stack coordinate", func(t *testing.T) {
+				// Assert.
+				if fullOverrideRef != "cloudvoyant/billing-api/stage" {
+					t.Fatalf("WithStackRef ref = %q", fullOverrideRef)
+				}
+			})
+		})
+
+		t.Run("when passing shared or an invalid project name to LookupEnv", func(t *testing.T) {
+			// Act.
+			errSharedEnv := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.LookupEnv(ctx, "premise-io", openbase.WithEnv("shared"))
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", newScopeMocks(false)))
+
+			errBadProject := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.LookupEnv(ctx, "Bad_Project")
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", newScopeMocks(false)))
+
+			t.Run("then WithEnv(shared) returns core.ErrInvalidEnvironment", func(t *testing.T) {
+				// Assert.
+				if !errors.Is(errSharedEnv, core.ErrInvalidEnvironment) {
+					t.Fatalf("expected ErrInvalidEnvironment for WithEnv(shared), got %v", errSharedEnv)
+				}
+			})
+
+			t.Run("then an invalid project identifier returns core.ErrInvalidIdentifier", func(t *testing.T) {
+				// Assert.
+				if !errors.Is(errBadProject, core.ErrInvalidIdentifier) {
+					t.Fatalf("expected ErrInvalidIdentifier for invalid project, got %v", errBadProject)
+				}
+			})
+		})
+	})
+
+	t.Run("given typed LookupBucket and LookupCloudRunService refs from LookupShared and LookupEnv", func(t *testing.T) {
+		t.Run("when passing them into Links", func(t *testing.T) {
+			// Arrange.
+			mocks := newScopeMocks(false)
+			bucketCh := make(chan string, 1)
+			peerURLCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				platRef, err := openbase.LookupPlatform(ctx)
+				if err != nil {
+					return err
+				}
+				sharedRef, err := openbase.LookupShared(ctx)
+				if err != nil {
+					return err
+				}
+				premiseEnv, err := openbase.LookupEnv(ctx, "premise-io")
+				if err != nil {
+					return err
+				}
+				sharedAssets := gcp.LookupBucket(sharedRef, "shared-assets")
+				premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
+				resolved, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:          ctx,
+					ConsumerName: "difflab-preview-pr-9-web",
+					ConsumerMeta: core.ResourceMeta{
+						Name:          "web",
+						CanonicalName: "difflab-preview-pr-9-web",
+						Project:       "difflab",
+						Environment:   core.Environment("preview-pr-9"),
+					},
+					Environment: core.Environment("preview-pr-9"),
+					Subject: core.Subject{
+						Provider: "vercel",
+						Claims:   map[string]pulumi.StringOutput{"project_id": pulumi.String("prj_123").ToStringOutput()},
+					},
+					Brokers: []core.IdentityBroker{gcp.LookupAccount(platRef, "gcp").WIFBroker("vercel")},
+				}, []core.Resource{sharedAssets, premiseAPI})
+				if err != nil {
+					return err
+				}
+				resolved.Bindings.Env["STORAGE_BUCKET"].ApplyT(func(v string) string { bucketCh <- v; return v })
+				resolved.Bindings.Env["PREMISE_API_URL"].ApplyT(func(v string) string { peerURLCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab", "preview-pr-9", mocks))
+			requireNoErr(t, err)
+			bucketName := <-bucketCh
+			peerURL := <-peerURLCh
+
+			t.Run("then default STORAGE_BUCKET and PREMISE_API_URL bindings resolve across stacks", func(t *testing.T) {
+				// Assert.
+				if bucketName != "cloudvoyant-openbase-storefront-shared-assets" {
+					t.Fatalf("STORAGE_BUCKET = %q", bucketName)
+				}
+				if peerURL != "https://premise-api-dev.a.run.app" {
+					t.Fatalf("PREMISE_API_URL = %q", peerURL)
+				}
+			})
+
+			t.Run("then bucket IAM access is granted to the federated principal", func(t *testing.T) {
+				// Assert.
+				mocks.assertCount(t, "gcp:storage/bucketIAMMember:BucketIAMMember", 1)
+			})
+		})
+	})
 }
 
 // Private helpers ------------------------------------------------------------
@@ -529,6 +690,13 @@ func mockSharedStackOutputs() resource.PropertyValue {
 					"kind": resource.NewStringProperty("gcp-bucket"),
 					"attributes": resource.NewObjectProperty(resource.PropertyMap{
 						"bucketName": resource.NewStringProperty("cloudvoyant-openbase-storefront-shared-assets"),
+						"bucketUrl":  resource.NewStringProperty("gs://cloudvoyant-openbase-storefront-shared-assets"),
+					}),
+				}),
+				"premise-api": resource.NewObjectProperty(resource.PropertyMap{
+					"kind": resource.NewStringProperty("gcp-cloud-run"),
+					"attributes": resource.NewObjectProperty(resource.PropertyMap{
+						"url": resource.NewStringProperty("https://premise-api-dev.a.run.app"),
 					}),
 				}),
 			}),
