@@ -14,7 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/goutils"
+	"github.com/cloudvoyant/openbase/libs/components/k8s/internal/crds"
 )
 
 // Public API -----------------------------------------------------------------
@@ -177,18 +177,10 @@ type SandboxPool struct {
 
 // NewSandboxPool provisions an isolated Kubernetes sandbox pool satisfying core.StatelessResource.
 func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opts ...pulumi.ResourceOption) (*SandboxPool, error) {
-	if args == nil {
-		args = &SandboxPoolArgs{}
+	spec, err := prepareSandboxPoolArgs(args)
+	if err != nil {
+		return nil, err
 	}
-	if args.Cluster == nil {
-		return nil, ErrClusterRequired
-	}
-	if args.BaseImage == nil {
-		return nil, ErrImageRequired
-	}
-	spec := *args
-	spec.MaxSandboxes = cmp.Or(spec.MaxSandboxes, DefaultSandboxMaxCount)
-	spec.IdleTTLSecs = cmp.Or(spec.IdleTTLSecs, DefaultSandboxIdleTTLSecs)
 	clusterData := spec.Cluster.k8sClusterValues()
 	res := &SandboxPool{MaxSandboxes: spec.MaxSandboxes, IdleTTLSecs: spec.IdleTTLSecs}
 	meta, err := core.InitStateless(ctx, "openbase:k8s:SandboxPool", "k8s-sandbox-pool", res, &res.StatelessMeta, core.StatelessSpec{
@@ -294,17 +286,17 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	}
 
 	// 8. agent-sandbox SandboxTemplate (extensions.agents.x-k8s.io/v1beta1).
-	tmpl, err := apiextensions.NewCustomResource(ctx, name+"-template", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("extensions.agents.x-k8s.io/v1beta1"),
-		Kind:       pulumi.String("SandboxTemplate"),
-		Metadata: &metav1.ObjectMetaArgs{
-			Name: pulumi.String(meta.CanonicalName), Namespace: pulumi.String(nsName), Labels: labels,
-			Annotations: pulumi.StringMap{
-				"openbase.io/idle-ttl-secs": pulumi.String(strconv.Itoa(spec.IdleTTLSecs)),
-				"openbase.io/max-sandboxes": pulumi.String(strconv.Itoa(spec.MaxSandboxes)),
-			},
-		},
-		OtherFields: kubernetes.UntypedArgs{"spec": buildSandboxTemplateSpec(spec, r, labels)},
+	tols := make([]crds.Toleration, len(spec.Tolerations))
+	for i, t := range spec.Tolerations {
+		tols[i] = crds.Toleration(t)
+	}
+	tmpl, err := crds.NewSandboxTemplate(ctx, name+"-template", crds.SandboxTemplateArgs{
+		Name: meta.CanonicalName, Namespace: nsName, Labels: labels,
+		IdleTTLSecs: spec.IdleTTLSecs, MaxSandboxes: spec.MaxSandboxes,
+		BaseImage: spec.BaseImage, Command: spec.Command, ContainerArgs: spec.ContainerArgs,
+		ServiceAccountName: DefaultSandboxServiceAccount, RuntimeClassName: spec.RuntimeClassName,
+		NodeSelector: spec.NodeSelector, Tolerations: tols,
+		CPURequest: r.cpuReq, MemoryRequest: r.memReq, CPULimit: r.cpuLim, MemoryLimit: r.memLim,
 	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns, sa, np}))
 	if err != nil {
 		return nil, err
@@ -335,6 +327,22 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 }
 
 // Private helpers ------------------------------------------------------------
+
+func prepareSandboxPoolArgs(args *SandboxPoolArgs) (SandboxPoolArgs, error) {
+	if args == nil {
+		args = &SandboxPoolArgs{}
+	}
+	if args.Cluster == nil {
+		return SandboxPoolArgs{}, ErrClusterRequired
+	}
+	if args.BaseImage == nil {
+		return SandboxPoolArgs{}, ErrImageRequired
+	}
+	spec := *args
+	spec.MaxSandboxes = cmp.Or(spec.MaxSandboxes, DefaultSandboxMaxCount)
+	spec.IdleTTLSecs = cmp.Or(spec.IdleTTLSecs, DefaultSandboxIdleTTLSecs)
+	return spec, nil
+}
 
 var defaultBlockedEgressCIDRs = []string{
 	"169.254.0.0/16", // Cloud metadata (169.254.169.254) and link-local
@@ -376,54 +384,6 @@ func buildSandboxEgressRules(allowCIDRs []string) networkingv1.NetworkPolicyEgre
 		}
 	}
 	return append(rules, &networkingv1.NetworkPolicyEgressRuleArgs{To: peers})
-}
-
-func buildSandboxTemplateSpec(spec SandboxPoolArgs, r resolvedResources, labels pulumi.StringMap) map[string]any {
-	container := map[string]any{
-		"name":  "sandbox",
-		"image": spec.BaseImage,
-		"resources": map[string]any{
-			"requests": map[string]any{"cpu": r.cpuReq, "memory": r.memReq},
-			"limits":   map[string]any{"cpu": r.cpuLim, "memory": r.memLim},
-		},
-		"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}},
-	}
-	if len(spec.Command) > 0 {
-		container["command"] = spec.Command
-	}
-	if len(spec.ContainerArgs) > 0 {
-		container["args"] = spec.ContainerArgs
-	}
-	podSpec := map[string]any{
-		"serviceAccountName":           DefaultSandboxServiceAccount,
-		"automountServiceAccountToken": false,
-		"containers":                   []any{container},
-	}
-	if rc := strings.TrimSpace(spec.RuntimeClassName); rc != "" {
-		podSpec["runtimeClassName"] = rc
-	}
-	if len(spec.NodeSelector) > 0 {
-		podSpec["nodeSelector"] = spec.NodeSelector
-	}
-	if len(spec.Tolerations) > 0 {
-		tols := make([]map[string]any, 0, len(spec.Tolerations))
-		for _, t := range spec.Tolerations {
-			op := goutils.DefaultString(t.Operator, "Equal")
-			entry := map[string]any{"key": t.Key, "operator": op}
-			if op == "Equal" && t.Value != "" {
-				entry["value"] = t.Value
-			}
-			if t.Effect != "" {
-				entry["effect"] = t.Effect
-			}
-			tols = append(tols, entry)
-		}
-		podSpec["tolerations"] = tols
-	}
-	return map[string]any{
-		"networkPolicyManagement": "Unmanaged",
-		"podTemplate":             map[string]any{"metadata": map[string]any{"labels": labels}, "spec": podSpec},
-	}
 }
 
 func buildSandboxPoolLink(meta core.ResourceMeta, res *SandboxPool) core.LinkDescriptor {

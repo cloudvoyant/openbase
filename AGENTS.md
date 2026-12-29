@@ -21,7 +21,7 @@
 
 ### File layout
 
-- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place reusable test harness utilities in `libs/testutils` and shared Go or Pulumi output helpers in `libs/goutils` (prefer Go standard library utilities over custom wrappers).
+- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place typed package-private Kubernetes CRD wrappers one-per-file under `<provider>/internal/crds/`, reusable test harness utilities in `libs/testutils`, and shared Go or Pulumi output helpers in `libs/goutils` (prefer Go standard library utilities over custom wrappers).
 - [Proposed] Group exported declarations under `// Public API` before unexported helpers under `// Private helpers` in handwritten Go files.
 
 ## Style
