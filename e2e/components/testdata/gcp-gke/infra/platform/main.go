@@ -66,21 +66,25 @@ func main() {
 		}
 		repoURL := pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", region, gcpProject, repo.RepositoryId)
 
+		spotTrue := true
 		gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
-			Org:                runID,
-			Account:            acc,
-			Zone:               zone,
-			ACMEDNSZoneName:    fmt.Sprintf("acme-%s.gcp.cloudvoyant.io", runID),
-			AppNodeMachineType: "e2-standard-2",
-			AppMinNodes:        1,
-			AppMaxNodes:        1,
-			AppUseSpot:         true,
-			NodeDiskType:       "pd-standard",
-			NodeDiskSizeGB:     30,
-			SandboxMachineType: "e2-standard-2",
-			SandboxMaxNodes:    1,
-			EnableGVisorPool:   true,
-			ExtraLabels:        ttlLabels,
+			Org:             runID,
+			Account:         acc,
+			Zone:            zone,
+			ACMEDNSZoneName: fmt.Sprintf("acme-%s.gcp.cloudvoyant.io", runID),
+			AppPool: &gcp.GKENodePoolConfig{
+				MachineType: "e2-standard-2",
+				MinNodes:    1,
+				MaxNodes:    1,
+				DiskSizeGB:  30,
+				Spot:        &spotTrue,
+			},
+			SandboxPool: &gcp.GKENodePoolConfig{
+				MachineType: "e2-standard-2",
+				MaxNodes:    1,
+				DiskSizeGB:  30,
+			},
+			ExtraLabels: ttlLabels,
 		})
 		if err != nil {
 			return err

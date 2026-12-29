@@ -11,11 +11,11 @@ order: 6
 
 ## Requirement
 
-- Provision a dedicated custom-mode GCP VPC and regional subnet with Private Google Access and isolated secondary Pod and Service CIDR ranges when `NetworkName` is omitted, or attach to an existing VPC with optional private nodes (`EnablePrivateNodes`).
-- Qualify for GCP's free zonal GKE control-plane tier (`Zone`, defaulting to `us-east1-b`) while enforcing explicit `AppMaxNodes` and `SandboxMaxNodes` autoscaling caps, `50 GB pd-standard` default boot disks, GKE Cost Allocation (`costManagementConfig.enabled: true`), and lean telemetry (Managed Service for Prometheus disabled by default).
-- Isolate coding-agent sandboxes on a tainted scale-to-zero Spot gVisor node pool (`minNodeCount: 0`, `sandboxType: gvisor`, `sandbox.gke.io/runtime=gvisor:NoSchedule`).
+- Provision a dedicated custom-mode GCP VPC and regional subnet with Private Google Access and isolated secondary Pod and Service CIDR ranges when `Network` is omitted, or attach to an existing VPC with optional private nodes (`Network.PrivateNodes`).
+- Qualify for GCP's free zonal GKE control-plane tier (`Zone`, defaulting to `us-east1-b`) while enforcing explicit `AppPool.MaxNodes` and `SandboxPool.MaxNodes` autoscaling caps, `50 GB pd-standard` default boot disks, GKE Cost Allocation (`costManagementConfig.enabled: true`), and lean telemetry (Managed Service for Prometheus disabled).
+- Isolate coding-agent sandboxes on an optional tainted scale-to-zero Spot gVisor node pool (`SandboxPool`, `minNodeCount: 0`, `sandboxType: gvisor`, GKE-managed `sandbox.gke.io/runtime=gvisor:NoSchedule` taint).
 - Eliminate static JSON service-account keys via GKE Workload Identity Federation (`<gcp-project>.svc.id.goog`) for both application workloads and optional `cert-manager` DNS-01 ACME challenges (`ACMEDNSZoneName`, scoped strictly to the isolated challenge zone via `dns.DnsManagedZoneIamMember`).
-- Export a secret exec-plugin kubeconfig (`gke-gcloud-auth-plugin`), `WorkloadIdentityPool`, `GCPProjectNumber`, and `ACMEClusterIssuer` for `k8s.NewCluster` (or wire and export `k8s.Cluster` directly via `K8s: &k8s.ClusterArgs{...}`).
+- Export a secret exec-plugin kubeconfig (`gke-gcloud-auth-plugin`), `WorkloadIdentityPool`, `GCPProjectNumber`, and `ACMEClusterIssuer` for peer `k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(...))` composition.
 
 ## Design
 
@@ -28,7 +28,7 @@ flowchart TD
     AppPool["App Node Pool\n50 GB pd-standard, bounded autoscaling"]
     GVisorPool["Optional gVisor Sandbox Pool\nSpot VMs, min=0, tainted, COS_CONTAINERD"]
     ACME["Optional Isolated Cloud DNS Zone\nZone-scoped roles/dns.admin + WIF to cert-manager"]
-    K8s["k8s.NewCluster (wired or standalone)\nEnvoy Gateway + Knative + agent-sandbox"]
+    K8s["k8s.NewCluster (peer resource)\nEnvoy Gateway + Knative + agent-sandbox"]
 
     APIs --> VPC --> GKE
     GKE --> AppPool
@@ -46,26 +46,27 @@ flowchart TD
 | Control plane | Zonal (`us-east1-b`) | Qualifies for GCP free zonal GKE control plane (`$0/mo` for the first zonal cluster per billing account). |
 | Networking | Custom VPC + subnet (`10.20.0.0/20`, Pods `10.24.0.0/14`, Services `10.28.0.0/20`, Private Google Access) | `$0/mo` isolation without auto-mode subnets; `ADVANCED_DATAPATH` enforces Kubernetes `NetworkPolicy` natively alongside gVisor. |
 | Node disks | `50 GB pd-standard` (`30 GB` in E2E) | Avoids GKE's default `100 GB pd-balanced` per node. |
-| Sandbox pool | `minNodeCount: 0`, `Spot: true`, `sandboxType: gvisor`, taint `sandbox.gke.io/runtime=gvisor:NoSchedule` | `$0` idle sandbox compute with kernel-level gVisor isolation. |
+| Sandbox pool | `minNodeCount: 0`, `Spot: true`, `sandboxType: gvisor`, GKE-managed taint `sandbox.gke.io/runtime=gvisor:NoSchedule` | `$0` idle sandbox compute with kernel-level gVisor isolation. |
 | Cost attribution | `costManagementConfig.enabled: true` | Pairs with OpenBase canonical Namespace/Pod labels and `LimitRange` requests for per-project BigQuery/Cloud Billing attribution. |
-| Telemetry | `SYSTEM_COMPONENTS` + `WORKLOADS` logs; `managedPrometheus.enabled: false` | Keeps default telemetry spend bounded unless explicitly opted in. |
+| Telemetry | `SYSTEM_COMPONENTS` + `WORKLOADS` logs; `managedPrometheus.enabled: false` | Keeps default telemetry spend bounded by convention. |
 | Wildcard TLS | Isolated `dns.ManagedZone` + `dns.DnsManagedZoneIamMember` (`roles/dns.admin`) + `serviceaccount.IAMMember` (`roles/iam.workloadIdentityUser`) | Zero static DNS tokens and zero write access to primary production DNS zones (`_acme-challenge` CNAME delegation). |
 
 ### Interfaces
 
 ```go
 gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
-	Account:            gcpAcc,
-	Zone:               "us-east1-b",
-	ACMEDNSZoneName:    "acme.gcp.cloudvoyant.io",
-	AppNodeMachineType: "e2-standard-4",
-	AppMinNodes:        1,
-	AppMaxNodes:        3,
-	NodeDiskType:       "pd-standard",
-	NodeDiskSizeGB:     50,
-	SandboxMachineType: "e2-standard-4",
-	SandboxMaxNodes:    4,
-	EnableGVisorPool:   true,
+	Account:         gcpAcc,
+	Zone:            "us-east1-b",
+	ACMEDNSZoneName: "acme.gcp.cloudvoyant.io",
+	AppPool: &gcp.GKENodePoolConfig{
+		MachineType: "e2-standard-4",
+		MinNodes:    1,
+		MaxNodes:    3,
+	},
+	SandboxPool: &gcp.GKENodePoolConfig{
+		MachineType: "e2-standard-4",
+		MaxNodes:    4,
+	},
 })
 
 cluster, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{

@@ -97,24 +97,29 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, 1, mocks.count("gcp:container/nodePool:NodePool"))
 		})
 
-		t.Run("when EnableGVisorPool is true, then a tainted scale-to-zero Spot gVisor node pool is provisioned", func(t *testing.T) {
+		t.Run("when SandboxPool is provided, then a scale-to-zero Spot gVisor node pool is provisioned", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
+			spotTrue := true
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := gcp.NewGKECluster(ctx, "e2e-gke", &gcp.GKEClusterArgs{
-					Org:                "cloudvoyant",
-					GCPProject:         pulumi.String("cloudvoyant-openbase"),
-					Zone:               "us-east1-b",
-					AppNodeMachineType: "e2-medium",
-					AppMinNodes:        1,
-					AppMaxNodes:        1,
-					AppUseSpot:         true,
-					NodeDiskSizeGB:     30,
-					SandboxMachineType: "e2-standard-2",
-					SandboxMaxNodes:    1,
-					EnableGVisorPool:   true,
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("cloudvoyant-openbase"),
+					Zone:       "us-east1-b",
+					AppPool: &gcp.GKENodePoolConfig{
+						MachineType: "e2-medium",
+						MinNodes:    1,
+						MaxNodes:    1,
+						DiskSizeGB:  30,
+						Spot:        &spotTrue,
+					},
+					SandboxPool: &gcp.GKENodePoolConfig{
+						MachineType: "e2-standard-2",
+						MaxNodes:    1,
+						DiskSizeGB:  30,
+					},
 				})
 				return err
 			}, pulumi.WithMocks("platform", "platform", mocks))
@@ -186,19 +191,21 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, "serviceAccount:cloudvoyant-openbase.svc.id.goog[cert-manager/cert-manager]", wiIAM.inputs["member"].StringValue())
 		})
 
-		t.Run("when NetworkName and EnablePrivateNodes are set, then the existing VPC is reused with private cluster config", func(t *testing.T) {
+		t.Run("when Network specifies an existing VPC and PrivateNodes, then the VPC is reused with private cluster config", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := gcp.NewGKECluster(ctx, "priv-gke", &gcp.GKEClusterArgs{
-					Org:                "cloudvoyant",
-					GCPProject:         pulumi.String("cloudvoyant-openbase"),
-					Zone:               "us-central1-a",
-					NetworkName:        "shared-vpc",
-					SubnetworkName:     "shared-subnet",
-					EnablePrivateNodes: true,
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("cloudvoyant-openbase"),
+					Zone:       "us-central1-a",
+					Network: &gcp.GKENetworkConfig{
+						NetworkName:    "shared-vpc",
+						SubnetworkName: "shared-subnet",
+						PrivateNodes:   true,
+					},
 				})
 				return err
 			}, pulumi.WithMocks("platform", "platform", mocks))
@@ -216,7 +223,7 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, "172.16.0.0/28", priv["masterIpv4CidrBlock"].StringValue())
 		})
 
-		t.Run("when K8s args are provided, then gcp.NewGKECluster exports a wired k8s.Cluster", func(t *testing.T) {
+		t.Run("when composing k8s.NewCluster via gke.K8sClusterArgs, then Kubeconfig and WorkloadIdentityPool propagate", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 			wiCh := make(chan string, 1)
@@ -238,17 +245,22 @@ func TestGKEClusterContracts(t *testing.T) {
 					Account:         acc,
 					Zone:            "us-east1-b",
 					ACMEDNSZoneName: "acme.gcp.cloudvoyant.io",
-					K8s: &k8s.ClusterArgs{
-						DefaultCPURequest:    "100m",
-						DefaultMemoryRequest: "256Mi",
-					},
 				})
 				if err != nil {
 					return err
 				}
-				require.NotNil(t, gke.Cluster)
-				gke.Cluster.WorkloadIdentityPool.ApplyT(func(v string) string { wiCh <- v; return v })
-				gke.Cluster.TLSClusterIssuer.ApplyT(func(v string) string { issuerCh <- v; return v })
+				cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
+					Org:                  "cloudvoyant",
+					BaseDomain:           acc.BaseDomain,
+					TLSClusterIssuer:     gcp.DefaultGKEACMEIssuerName,
+					DefaultCPURequest:    "100m",
+					DefaultMemoryRequest: "256Mi",
+				}))
+				if err != nil {
+					return err
+				}
+				cl.WorkloadIdentityPool.ApplyT(func(v string) string { wiCh <- v; return v })
+				cl.TLSClusterIssuer.ApplyT(func(v string) string { issuerCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("platform", "platform", mocks))
 
