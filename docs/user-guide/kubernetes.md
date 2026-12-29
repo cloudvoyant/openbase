@@ -32,17 +32,18 @@ Register your cluster once in `infra/platform/main.go`. `k8s.NewCluster` configu
 cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 	Org:        "cloudvoyant",
 	Kubeconfig: cfg.RequireSecret("kubeconfig"),
-	BaseDomain: pulumi.String("k8s.cloudvoyant.io"),
+	BaseDomain: pulumi.String("based.cloudvoyant.io"),
 	Gateway: &k8s.GatewayConfig{
 		TLSClusterIssuer: "letsencrypt-dns",
+		ExtraDomains:     []string{"difflab.io", "*.difflab.io"},
 	},
 	InternalAuth: &k8s.AuthConfig{
 		OIDC: &k8s.OIDCAuthConfig{
 			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
 			ClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
 			ClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
-			RedirectURL:  pulumi.String("https://auth.k8s.cloudvoyant.io/oauth2/callback"),
-			CookieDomain: pulumi.String("k8s.cloudvoyant.io"),
+			RedirectURL:  pulumi.String("https://auth.based.cloudvoyant.io/oauth2/callback"),
+			CookieDomain: pulumi.String("based.cloudvoyant.io"),
 		},
 		Bypass: &k8s.BypassAuthConfig{
 			HeaderName: "x-openbase-protection-bypass",
@@ -122,23 +123,47 @@ When Gateway auth is active, OpenBase emits ordered `HTTPRoute` rules targeting 
 
 ### One-time cluster DNS setup
 
-`k8s.NewCluster` creates `PublicGateway`, which causes Envoy Gateway to provision a Kubernetes `LoadBalancer` Service with an external IP. Point a wildcard DNS `A` record for `*.<BaseDomain>` (for example `*.k8s.cloudvoyant.io`, plus any fixed `OIDC.RedirectURL` host such as `auth.k8s.cloudvoyant.io`) at that Gateway IP. When `Gateway.TLSClusterIssuer` or `Gateway.TLSSecretName` is set, HTTPS is terminated automatically for every service hostname.
+`k8s.NewCluster` creates `PublicGateway`, which causes Envoy Gateway to provision a Kubernetes `LoadBalancer` Service with an external IP. Point a wildcard DNS `A` record for `*.<BaseDomain>` (for example `*.based.cloudvoyant.io`, plus any fixed `OIDC.RedirectURL` host such as `auth.based.cloudvoyant.io`) at that Gateway IP. When `Gateway.TLSClusterIssuer` or `Gateway.TLSSecretName` is set, HTTPS is terminated automatically for every service hostname.
 
-> **Coexisting with Cloud Run:** If you also run `gcp.CloudLoadBalancer` on a wildcard domain such as `*.gcp.cloudvoyant.io`, use a separate wildcard subdomain for Kubernetes (`k8s.cloudvoyant.io`) so the two Load Balancers do not collide. If you fully replace Cloud Run with Kubernetes, you can repoint the existing wildcard record to `PublicGateway` instead.
+> **Keeping provider domains cleanly separated:** Keep `*.gcp.cloudvoyant.io` for GCP-native Cloud Run (`gcp.CloudLoadBalancer`), `*.vercel.cloudvoyant.io` for Vercel, and `*.based.cloudvoyant.io` for OpenBase Kubernetes clusters so each runtime owns its own wildcard DNS without colliding.
+
+### Vanity domains and downstream CDN (`difflab.io`)
+
+Customer-facing services do not need to expose `*.based.cloudvoyant.io`:
+
+1. Register the vanity apex or wildcard domain in `ClusterArgs.Gateway.ExtraDomains` (for example `[]string{"difflab.io", "*.difflab.io"}`). When `TLSClusterIssuer` is set, `k8s.NewCluster` automatically mints per-domain `cert-manager` `Certificate`s and adds SNI HTTPS listeners on `PublicGateway`.
+2. Set `Hostname` (and optional `ExtraHostnames`) on `k8s.NewService` for production:
+
+```go
+var prodHost pulumi.StringInput
+var extraHosts []string
+if ctx.Stack() == "prod" {
+	prodHost = pulumi.String("difflab.io")
+	extraHosts = []string{"www.difflab.io"}
+}
+web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+	Cluster:        k8s.LookupCluster(plat, "k8s-prod"),
+	Image:          webImage,
+	Hostname:       prodHost,
+	ExtraHostnames: extraHosts,
+})
+```
+
+3. Point `difflab.io` / `www.difflab.io` DNS directly at the cluster's `PublicGateway` IP — or put a downstream CDN/proxy (such as Cloudflare) in front of `PublicGateway` for edge caching and WAF while keeping cluster migrations a simple DNS target swap.
 
 ### Direct requests by `Visibility`
 
 ```bash
 # Public service (dev/stage/prod)
-curl https://difflab-io-dev.k8s.cloudvoyant.io/healthz
+curl https://difflab-io-dev.based.cloudvoyant.io/healthz
 
 # Protected preview-* or internal service (CI / scripts using platform protectionBypassSecret)
 curl -H "x-openbase-protection-bypass: $OPENBASE_BYPASS_SECRET" \
-  https://difflab-io-pr-42.k8s.cloudvoyant.io/
+  https://difflab-io-pr-42.based.cloudvoyant.io/
 
 # Authenticated public API or gRPC (h2c) service (Bearer JWT from Kinde or M2M issuer)
 curl --http2 -H "Authorization: Bearer $ACCESS_TOKEN" \
-  https://difflab-io-grpc-api-dev.k8s.cloudvoyant.io/
+  https://difflab-io-grpc-api-dev.based.cloudvoyant.io/
 
 # Private service (local debugging only — unreachable from external Gateways)
 kubectl port-forward -n difflab-io-dev svc/private-api 8080:80
@@ -224,6 +249,6 @@ flowchart LR
   S2 --> S3["Stage 3: Dedicated Project Cluster\nApp infra/shared owns k8s.NewCluster\nIdentical k8s.NewService code"]
 ```
 
-1. **Multiple platform aliases:** Register separate `k8s.NewCluster` calls in `infra/platform` (for example `"k8s-nonprod"` and `"k8s-prod"`, or `"k8s-billing"` in an isolated cloud account) and resolve each explicitly via `k8s.LookupCluster(plat, "k8s-prod")`. Omitting the alias when multiple clusters exist fails fast with `core.ErrAmbiguousResource`.
+1. **Multiple platform aliases:** Register separate `k8s.NewCluster` calls in `infra/platform` (for example `"k8s-nonprod"` on `nonprod.based.cloudvoyant.io` and `"k8s-prod"` on `prod.based.cloudvoyant.io`, each with its own wildcard `A` record pointing to its `PublicGateway` IP while sharing `OIDC.CookieDomain: "based.cloudvoyant.io"`), and resolve each explicitly via `k8s.LookupCluster(plat, "k8s-prod")`. Omitting the alias when multiple clusters exist fails fast with `core.ErrAmbiguousResource`.
 2. **Project-owned clusters:** Large products or enterprise tenants can call `k8s.NewCluster` directly in `infra/shared` and pass the returned `*k8s.Cluster` into `k8s.NewService` with zero API changes.
 3. **Automatic cluster-aware `Links`:** Every `k8s.Service` exports its owning `clusterId` in `openbaseManifest`. When two linked services share the same `clusterId`, `Links` injects cluster-local DNS (`$0` egress). When they run on different clusters, `Links` automatically switches to the target service's HTTPS Gateway URL and rejects cross-cluster links to `VisibilityPrivate` services with `k8s.ErrCrossClusterPrivateLink` during `pulumi preview`.

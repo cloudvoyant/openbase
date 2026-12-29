@@ -96,8 +96,10 @@ type ServiceArgs struct {
 	Auth *AuthConfig
 	// ProtectPreviews controls automatic Envoy Gateway protection on preview-* public services (defaults to true).
 	ProtectPreviews *bool
-	// Hostname optionally overrides the external Gateway hostname (defaults to core.EnvironmentDomain).
+	// Hostname optionally overrides the primary external Gateway hostname (e.g., "difflab.io"; defaults to core.EnvironmentDomain).
 	Hostname pulumi.StringInput
+	// ExtraHostnames optionally attaches additional hostnames (such as "www.difflab.io") to the service HTTPRoute alongside Hostname.
+	ExtraHostnames []string
 	// Scale optionally overrides replica bounds, idle scale-to-zero window, and request timeout.
 	Scale *ScaleConfig
 	// Resources optionally overrides container CPU/memory requests and limits (defaults to Cluster policy).
@@ -488,7 +490,7 @@ func provisionServiceRouting(
 				apiVersion:  "gateway.networking.k8s.io/v1",
 				kind:        "HTTPRoute",
 				name:        pulumi.String(routeName),
-				spec:        buildHTTPRouteSpec(gwName, gwNS, res.Hostname, buildHTTPRouteRules(name, nsState.Name, spec, authCfg)),
+				spec:        buildHTTPRouteSpec(gwName, gwNS, res.Hostname, spec.ExtraHostnames, buildHTTPRouteRules(name, nsState.Name, spec, authCfg)),
 				deps:        []pulumi.Resource{res.KnativeService, res.KnativeBackend, res.K8sService},
 				into:        &res.HTTPRoute,
 			})
@@ -882,7 +884,7 @@ func resolveServiceHostname(name string, meta core.ResourceMeta, spec ServiceArg
 	}).(pulumi.StringOutput)
 }
 
-func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, rules pulumi.Output) pulumi.Output {
+func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, extraHostnames []string, rules pulumi.Output) pulumi.Output {
 	return pulumi.All(gwName, gwNS, host, rules).ApplyT(func(vs []any) map[string]any {
 		gw, _ := vs[0].(string)
 		ns, _ := vs[1].(string)
@@ -891,8 +893,20 @@ func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, rules pulumi.Out
 			"parentRefs": []map[string]any{{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": gw, "namespace": ns}},
 			"rules":      vs[3],
 		}
-		if h != "" {
-			out["hostnames"] = []string{h}
+		var hosts []string
+		seen := map[string]bool{}
+		addHost := func(raw string) {
+			if norm := core.NormalizeDomain(raw); norm != "" && !seen[norm] {
+				seen[norm] = true
+				hosts = append(hosts, norm)
+			}
+		}
+		addHost(h)
+		for _, extra := range extraHostnames {
+			addHost(extra)
+		}
+		if len(hosts) > 0 {
+			out["hostnames"] = hosts
 		}
 		return out
 	})

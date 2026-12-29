@@ -69,6 +69,12 @@ func TestServiceIntegration(t *testing.T) {
 				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 				require.Contains(t, resp.Body, "dev-a1b2")
 			})
+
+			t.Run("then a vanity hostname outside Cluster.BaseDomain (ExtraHostnames) also routes via PublicGateway", func(t *testing.T) {
+				resp := h.ProbeGateway(t, "difflab.example", "/", nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
+				require.Contains(t, resp.Body, "dev-a1b2")
+			})
 		})
 	})
 
@@ -576,11 +582,16 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		}
 		cluster := k8s.LookupCluster(plat, "k8s")
 
+		var extraHosts []string
+		if fullServices {
+			extraHosts = []string{"difflab.example"}
+		}
 		api, err := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
-			Cluster:    cluster,
-			Image:      pulumi.String(testutils.KindAppImage),
-			Port:       8080,
-			Visibility: k8s.VisibilityPublic,
+			Cluster:        cluster,
+			Image:          pulumi.String(testutils.KindAppImage),
+			Port:           8080,
+			Visibility:     k8s.VisibilityPublic,
+			ExtraHostnames: extraHosts,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("provider-api"),

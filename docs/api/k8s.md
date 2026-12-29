@@ -68,7 +68,7 @@ Provisions an organization-level `core.AccountResource` (`openbase:k8s:Cluster`,
 | `Context` | `string` | No | Optional kubeconfig context name. |
 | `BaseDomain` | `pulumi.StringInput` | No | Wildcard base domain routed through `PublicGateway`. |
 | `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway `SecurityPolicy` configuration for `internal` and protected `preview-*` routes. |
-| `Gateway` | `*GatewayConfig` | No | Optional Gateway API overrides (`ClassName` defaulting to `"eg"`, `Namespace` defaulting to `"openbase-gateway"`, `InternalClassName`, `InternalBaseDomain`, `TLSSecretName`, `TLSClusterIssuer`). |
+| `Gateway` | `*GatewayConfig` | No | Optional Gateway API overrides (`ClassName` defaulting to `"eg"`, `Namespace` defaulting to `"openbase-gateway"`, `InternalClassName`, `InternalBaseDomain`, `TLSSecretName`, `TLSClusterIssuer`, `ExtraDomains` for vanity apex/wildcard domains such as `"difflab.io"` and `"*.difflab.io"`). |
 | `Resources` | `*ResourceLimits` | No | Optional org-wide pod and stack `LimitRange` CPU/memory defaults (`"100m"`/`"256Mi"` requests, `"1"`/`"1Gi"` limits). |
 | `AllowedProjects` | `[]string` | No | Optional allowlist restricting which OpenBase projects may deploy onto this cluster (empty allows all projects by default). |
 | `InstallAddons` | `bool` | No | Applies pinned Apache-2.0 Envoy Gateway, `cert-manager` (when `Gateway.TLSClusterIssuer` is set), Knative Serving, and `agent-sandbox` manifests via Pulumi. |
@@ -106,7 +106,8 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `Visibility` | `core.Visibility` | No | `VisibilityPublic` (default), `VisibilityAuthenticated`, `VisibilityInternal`, or `VisibilityPrivate`. |
 | `Auth` | `*AuthConfig` | No | Gateway `SecurityPolicy` configuration (required for `VisibilityAuthenticated`, isolated from `Cluster.InternalAuth`; optionally overrides `Cluster.InternalAuth` on `VisibilityInternal` and `preview-*`). |
 | `ProtectPreviews` | `*bool` | No | Auto-protects `preview-*` public services via Envoy `SecurityPolicy` (defaults to `true`). |
-| `Hostname` | `pulumi.StringInput` | No | Custom external hostname override (defaults to `core.EnvironmentDomain`). |
+| `Hostname` | `pulumi.StringInput` | No | Custom primary external hostname override (such as `"difflab.io"`; defaults to `core.EnvironmentDomain`). |
+| `ExtraHostnames` | `[]string` | No | Additional Gateway hostnames (such as `"www.difflab.io"`) attached to the same `HTTPRoute` alongside `Hostname`. |
 | `Scale` | `*ScaleConfig` | No | Optional scaling & timeout overrides (`Min` defaulting to `1` persistent / `0` preview, `Max` defaulting to `10`, `IdleDownSecs` defaulting to `300`, `TimeoutSecs` defaulting to `3600`). |
 | `Resources` | `*ResourceLimits` | No | Optional container CPU/memory requests and limits (defaults to Cluster policy). |
 | `TerminationGracePeriodSecs` | `int` | No | Graceful pod drain seconds on plain `Deployment`. |
