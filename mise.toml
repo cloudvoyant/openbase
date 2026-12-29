@@ -14,6 +14,8 @@ config_roots = ["apps/*", "libs/*", "libs/internal/*", "e2e/components"]
 go = "1.25.14"
 golangci-lint = "2.15.0"
 pulumi = "3.200.0"
+kind = "0.33.0"
+kubectl = "1.37.4"
 
 [tasks.install]
 run = "go mod download all"
@@ -25,12 +27,20 @@ run = [
 ]
 
 [tasks.test]
-run = [
-  "mise run //apps/based:test",
-  "mise run //libs/components:test",
-  "go test ./libs/goutils/... ./libs/testutils/...",
-  "go test -c -o /dev/null ./e2e/components",
-]
+description = "Run unit and local integration tests (pass --fast to skip kind-labeled tests)"
+usage = '''
+flag "--fast" help="Skip kind-labeled integration tests (sets OPENBASE_SKIP_LABELS=kind)"
+'''
+run = '''
+set -eu
+if [ "${usage_fast:-false}" = "true" ]; then
+  export OPENBASE_SKIP_LABELS="${OPENBASE_SKIP_LABELS:+${OPENBASE_SKIP_LABELS},}kind"
+fi
+mise run //apps/based:test
+mise run //libs/components:test
+go test ./libs/goutils/... ./libs/testutils/...
+go test -c -o /dev/null ./e2e/components
+'''
 
 [tasks.e2e]
 description = "Run E2E suite(s): mise run e2e [file_or_suite] [--no-cleanup | --keep | --offline]"
@@ -93,10 +103,6 @@ run = "mise run //e2e/components:e2e:kinde"
 [tasks."e2e:vercel"]
 description = "Run live Vercel BlobStore and WebApp E2E suites"
 run = "mise run //e2e/components:e2e:vercel"
-
-[tasks."e2e:k8s"]
-description = "Run live local kind Kubernetes E2E suite (Envoy Gateway, Knative Serving, Calico NetworkPolicy, agent-sandbox)"
-run = "mise run //e2e/components:e2e:k8s"
 
 [tasks."e2e:apps"]
 description = "Run live full-stack Vercel+Neon+Kinde and GCP+Neon+Kinde app E2E suites"

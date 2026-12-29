@@ -1,3 +1,0 @@
-name: platform
-runtime: go
-description: OpenBase kind E2E platform stack exporting k8s.Cluster

@@ -46,29 +46,25 @@ func TestServiceLinks(t *testing.T) {
 }
 ```
 
-Run the full offline test and lint suite:
+Run the full unit + local `kind` integration suite, or pass `--fast` to skip `kind`-labeled tests (`OPENBASE_SKIP_LABELS=kind`) while keeping all other unit and non-`kind` integration tests active:
 
 ```sh
 mise run format:check
 mise run lint
-mise run test
+mise run test          # Full unit + live local kind integration tests
+mise run test --fast   # Fast inner loop (skips kind-labeled tests via OPENBASE_SKIP_LABELS=kind)
 mise run e2e:offline
 ```
 
-## 2. Live local `kind` Kubernetes E2E tests
+## 2. Co-located local `kind` Kubernetes integration tests
 
-Verify `libs/components/k8s` locally with zero cloud billing using a disposable `kind` cluster running Calico CNI (real `NetworkPolicy` enforcement), Envoy Gateway, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox`:
+`libs/components/k8s/*_test.go` places live local `kind` integration tests at the top of each resource test file (`cluster_test.go`, `service_test.go`, `sandbox_pool_test.go`) above minimal security/robustness unit tests. Running `mise run test` (or `go test -v ./libs/components/k8s`) boots one shared disposable `kind` cluster running Calico CNI, Envoy Gateway, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox`, and runs inline Pulumi Automation API stacks directly against the public `k8s` API:
 
-```sh
-mise run e2e:k8s
-```
+- `TestClusterIntegration`: `openbase-gateway` Namespace, Accepted `PublicGateway`, un-tainted `LookupCluster` (`clusterId`, `baseDomain`, `OIDCRedirectURL`, `OIDCCookieDomain`), secret `protectionBypassSecret`, and multi-cluster aliases.
+- `TestServiceIntegration`: memoized stack-root Namespace/`LimitRange`/RBAC, Envoy Gateway `302` OIDC (fixed `OIDCRedirectURL` + `cookieDomain`) / `401` invalid bypass vs `200` valid bypass, RS256 Bearer JWT, and `PublicPaths`, `preview-*` auto-protection & `minScale=0` wake-up, `VisibilityPrivate`, `DisableKnative` plain `Deployment`, `Protocol: "h2c"`, the 5-case cross-project linking matrix, and cross-cluster `Links` (`ErrCrossClusterPrivateLink`).
+- `TestSandboxPoolIntegration`: isolated sandbox Namespace + `SandboxTemplate` + `SANDBOX_*` `Links`, live `Sandbox` execution, `169.254.169.254` and internal namespace egress timeouts, `kubectl auth can-i` secret denial, and `ResourceQuota` cap enforcement.
 
-The `TestK8sKind` suite deploys four separate OpenBase stacks (`platform`, `provider-app`, `consumer-app`, `unauthorized-app`) against a shared local Pulumi backend and verifies:
-
-- Auto-provisioned stack-root Namespaces, `LimitRange`, Knative `ksvc`, `HTTPRoute`, `SecurityPolicy`, and `NetworkPolicy`.
-- Envoy Gateway edge auth blocking unauthenticated `internal` and `preview-*` requests (`302`/`401`) while permitting `x-openbase-protection-bypass` and RS256 Bearer JWT (`200`).
-- Full 5-case cross-project linking matrix (`dev -> dev`, `preview-* -> dev`, coordinated `WithEnv("preview-pr-99")`, `unauthorized-app` blocked by `NetworkPolicy`, and clean preview teardown leaving `dev` healthy).
-- `k8s.NewSandboxPool` isolation (`SandboxTemplate`/`Sandbox` running, `169.254.169.254` and internal namespace egress timeouts, `kubectl auth can-i` denying secret reads, and `ResourceQuota` cap enforcement).
+Pass `OPENBASE_KIND_REUSE=1` (paired with `OPENBASE_KIND_KEEP=1`) locally to reuse a warm `kind` cluster across repeated runs (~60–90s), or pass `--fast` to skip `"kind"`-labeled tests (~2s).
 
 ## 3. Live cloud sandbox E2E tests
 

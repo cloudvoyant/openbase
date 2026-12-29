@@ -1,3 +1,0 @@
-name: provider-app
-runtime: go
-description: OpenBase kind E2E provider project (k8s.Service + k8s.SandboxPool)

@@ -1,3 +1,0 @@
-name: unauthorized-app
-runtime: go
-description: OpenBase kind E2E unauthorized project blocked by provider-app NetworkPolicy

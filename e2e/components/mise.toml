@@ -67,11 +67,6 @@ else
     vercel|vercel_webapp|vercel_blob_store)
       RUN_REGEX='^TestVercel(WebApp|BlobStore)$'
       ;;
-    k8s|k8s_kind)
-      RUN_REGEX='^TestK8sKind$'
-      NEEDS_LIVE="0"
-      export OPENBASE_TEST_KIND="1"
-      ;;
     composite|links|links_fullstack|apps|gcp_neon_kinde_app|vercel_neon_kinde_app)
       RUN_REGEX='^TestCompositeStacks$'
       ;;
@@ -298,10 +293,6 @@ run = "mise run //e2e/components:e2e kinde"
 [tasks."e2e:vercel"]
 description = "Run live Vercel BlobStore and WebApp E2E suites"
 run = "mise run //e2e/components:e2e vercel"
-
-[tasks."e2e:k8s"]
-description = "Run live local kind Kubernetes E2E suite"
-run = "mise run //e2e/components:e2e k8s"
 
 [tasks."e2e:apps"]
 description = "Run live full-stack Vercel+Neon+Kinde and GCP+Neon+Kinde app E2E suites"
