@@ -45,6 +45,8 @@ Passing upstream resources in `Links: []core.Resource{...}` wires **both** least
 - **Multiple resources of the same kind:** The first linked resource claims the canonical key (for example `DATABASE_URL`), and subsequent resources of the same kind are disambiguated automatically by normalized resource name (for example `ANALYTICS_DATABASE_URL`).
 - **Explicit caller precedence:** Any key passed in `Env` or `Secrets` always overrides the linked default (and removes any opposite-visibility entry for the same key).
 
+See [Linking Resources](./links.md) for the full `Links` guide, cross-cloud `IdentityBroker` federation, remote `ScopeRef.Resource` wiring, and collision rules.
+
 ## Wrapping a custom stateless resource
 
 When you need a cloud resource that OpenBase does not ship yet—such as a Cloudflare Worker, GCP Pub/Sub push subscriber, or internal microservice—wrap it with `core.NewCustomStateless` so it still gets canonical naming, `openbase.io/*` tags, `openbaseManifest` exports, and `Links` support:

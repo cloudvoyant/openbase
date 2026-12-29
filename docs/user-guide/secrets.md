@@ -1,33 +1,32 @@
 ---
 title: Managing Secrets
-order: 7
+order: 8
 ---
 
 # Managing Secrets
 
 OpenBase separates **non-sensitive configuration** (`Env`), **encrypted secrets** (`Secrets`), and **cross-cloud authentication** (`Links` + `IdentityBroker`) so credentials never leak into plain-text manifests or require static service-account JSON keys.
 
-## 1. Explicit `Env` vs. `Secrets` maps
+## 1. Explicit `Env` vs. `Secrets` maps (and `Links` defaults)
 
-Compute components (`gcp.NewCloudRunService` and `vercel.NewWebApp`) accept separate `Env` and `Secrets` maps:
+Compute components (`gcp.NewCloudRunService` and `vercel.NewWebApp`) accept `Links` (which automatically wire default `Env` and `Secrets` such as `DATABASE_URL`, `DIRECT_URL`, and `OIDC_CLIENT_SECRET`) alongside explicit `Env` and `Secrets` maps that always override linked defaults:
 
 ```go
 api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
-	Project:     gcp.LookupProject(shared, "gcp"),
-	Environment: env,
-	Image:       imageRef,
-	Env: pulumi.StringMap{
-		"APP_ENV":        pulumi.String(env),
-		"UPLOADS_BUCKET": uploads.BucketName,
+	Account: gcpAcc,
+	Project: gcp.LookupProject(shared, "gcp"),
+	Image:   imageRef,
+	Links:   []core.Resource{db, uploads},
+	Env: map[string]pulumi.StringInput{
+		"APP_ENV": pulumi.String(env),
 	},
-	Secrets: pulumi.StringMap{
-		"DATABASE_URL": db.ConnectionString,
-		"API_KEY":      cfg.RequireSecret("apiKey"),
+	Secrets: map[string]pulumi.StringInput{
+		"API_KEY": cfg.RequireSecret("apiKey"),
 	},
 })
 ```
 
-- **On GCP (`CloudRunService`):** Every key in `Secrets` is written to Google Cloud Secret Manager (`Secret` + `SecretVersion`), granted `secretmanager.secretAccessor` only to the service's bounded service account, and mounted via `SecretKeyRef`.
+- **On GCP (`CloudRunService`):** Every key in `Secrets` (whether from `Links` or explicit `Secrets`) is written to Google Cloud Secret Manager (`Secret` + `SecretVersion`), granted `secretmanager.secretAccessor` only to the service's bounded service account, and mounted via `SecretKeyRef`.
 - **On Vercel (`WebApp`):** Every key in `Secrets` is stored as a sensitive/encrypted Vercel environment variable scoped to the matching environment (`prod`, `staging` CustomEnvironment, or preview deployment).
 
 ## 2. Pulumi stack secrets
@@ -45,6 +44,8 @@ Read them with `cfg.RequireSecret("stripeApiKey")` and pass the resulting `pulum
 
 Avoid exporting static GCP service-account JSON keys into Vercel or CI. Instead:
 
-1. Register `vercelAcc` in `gcp.AccountArgs.OIDCProviders` once in `infra/platform`.
-2. Pass `Brokers: []core.IdentityBroker{gcp.NewWIFBroker(gcp.LookupAccount(plat, "gcp"))}` and `Links: []core.Resource{api}` to `vercel.NewWebApp`.
+1. Register `vercelAcc` in `gcp.AccountArgs.Links` once in `infra/platform`.
+2. Pass `Brokers: []core.IdentityBroker{gcp.LookupAccount(plat, "gcp").WIFBroker("vercel")}` and `Links: []core.Resource{api, uploads}` to `vercel.NewWebApp`.
 3. At runtime, Vercel exchanges its short-lived `x-vercel-oidc-token` through GCP Workload Identity Federation for a Google OIDC ID token with zero static secrets.
+
+See [Linking Resources](./links.md) for the complete `Links`, `LinkBindings`, and `IdentityBroker` reference.

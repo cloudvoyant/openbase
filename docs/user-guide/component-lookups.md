@@ -102,4 +102,4 @@ api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
 })
 ```
 
-`scope.Resource(...)` returns a `core.Resource` handle backed by the upstream `openbaseManifest`, so `core.ResolveLinks` automatically wires both least-privilege IAM permissions (`GrantAccess`) and default runtime environment variables (`STORAGE_BUCKET`, `PREMISE_API_URL`) via registered remote handlers.
+`scope.Resource(...)` returns a `core.Resource` handle backed by the upstream `openbaseManifest`, so `core.ResolveLinks` automatically wires both least-privilege IAM permissions (`GrantAccess`) and default runtime environment variables (`STORAGE_BUCKET`, `PREMISE_API_URL`) via registered remote handlers. See [Linking Resources](./links.md) for full `Links`, `LinkBindings`, and `IdentityBroker` details.

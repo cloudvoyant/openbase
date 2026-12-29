@@ -63,10 +63,10 @@ flowchart LR
 
 ## Links and Identity Federation
 
-A **Link** (`core.Links`) declares that one resource (a consumer, such as `gcp.CloudRunService` or `vercel.WebApp`) needs access to another resource (a producer, such as `gcp.Bucket` or an internal `CloudRunService`).
+A **Link** (`Links: []core.Resource{...}`) declares that a compute service (such as `gcp.CloudRunService` or `vercel.WebApp`) depends on an upstream resource (such as `neon.Database`, `gcp.Bucket`, `kinde.OidcApp`, or a peer service).
 
-- **How it works:** Calling `core.ResolveLinks` grants least-privilege cloud IAM bindings automatically. When a consumer runs in a different cloud (for example, a Vercel function calling a private GCP Cloud Run service), an `IdentityBroker` (such as `gcp.WIFBroker`) translates the caller's OIDC subject into a short-lived federated GCP principal.
-- **Why we use it:** Teams get least-privilege permissions and cross-cloud authentication without minting or rotating static service-account JSON keys, while keeping runtime `Env` and `Secrets` maps explicit and readable in Go.
+- **How it works:** Calling `core.ResolveLinks` grants least-privilege cloud IAM bindings (`GrantAccess`) and wires default runtime `Env` and `Secrets` bindings (`LinkBindings`), with duplicate resource kinds disambiguated by `<UPPER_NAME>_` prefixes and explicit caller `Env`/`Secrets` always winning. When a consumer runs in a different cloud (for example, a Vercel app calling a private GCP Cloud Run service), an `IdentityBroker` (such as `gcp.WIFBroker`) translates the caller's OIDC subject into a short-lived federated GCP principal.
+- **Why we use it:** Teams get least-privilege permissions, zero-static-key cross-cloud authentication, and zero boilerplate env/secret plumbing without sacrificing explicit overrides. See [Linking Resources](./user-guide/links.md).
 
 ## Next steps
 
