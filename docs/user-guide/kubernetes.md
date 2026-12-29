@@ -30,12 +30,12 @@ Register your cluster once in `infra/platform/main.go`. `k8s.NewCluster` configu
 
 ```go
 cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
-	Org:                  "cloudvoyant",
-	Kubeconfig:           cfg.RequireSecret("kubeconfig"),
-	BaseDomain:           pulumi.String("gcp.cloudvoyant.io"),
-	TLSClusterIssuer:     "letsencrypt-dns",
-	DefaultCPURequest:    "100m",
-	DefaultMemoryRequest: "256Mi",
+	Org:        "cloudvoyant",
+	Kubeconfig: cfg.RequireSecret("kubeconfig"),
+	BaseDomain: pulumi.String("gcp.cloudvoyant.io"),
+	Gateway: &k8s.GatewayConfig{
+		TLSClusterIssuer: "letsencrypt-dns",
+	},
 	InternalAuth: &k8s.AuthConfig{
 		OIDC: &k8s.OIDCAuthConfig{
 			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
@@ -52,7 +52,7 @@ cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 ```
 
 - **Bypass secret:** If `InternalAuth.Bypass.Secret` is omitted, OpenBase generates a persistent 32-character secret via `pulumi-random` and exports it as `protectionBypassSecret` in `openbaseManifest`.
-- **Optional add-on bootstrap:** Set `InstallAddons: true` to install pinned Apache-2.0 Envoy Gateway, `cert-manager`, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox` manifests directly through Pulumi. Leave `false` (default) when cluster controllers are managed separately.
+- **Open by default, opt-in project restriction:** By default (`AllowedProjects` empty), any OpenBase project sharing the backend can deploy services onto the cluster. Set `ClusterArgs.AllowedProjects` to restrict a cluster (for example a dedicated production or billing cluster) to specific project names.
 
 ## 2. Deploy application services (`k8s.NewService`)
 
@@ -60,12 +60,14 @@ Application stacks never construct a separate Kubernetes environment resource. P
 
 ```go
 web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
-	Cluster:       k8s.LookupCluster(plat, "k8s"),
-	Image:         pulumi.String(cfg.Require("webImage")),
-	Port:          3000,
-	Visibility:    k8s.VisibilityPublic,
-	CPURequest:    "200m",
-	MemoryRequest: "512Mi",
+	Cluster:    k8s.LookupCluster(plat, "k8s"),
+	Image:      pulumi.String(cfg.Require("webImage")),
+	Port:       3000,
+	Visibility: k8s.VisibilityPublic,
+	Resources: &k8s.ResourceLimits{
+		CPURequest:    "200m",
+		MemoryRequest: "512Mi",
+	},
 	Auth: &k8s.AuthConfig{
 		PublicPaths: []string{"/api/webhooks/", "/healthz"},
 	},

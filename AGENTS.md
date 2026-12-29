@@ -7,6 +7,7 @@
 - Keep `libs/components` as a pure Go library inside the single root [go.mod](./go.mod) with `GOWORK=off`, no nested `go.mod` files, and no committed local `replace` directives.
 - Refresh Terraform-bridged Go bindings with `mise run generate` and make sure that `mise run generate:check` reports zero drift ([libs/internal/pulumi-neon-go-sdk/mise.toml](./libs/internal/pulumi-neon-go-sdk/mise.toml), [libs/internal/pulumi-kinde-go-sdk/mise.toml](./libs/internal/pulumi-kinde-go-sdk/mise.toml)).
 - Run live cloud end-to-end tests only against dedicated OpenBase cloud sandboxes (`cloudvoyant-openbase` on GCP and isolated `openbase-e2e-*` resources on Vercel, Neon, and Kinde). Never use or mutate `neokit` projects.
+- Keep public `docs/` free of internal batch or wave planning terminology and avoid touching `docs/roadmap.md` unless product roadmap horizons actually change.
 
 ## Organization
 
@@ -17,7 +18,7 @@
 
 ### File layout
 
-- Keep each component resource and its private helpers in one `<resource>.go` file (and one `<resource>_test.go` file) instead of splitting helper logic into extra files.
+- Keep each component resource and its private helpers in one `<resource>.go` file and its tests (including `kind`-based integration tests) in one `<resource>_test.go` file; place reusable test harness utilities in `libs/testutils` and general utilities in `libs/goutils`.
 - [Proposed] Group exported declarations under `// Public API` before unexported helpers under `// Private helpers` in handwritten Go files.
 
 ## Style
@@ -26,7 +27,8 @@
 
 - Follow standard Pulumi Go constructors (`New<Resource>(ctx, name, &<Resource>Args{...}, opts...) (*<Resource>, error)`) and explicit-alias typed lookups (`<provider>.LookupAccount(plat, name)` and `<provider>.LookupProject(shared, name)`) across organization accounts (`<provider>.NewAccount` in `infra/platform/main.go` on a dedicated `platform` stack), shared project resources (`<provider>.NewProject` in `infra/shared/main.go` on `shared`, omitting `env` from canonical naming), and environment resources (concrete products in `infra/env/main.go` across `dev`, `stage`, `prod`, and `preview-<slug>`).
 - Document every exported function, type, and struct field in handwritten Go packages with a short comment explaining its purpose and cloud-provider mapping.
-- [Proposed] Group related optional feature settings on component `*Args` structs into nested config structs (such as `core.BranchConfig` or `vercel.CDNConfig`) instead of repeating flat prefixed fields.
+- Keep `libs/components/k8s` strictly cloud-agnostic: do not add GCP-, AWS-, or Azure-specific fields to `k8s` structs; wire cloud identity through `core.IdentityBroker` and generic Kubernetes primitives.
+- [Proposed] Group related optional feature settings on component `*Args` structs into nested config structs (such as `core.BranchConfig`, `vercel.CDNConfig`, or `k8s.AuthConfig`) instead of repeating flat prefixed fields, and keep `*Args` structs minimal and convention-driven with sensible defaults rather than exposing every underlying provider knob.
 
 ### Pulumi
 

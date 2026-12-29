@@ -39,6 +39,7 @@ const (
 
 var (
 	ErrClusterRequired         = errors.New("k8s: cluster is required")
+	ErrProjectNotAllowed       = errors.New("k8s: project is not allowed on this cluster")
 	ErrImageRequired           = errors.New("k8s: container image is required")
 	ErrInvalidProtocol         = errors.New("k8s: invalid protocol (expected http or h2c)")
 	ErrAuthRequired            = errors.New("k8s: authenticated visibility requires ServiceArgs.Auth")
@@ -65,21 +66,12 @@ Provisions an organization-level `core.AccountResource` (`openbase:k8s:Cluster`,
 | `Org` | `string` | No | Organization slug used in canonical naming and labels. |
 | `Kubeconfig` | `pulumi.StringInput` | No | Raw kubeconfig YAML for the Pulumi Kubernetes provider. |
 | `Context` | `string` | No | Optional kubeconfig context name. |
-| `ClusterID` | `string` | No | Stable cluster ID exported in `openbaseManifest` for cluster-aware `Links` routing (defaults to canonical name). |
-| `GatewayClassName` | `string` | No | Gateway API `GatewayClass` for `PublicGateway` (defaults to `"eg"`). |
-| `GatewayNamespace` | `string` | No | Namespace hosting OpenBase Gateways and wildcard TLS secrets (defaults to `"openbase-gateway"`). |
-| `InternalGatewayClassName` | `string` | No | Optional separate `GatewayClass` for a network-private `InternalGateway`. |
 | `BaseDomain` | `pulumi.StringInput` | No | Wildcard base domain routed through `PublicGateway`. |
-| `InternalBaseDomain` | `pulumi.StringInput` | No | Optional separate internal wildcard base domain (defaults to `BaseDomain`). |
-| `TLSSecretName` | `pulumi.StringInput` | No | Pre-existing TLS Secret name in `GatewayNamespace`. |
-| `TLSClusterIssuer` | `string` | No | `cert-manager` `ClusterIssuer` name used to mint a wildcard `Certificate` when `TLSSecretName` is omitted. |
-| `EnableCertManager` | `*bool` | No | Controls `cert-manager` installation when `InstallAddons` is `true` (defaults to `TLSClusterIssuer != ""`). |
 | `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway `SecurityPolicy` configuration for `internal` and protected `preview-*` routes. |
-| `DefaultCPURequest` / `DefaultMemoryRequest` | `string` | No | Org-wide pod resource request defaults (`"100m"` / `"256Mi"`). |
-| `DefaultCPULimit` / `DefaultMemoryLimit` | `string` | No | Org-wide stack `LimitRange` defaults (`"1"` / `"1Gi"`). |
-| `EnableKnative` / `EnableAgentSandbox` | `*bool` | No | Records cluster Knative Serving and `agent-sandbox` availability (both default to `true`). |
-| `InstallAddons` | `bool` | No | Applies pinned Apache-2.0 Envoy Gateway, `cert-manager`, Knative Serving, and `agent-sandbox` manifests via Pulumi. |
-| `WorkloadIdentityPool` / `GCPProjectNumber` | `pulumi.StringInput` | No | Optional GKE Workload Identity coordinates for direct keyless GCP `Links`. |
+| `Gateway` | `*GatewayConfig` | No | Optional Gateway API overrides (`ClassName` defaulting to `"eg"`, `Namespace` defaulting to `"openbase-gateway"`, `InternalClassName`, `InternalBaseDomain`, `TLSSecretName`, `TLSClusterIssuer`). |
+| `Resources` | `*ResourceLimits` | No | Optional org-wide pod and stack `LimitRange` CPU/memory defaults (`"100m"`/`"256Mi"` requests, `"1"`/`"1Gi"` limits). |
+| `AllowedProjects` | `[]string` | No | Optional allowlist restricting which OpenBase projects may deploy onto this cluster (empty allows all projects by default). |
+| `InstallAddons` | `bool` | No | Applies pinned Apache-2.0 Envoy Gateway, `cert-manager` (when `Gateway.TLSClusterIssuer` is set), Knative Serving, and `agent-sandbox` manifests via Pulumi. |
 | `ExtraLabels` | `map[string]string` | No | Extra Kubernetes labels applied to cluster resources. |
 
 ### `AuthConfig`
@@ -115,13 +107,13 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `Auth` | `*AuthConfig` | No | Gateway `SecurityPolicy` configuration (required for `VisibilityAuthenticated`, isolated from `Cluster.InternalAuth`; optionally overrides `Cluster.InternalAuth` on `VisibilityInternal` and `preview-*`). |
 | `ProtectPreviews` | `*bool` | No | Auto-protects `preview-*` public services via Envoy `SecurityPolicy` (defaults to `true`). |
 | `Hostname` | `pulumi.StringInput` | No | Custom external hostname override (defaults to `core.EnvironmentDomain`). |
-| `MinScale` / `MaxScale` | `*int` / `int` | No | Replica bounds (`MinScale` defaults to `1` on `dev`/`stage`/`prod`, `0` on `preview-*`; `MaxScale` defaults to `10`). |
-| `IdleScaleDownSecs` | `int` | No | Knative scale-to-zero retention window when `MinScale == 0` (defaults to `300`). |
-| `CPURequest` / `MemoryRequest` / `CPULimit` / `MemoryLimit` | `string` | No | Explicit container requests/limits for GKE Cost Allocation (defaults to Cluster policy). |
-| `TimeoutSecs` / `TerminationGracePeriodSecs` | `int` | No | Request timeout (defaults to `3600`) and graceful drain seconds. |
+| `Scale` | `*ScaleConfig` | No | Optional scaling & timeout overrides (`Min` defaulting to `1` persistent / `0` preview, `Max` defaulting to `10`, `IdleDownSecs` defaulting to `300`, `TimeoutSecs` defaulting to `3600`). |
+| `Resources` | `*ResourceLimits` | No | Optional container CPU/memory requests and limits (defaults to Cluster policy). |
+| `TerminationGracePeriodSecs` | `int` | No | Graceful pod drain seconds on plain `Deployment`. |
 | `DisableKnative` | `bool` | No | Escape hatch: renders `apps/v1` `Deployment` + `v1` `Service` instead of Knative `ksvc`. |
 | `HealthPath` / `ReadyPath` | `string` | No | Liveness/readiness HTTP paths (default `"/healthz"`, `"/readyz"`; `"-"` disables). |
-| `ServiceAccount` / `GCPServiceAccount` | `pulumi.StringInput` | No | Existing K8s SA name or GCP Workload Identity SA email (`iam.gke.io/gcp-service-account`). |
+| `ServiceAccount` / `ServiceAccountAnnotations` | `pulumi.StringInput` / `map[string]pulumi.StringInput` | No | Existing K8s SA name or cloud-agnostic annotations attached to a dedicated ServiceAccount (such as Workload Identity or IRSA). |
+| `Brokers` | `[]core.IdentityBroker` | No | Optional cloud identity brokers translating the Kubernetes ServiceAccount Subject into target-cloud IAM principals for `Links`. |
 | `AllowedProjects` | `[]string` | No | Peer OpenBase project names granted cross-namespace ingress via label-based `NetworkPolicy`. |
 | `Links` | `[]core.Resource` | No | Linked databases, buckets, OIDC apps, sandbox pools, or peer `k8s.Service` / `k8s.ServiceRef` handles. |
 | `Env` / `Secrets` | `map[string]pulumi.StringInput` | No | Explicit plain and Secret-mounted runtime env vars (override link defaults). |
@@ -158,7 +150,7 @@ Provisions an isolated `core.StatelessResource` (`openbase:k8s:SandboxPool`, kin
 | `NodeSelector` / `Tolerations` | `map[string]string` / `[]Toleration` | No | Node pool scheduling constraints (for example tainted Spot gVisor pools). |
 | `MaxSandboxes` | `int` | No | `ResourceQuota` pod limit inside the isolated sandbox Namespace (defaults to `10`). |
 | `IdleTTLSecs` | `int` | No | Idle hibernation/cleanup TTL annotation recorded on `SandboxTemplate` (defaults to `900`). |
-| `CPURequest` / `MemoryRequest` / `CPULimit` / `MemoryLimit` | `string` | No | Sandbox pod requests/limits (defaults to Cluster policy). |
+| `Resources` | `*ResourceLimits` | No | Optional sandbox pod CPU/memory requests and limits (defaults to Cluster policy). |
 | `EgressAllowCIDRs` | `[]string` | No | Allowed external egress CIDRs (defaults to `0.0.0.0/0` excluding `169.254.0.0/16` and RFC1918/CGNAT ranges; always excludes `169.254.169.254/32`). |
 
 ### `SandboxPool` `Links` Bindings

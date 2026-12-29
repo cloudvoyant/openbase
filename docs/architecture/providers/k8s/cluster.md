@@ -17,7 +17,7 @@ flowchart TD
   Cluster --> Addons["Optional yaml/v2 ConfigFiles\n(Envoy Gateway, cert-manager, Knative, agent-sandbox)"]
   Cluster --> GWNS["Namespace: openbase-gateway"]
   GWNS --> PubGW["Gateway: <name>-public\nallowedRoutes: All"]
-  GWNS --> IntGW["Optional Gateway: <name>-internal\n(separate InternalGatewayClassName)"]
+  GWNS --> IntGW["Optional Gateway: <name>-internal\n(separate Gateway.InternalClassName)"]
   GWNS --> Cert["Optional cert-manager Certificate\n(*.baseDomain)"]
   Cluster --> Bypass["random.RandomPassword\n(protectionBypassSecret)"]
 ```

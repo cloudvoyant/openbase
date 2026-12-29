@@ -45,8 +45,12 @@ const (
 	DefaultMemoryLimit = "1Gi"
 )
 
-// ErrClusterRequired reports a missing Cluster reference on ServiceArgs or SandboxPoolArgs.
-var ErrClusterRequired = errors.New("k8s: cluster is required")
+var (
+	// ErrClusterRequired reports a missing Cluster reference on ServiceArgs or SandboxPoolArgs.
+	ErrClusterRequired = errors.New("k8s: cluster is required")
+	// ErrProjectNotAllowed reports deploying a Service or SandboxPool from a project not permitted by ClusterArgs.AllowedProjects.
+	ErrProjectNotAllowed = errors.New("k8s: project is not allowed on this cluster")
+)
 
 // ClusterInput is satisfied by in-memory *Cluster handles and cross-stack *ClusterRef lookups.
 type ClusterInput interface {
@@ -97,6 +101,34 @@ type BypassAuthConfig struct {
 	Secret pulumi.StringInput
 }
 
+// GatewayConfig groups optional Gateway API and TLS overrides for a Kubernetes Cluster.
+type GatewayConfig struct {
+	// ClassName selects the Gateway API GatewayClass for PublicGateway (defaults to "eg").
+	ClassName string
+	// Namespace sets the namespace hosting OpenBase Gateways and wildcard TLS Secrets (defaults to "openbase-gateway").
+	Namespace string
+	// InternalClassName optionally selects a dedicated GatewayClass for a separate network-private InternalGateway.
+	InternalClassName string
+	// InternalBaseDomain optionally overrides the wildcard base domain for InternalGateway (defaults to ClusterArgs.BaseDomain).
+	InternalBaseDomain pulumi.StringInput
+	// TLSSecretName references a pre-existing TLS Secret in Namespace for Gateway HTTPS listeners.
+	TLSSecretName pulumi.StringInput
+	// TLSClusterIssuer names a cert-manager ClusterIssuer used to mint a wildcard Certificate when TLSSecretName is empty.
+	TLSClusterIssuer string
+}
+
+// ResourceLimits configures default or per-workload Kubernetes CPU and memory requests and limits.
+type ResourceLimits struct {
+	// CPURequest sets the container CPU request (defaults to "100m" on Cluster or Cluster policy on workloads).
+	CPURequest string
+	// MemoryRequest sets the container memory request (defaults to "256Mi" on Cluster or Cluster policy on workloads).
+	MemoryRequest string
+	// CPULimit sets the container CPU limit (defaults to "1" on Cluster or Cluster policy on workloads).
+	CPULimit string
+	// MemoryLimit sets the container memory limit (defaults to "1Gi" on Cluster or Cluster policy on workloads).
+	MemoryLimit string
+}
+
 // ClusterArgs configures an organization-level Kubernetes cluster foundation in infra/platform.
 type ClusterArgs struct {
 	// Org overrides the organization slug used in canonical account naming and labels.
@@ -105,44 +137,18 @@ type ClusterArgs struct {
 	Kubeconfig pulumi.StringInput
 	// Context optionally selects a kubeconfig context name.
 	Context string
-	// ClusterID sets the stable cluster identifier used for same-cluster vs cross-cluster Links routing (defaults to canonical name).
-	ClusterID string
-	// GatewayClassName selects the Gateway API GatewayClass for PublicGateway (defaults to "eg").
-	GatewayClassName string
-	// GatewayNamespace sets the namespace for OpenBase Gateways and cluster TLS Secrets (defaults to "openbase-gateway").
-	GatewayNamespace string
-	// InternalGatewayClassName optionally selects a dedicated GatewayClass for a network-private InternalGateway.
-	InternalGatewayClassName string
 	// BaseDomain sets the wildcard base domain routed through PublicGateway (e.g. "gcp.cloudvoyant.io").
 	BaseDomain pulumi.StringInput
-	// InternalBaseDomain optionally overrides the wildcard base domain for InternalGateway (defaults to BaseDomain).
-	InternalBaseDomain pulumi.StringInput
-	// TLSSecretName references a pre-existing TLS Secret in GatewayNamespace for Gateway HTTPS listeners.
-	TLSSecretName pulumi.StringInput
-	// TLSClusterIssuer names a cert-manager ClusterIssuer used to mint a wildcard Certificate when TLSSecretName is empty.
-	TLSClusterIssuer string
-	// EnableCertManager controls cert-manager bootstrap when InstallAddons is enabled (defaults to true when TLSClusterIssuer is set).
-	EnableCertManager *bool
 	// InternalAuth configures cluster-default Envoy Gateway authentication for internal and preview-* services.
 	InternalAuth *AuthConfig
-	// DefaultCPURequest sets the org-wide pod CPU request default and stack LimitRange request (defaults to "100m").
-	DefaultCPURequest string
-	// DefaultMemoryRequest sets the org-wide pod memory request default and stack LimitRange request (defaults to "256Mi").
-	DefaultMemoryRequest string
-	// DefaultCPULimit sets the org-wide stack LimitRange CPU limit (defaults to "1").
-	DefaultCPULimit string
-	// DefaultMemoryLimit sets the org-wide stack LimitRange memory limit (defaults to "1Gi").
-	DefaultMemoryLimit string
-	// EnableKnative records whether Knative Serving is enabled on the cluster (defaults to true).
-	EnableKnative *bool
-	// EnableAgentSandbox records whether kubernetes-sigs/agent-sandbox is enabled on the cluster (defaults to true).
-	EnableAgentSandbox *bool
+	// Gateway optionally overrides Gateway API GatewayClass, Namespace, InternalGateway, and TLS settings.
+	Gateway *GatewayConfig
+	// Resources optionally overrides org-wide LimitRange and default pod CPU/memory requests and limits.
+	Resources *ResourceLimits
+	// AllowedProjects optionally restricts which OpenBase projects may deploy onto this cluster (empty allows all projects by default).
+	AllowedProjects []string
 	// InstallAddons optionally applies upstream Apache-2.0 Envoy Gateway, cert-manager, Knative Serving, and agent-sandbox manifests via Pulumi.
 	InstallAddons bool
-	// WorkloadIdentityPool optionally supplies a GKE Workload Identity pool ("<gcp-project>.svc.id.goog") for keyless GCP Links.
-	WorkloadIdentityPool pulumi.StringInput
-	// GCPProjectNumber optionally supplies the numeric GCP project number for Workload Identity principal bindings.
-	GCPProjectNumber pulumi.StringInput
 	// ExtraLabels appends additional Kubernetes labels to cluster-owned namespaces and resources.
 	ExtraLabels map[string]string
 }
@@ -169,67 +175,18 @@ type Cluster struct {
 
 	// ClusterID is the stable identifier exported in openbaseManifest for cross-cluster Links resolution.
 	ClusterID pulumi.StringOutput
-	// Kubeconfig is the secret kubeconfig string exported for cross-stack LookupCluster consumers.
-	Kubeconfig pulumi.StringOutput
-	// Context is the kubeconfig context name.
-	Context pulumi.StringOutput
-	// GatewayClassName is the Gateway API GatewayClass name for PublicGateway.
-	GatewayClassName pulumi.StringOutput
+	// BaseDomain is the normalized wildcard base domain for PublicGateway.
+	BaseDomain pulumi.StringOutput
 	// GatewayNamespace is the Kubernetes namespace hosting cluster Gateways.
 	GatewayNamespace pulumi.StringOutput
 	// PublicGatewayName is the Kubernetes resource name of PublicGateway.
 	PublicGatewayName pulumi.StringOutput
-	// InternalGatewayName is the Kubernetes resource name of InternalGateway (equals PublicGatewayName when shared).
-	InternalGatewayName pulumi.StringOutput
-	// InternalGatewayClassName is the optional separate GatewayClass name for InternalGateway.
-	InternalGatewayClassName pulumi.StringOutput
-	// BaseDomain is the normalized wildcard base domain for PublicGateway.
-	BaseDomain pulumi.StringOutput
-	// InternalBaseDomain is the normalized wildcard base domain for InternalGateway.
-	InternalBaseDomain pulumi.StringOutput
-	// TLSSecretName is the TLS Secret name attached to HTTPS Gateway listeners.
-	TLSSecretName pulumi.StringOutput
-	// TLSClusterIssuer is the cert-manager ClusterIssuer name when configured.
-	TLSClusterIssuer pulumi.StringOutput
 	// ProtectionBypassHeader is the header name accepted by Envoy Gateway apiKeyAuth.
 	ProtectionBypassHeader pulumi.StringOutput
 	// ProtectionBypassSecret is the secret token accepted in ProtectionBypassHeader.
 	ProtectionBypassSecret pulumi.StringOutput
-	// DefaultCPURequest is the org-wide pod CPU request default.
-	DefaultCPURequest pulumi.StringOutput
-	// DefaultMemoryRequest is the org-wide pod memory request default.
-	DefaultMemoryRequest pulumi.StringOutput
-	// DefaultCPULimit is the org-wide LimitRange CPU limit default.
-	DefaultCPULimit pulumi.StringOutput
-	// DefaultMemoryLimit is the org-wide LimitRange memory limit default.
-	DefaultMemoryLimit pulumi.StringOutput
-	// EnableKnative indicates whether Knative Serving is enabled on the cluster.
-	EnableKnative pulumi.BoolOutput
-	// EnableAgentSandbox indicates whether agent-sandbox is enabled on the cluster.
-	EnableAgentSandbox pulumi.BoolOutput
-	// WorkloadIdentityPool is the optional GKE Workload Identity pool identifier.
-	WorkloadIdentityPool pulumi.StringOutput
-	// GCPProjectNumber is the optional numeric GCP project number for Workload Identity bindings.
-	GCPProjectNumber pulumi.StringOutput
-	// InternalAuthOIDCIssuerURL is the cluster-default staff OIDC issuer URL.
-	InternalAuthOIDCIssuerURL pulumi.StringOutput
-	// InternalAuthOIDCClientID is the cluster-default staff OIDC client ID.
-	InternalAuthOIDCClientID pulumi.StringOutput
-	// InternalAuthOIDCClientSecret is the secret cluster-default staff OIDC client secret.
-	InternalAuthOIDCClientSecret pulumi.StringOutput
-	// InternalAuthOIDCRedirectURL is the optional fixed OAuth2 callback URL shared across wildcard hosts.
-	InternalAuthOIDCRedirectURL pulumi.StringOutput
-	// InternalAuthOIDCCookieDomain is the optional shared parent cookie domain for OIDC session cookies.
-	InternalAuthOIDCCookieDomain pulumi.StringOutput
-	// InternalAuthJWTIssuerURL is the cluster-default M2M/CI JWT issuer URL.
-	InternalAuthJWTIssuerURL pulumi.StringOutput
-	// InternalAuthJWTJWKSURI is the cluster-default JWKS URI.
-	InternalAuthJWTJWKSURI pulumi.StringOutput
-	// InternalAuthJWTAudiences is the comma-separated list of accepted JWT audiences.
-	InternalAuthJWTAudiences pulumi.StringOutput
-	// InternalAuthPublicPaths is the comma-separated list of cluster-default public path prefixes.
-	InternalAuthPublicPaths pulumi.StringOutput
 
+	data            k8sClusterData
 	hasInternalAuth bool
 	hasOIDCAuth     bool
 	hasJWTAuth      bool
@@ -239,69 +196,18 @@ type Cluster struct {
 type ClusterRef struct {
 	// ClusterID is the stable cluster identifier read from openbaseManifest.
 	ClusterID pulumi.StringOutput
-	// Kubeconfig is the secret kubeconfig read from openbaseManifest.
-	Kubeconfig pulumi.StringOutput
-	// Context is the kubeconfig context name read from openbaseManifest.
-	Context pulumi.StringOutput
-	// GatewayClassName is the GatewayClass name read from openbaseManifest.
-	GatewayClassName pulumi.StringOutput
+	// BaseDomain is the wildcard base domain read from openbaseManifest.
+	BaseDomain pulumi.StringOutput
 	// GatewayNamespace is the Gateway namespace read from openbaseManifest.
 	GatewayNamespace pulumi.StringOutput
 	// PublicGatewayName is the PublicGateway resource name read from openbaseManifest.
 	PublicGatewayName pulumi.StringOutput
-	// InternalGatewayName is the InternalGateway resource name read from openbaseManifest.
-	InternalGatewayName pulumi.StringOutput
-	// InternalGatewayClassName is the optional separate InternalGateway GatewayClass name.
-	InternalGatewayClassName pulumi.StringOutput
-	// BaseDomain is the wildcard base domain read from openbaseManifest.
-	BaseDomain pulumi.StringOutput
-	// InternalBaseDomain is the internal wildcard base domain read from openbaseManifest.
-	InternalBaseDomain pulumi.StringOutput
-	// TLSSecretName is the Gateway TLS Secret name read from openbaseManifest.
-	TLSSecretName pulumi.StringOutput
-	// TLSClusterIssuer is the cert-manager ClusterIssuer name read from openbaseManifest.
-	TLSClusterIssuer pulumi.StringOutput
 	// ProtectionBypassHeader is the protection bypass header name read from openbaseManifest.
 	ProtectionBypassHeader pulumi.StringOutput
 	// ProtectionBypassSecret is the secret protection bypass token read from openbaseManifest.
 	ProtectionBypassSecret pulumi.StringOutput
-	// DefaultCPURequest is the org-wide pod CPU request default read from openbaseManifest.
-	DefaultCPURequest pulumi.StringOutput
-	// DefaultMemoryRequest is the org-wide pod memory request default read from openbaseManifest.
-	DefaultMemoryRequest pulumi.StringOutput
-	// DefaultCPULimit is the org-wide LimitRange CPU limit read from openbaseManifest.
-	DefaultCPULimit pulumi.StringOutput
-	// DefaultMemoryLimit is the org-wide LimitRange memory limit read from openbaseManifest.
-	DefaultMemoryLimit pulumi.StringOutput
-	// EnableKnative indicates whether Knative Serving is enabled on the referenced cluster.
-	EnableKnative pulumi.BoolOutput
-	// EnableAgentSandbox indicates whether agent-sandbox is enabled on the referenced cluster.
-	EnableAgentSandbox pulumi.BoolOutput
-	// WorkloadIdentityPool is the optional GKE Workload Identity pool identifier.
-	WorkloadIdentityPool pulumi.StringOutput
-	// GCPProjectNumber is the optional numeric GCP project number for Workload Identity bindings.
-	GCPProjectNumber pulumi.StringOutput
-	// InternalAuthOIDCIssuerURL is the cluster-default staff OIDC issuer URL.
-	InternalAuthOIDCIssuerURL pulumi.StringOutput
-	// InternalAuthOIDCClientID is the cluster-default staff OIDC client ID.
-	InternalAuthOIDCClientID pulumi.StringOutput
-	// InternalAuthOIDCClientSecret is the secret cluster-default staff OIDC client secret.
-	InternalAuthOIDCClientSecret pulumi.StringOutput
-	// InternalAuthOIDCRedirectURL is the optional fixed OAuth2 callback URL shared across wildcard hosts.
-	InternalAuthOIDCRedirectURL pulumi.StringOutput
-	// InternalAuthOIDCCookieDomain is the optional shared parent cookie domain for OIDC session cookies.
-	InternalAuthOIDCCookieDomain pulumi.StringOutput
-	// InternalAuthJWTIssuerURL is the cluster-default M2M/CI JWT issuer URL.
-	InternalAuthJWTIssuerURL pulumi.StringOutput
-	// InternalAuthJWTJWKSURI is the cluster-default JWKS URI.
-	InternalAuthJWTJWKSURI pulumi.StringOutput
-	// InternalAuthJWTAudiences is the comma-separated list of accepted JWT audiences.
-	InternalAuthJWTAudiences pulumi.StringOutput
-	// InternalAuthPublicPaths is the comma-separated list of cluster-default public path prefixes.
-	InternalAuthPublicPaths pulumi.StringOutput
 
-	aliasName string
-	hasAuth   pulumi.BoolOutput
+	data k8sClusterData
 }
 
 // NewCluster provisions an organization-level Kubernetes Cluster component satisfying core.AccountResource.
@@ -333,40 +239,50 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 		return nil
 	}
 	aliasName := firstAlias(name)
+	clusterID := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "clusterId"))
+	baseDomain := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "baseDomain", "k8sBaseDomain"))
+	gwNS := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "gatewayNamespace"))
+	pubGW := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "publicGatewayName"))
+	bypassHdr := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassHeader"))
+	bypassSec := secretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassSecret"))
 	return &ClusterRef{
-		ClusterID:                    unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "clusterId")),
-		Kubeconfig:                   secretAttr(plat.ManifestAttr("k8s-cluster", name, "kubeconfig")),
-		Context:                      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "context")),
-		GatewayClassName:             unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "gatewayClassName")),
-		GatewayNamespace:             unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "gatewayNamespace")),
-		PublicGatewayName:            unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "publicGatewayName")),
-		InternalGatewayName:          unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalGatewayName")),
-		InternalGatewayClassName:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalGatewayClassName")),
-		BaseDomain:                   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "baseDomain", "k8sBaseDomain")),
-		InternalBaseDomain:           unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalBaseDomain")),
-		TLSSecretName:                unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "tlsSecretName")),
-		TLSClusterIssuer:             unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "tlsClusterIssuer")),
-		ProtectionBypassHeader:       unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassHeader")),
-		ProtectionBypassSecret:       secretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassSecret")),
-		DefaultCPURequest:            unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuRequest")),
-		DefaultMemoryRequest:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryRequest")),
-		DefaultCPULimit:              unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuLimit")),
-		DefaultMemoryLimit:           unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryLimit")),
-		EnableKnative:                boolAttr(unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "enableKnative")), true),
-		EnableAgentSandbox:           boolAttr(unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "enableAgentSandbox")), true),
-		WorkloadIdentityPool:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "workloadIdentityPool")),
-		GCPProjectNumber:             unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "gcpProjectNumber")),
-		InternalAuthOIDCIssuerURL:    unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcIssuerUrl")),
-		InternalAuthOIDCClientID:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientId")),
-		InternalAuthOIDCClientSecret: secretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientSecret")),
-		InternalAuthOIDCRedirectURL:  unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcRedirectUrl")),
-		InternalAuthOIDCCookieDomain: unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcCookieDomain")),
-		InternalAuthJWTIssuerURL:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtIssuerUrl")),
-		InternalAuthJWTJWKSURI:       unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtJwksUri")),
-		InternalAuthJWTAudiences:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtAudiences")),
-		InternalAuthPublicPaths:      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthPublicPaths")),
-		aliasName:                    aliasName,
-		hasAuth:                      boolAttr(unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "hasInternalAuth")), false),
+		ClusterID:              clusterID,
+		BaseDomain:             baseDomain,
+		GatewayNamespace:       gwNS,
+		PublicGatewayName:      pubGW,
+		ProtectionBypassHeader: bypassHdr,
+		ProtectionBypassSecret: bypassSec,
+		data: k8sClusterData{
+			providerKey:          defaultK8sStr(aliasName, "k8s"),
+			clusterID:            clusterID,
+			kubeconfig:           secretAttr(plat.ManifestAttr("k8s-cluster", name, "kubeconfig")),
+			contextName:          unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "context")),
+			gatewayNamespace:     gwNS,
+			publicGatewayName:    pubGW,
+			internalGatewayName:  unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalGatewayName")),
+			baseDomain:           baseDomain,
+			internalBaseDomain:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalBaseDomain")),
+			tlsSecretName:        unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "tlsSecretName")),
+			bypassHeader:         bypassHdr,
+			bypassSecret:         bypassSec,
+			defaultCPURequest:    unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuRequest")),
+			defaultMemoryRequest: unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryRequest")),
+			defaultCPULimit:      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuLimit")),
+			defaultMemoryLimit:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryLimit")),
+			oidcIssuerURL:        unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcIssuerUrl")),
+			oidcClientID:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientId")),
+			oidcClientSecret:     secretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientSecret")),
+			oidcRedirectURL:      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcRedirectUrl")),
+			oidcCookieDomain:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcCookieDomain")),
+			jwtIssuerURL:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtIssuerUrl")),
+			jwtJWKSURI:           unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtJwksUri")),
+			jwtAudiences:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtAudiences")),
+			publicPaths:          unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthPublicPaths")),
+			hasInternalAuthKnown: false,
+			hasInternalAuthOut:   boolAttr(unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "hasInternalAuth")), false),
+			allowedProjectsKnown: false,
+			allowedProjectsOut:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "allowedProjects")),
+		},
 	}
 }
 
@@ -387,6 +303,7 @@ type k8sClusterData struct {
 	clusterID            pulumi.StringOutput
 	kubeconfig           pulumi.StringOutput
 	contextName          pulumi.StringOutput
+	gatewayClassName     pulumi.StringOutput
 	gatewayNamespace     pulumi.StringOutput
 	publicGatewayName    pulumi.StringOutput
 	internalGatewayName  pulumi.StringOutput
@@ -399,9 +316,6 @@ type k8sClusterData struct {
 	defaultMemoryRequest pulumi.StringOutput
 	defaultCPULimit      pulumi.StringOutput
 	defaultMemoryLimit   pulumi.StringOutput
-	enableKnative        pulumi.BoolOutput
-	workloadIdentityPool pulumi.StringOutput
-	gcpProjectNumber     pulumi.StringOutput
 	oidcIssuerURL        pulumi.StringOutput
 	oidcClientID         pulumi.StringOutput
 	oidcClientSecret     pulumi.StringOutput
@@ -414,84 +328,67 @@ type k8sClusterData struct {
 	hasInternalAuthKnown bool
 	hasInternalAuth      bool
 	hasInternalAuthOut   pulumi.BoolOutput
+	allowedProjectsKnown bool
+	allowedProjects      []string
+	allowedProjectsOut   pulumi.StringOutput
 }
 
 func (c *Cluster) k8sClusterValues() k8sClusterData {
 	if c == nil {
 		return k8sClusterData{}
 	}
-	return k8sClusterData{
-		local:                c,
-		providerKey:          defaultK8sStr(c.OpenBaseAccount().Name, "k8s"),
-		clusterID:            c.ClusterID,
-		kubeconfig:           c.Kubeconfig,
-		contextName:          c.Context,
-		gatewayNamespace:     c.GatewayNamespace,
-		publicGatewayName:    c.PublicGatewayName,
-		internalGatewayName:  c.InternalGatewayName,
-		baseDomain:           c.BaseDomain,
-		internalBaseDomain:   c.InternalBaseDomain,
-		tlsSecretName:        c.TLSSecretName,
-		bypassHeader:         c.ProtectionBypassHeader,
-		bypassSecret:         c.ProtectionBypassSecret,
-		defaultCPURequest:    c.DefaultCPURequest,
-		defaultMemoryRequest: c.DefaultMemoryRequest,
-		defaultCPULimit:      c.DefaultCPULimit,
-		defaultMemoryLimit:   c.DefaultMemoryLimit,
-		enableKnative:        c.EnableKnative,
-		workloadIdentityPool: c.WorkloadIdentityPool,
-		gcpProjectNumber:     c.GCPProjectNumber,
-		oidcIssuerURL:        c.InternalAuthOIDCIssuerURL,
-		oidcClientID:         c.InternalAuthOIDCClientID,
-		oidcClientSecret:     c.InternalAuthOIDCClientSecret,
-		oidcRedirectURL:      c.InternalAuthOIDCRedirectURL,
-		oidcCookieDomain:     c.InternalAuthOIDCCookieDomain,
-		jwtIssuerURL:         c.InternalAuthJWTIssuerURL,
-		jwtJWKSURI:           c.InternalAuthJWTJWKSURI,
-		jwtAudiences:         c.InternalAuthJWTAudiences,
-		publicPaths:          c.InternalAuthPublicPaths,
-		hasInternalAuthKnown: true,
-		hasInternalAuth:      c.hasInternalAuth,
-		hasInternalAuthOut:   pulumi.Bool(c.hasInternalAuth).ToBoolOutput(),
-	}
+	out := c.data
+	out.local = c
+	out.providerKey = defaultK8sStr(c.OpenBaseAccount().Name, "k8s")
+	out.clusterID = c.ClusterID
+	out.gatewayNamespace = c.GatewayNamespace
+	out.publicGatewayName = c.PublicGatewayName
+	out.baseDomain = c.BaseDomain
+	out.bypassHeader = c.ProtectionBypassHeader
+	out.bypassSecret = c.ProtectionBypassSecret
+	out.hasInternalAuthKnown = true
+	out.hasInternalAuth = c.hasInternalAuth
+	out.hasInternalAuthOut = pulumi.Bool(c.hasInternalAuth).ToBoolOutput()
+	return out
 }
 
 func (r *ClusterRef) k8sClusterValues() k8sClusterData {
 	if r == nil {
 		return k8sClusterData{}
 	}
-	return k8sClusterData{
-		providerKey:          defaultK8sStr(r.aliasName, "k8s"),
-		clusterID:            r.ClusterID,
-		kubeconfig:           r.Kubeconfig,
-		contextName:          r.Context,
-		gatewayNamespace:     r.GatewayNamespace,
-		publicGatewayName:    r.PublicGatewayName,
-		internalGatewayName:  r.InternalGatewayName,
-		baseDomain:           r.BaseDomain,
-		internalBaseDomain:   r.InternalBaseDomain,
-		tlsSecretName:        r.TLSSecretName,
-		bypassHeader:         r.ProtectionBypassHeader,
-		bypassSecret:         r.ProtectionBypassSecret,
-		defaultCPURequest:    r.DefaultCPURequest,
-		defaultMemoryRequest: r.DefaultMemoryRequest,
-		defaultCPULimit:      r.DefaultCPULimit,
-		defaultMemoryLimit:   r.DefaultMemoryLimit,
-		enableKnative:        r.EnableKnative,
-		workloadIdentityPool: r.WorkloadIdentityPool,
-		gcpProjectNumber:     r.GCPProjectNumber,
-		oidcIssuerURL:        r.InternalAuthOIDCIssuerURL,
-		oidcClientID:         r.InternalAuthOIDCClientID,
-		oidcClientSecret:     r.InternalAuthOIDCClientSecret,
-		oidcRedirectURL:      r.InternalAuthOIDCRedirectURL,
-		oidcCookieDomain:     r.InternalAuthOIDCCookieDomain,
-		jwtIssuerURL:         r.InternalAuthJWTIssuerURL,
-		jwtJWKSURI:           r.InternalAuthJWTJWKSURI,
-		jwtAudiences:         r.InternalAuthJWTAudiences,
-		publicPaths:          r.InternalAuthPublicPaths,
-		hasInternalAuthKnown: false,
-		hasInternalAuthOut:   r.hasAuth,
+	return r.data
+}
+
+func checkClusterProjectAllowed(project string, data k8sClusterData) error {
+	if !data.allowedProjectsKnown || len(data.allowedProjects) == 0 {
+		return nil
 	}
+	for _, allowed := range data.allowedProjects {
+		if strings.TrimSpace(allowed) == project {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: project %q is not permitted by ClusterArgs.AllowedProjects", ErrProjectNotAllowed, project)
+}
+
+func enforceRemoteClusterProjectAllowed(project string, data k8sClusterData, passThrough pulumi.StringOutput) pulumi.StringOutput {
+	if data.allowedProjectsKnown || !isK8sOutputSet(data.allowedProjectsOut) {
+		return passThrough
+	}
+	return pulumi.All(data.allowedProjectsOut, passThrough).ApplyT(func(vs []any) (string, error) {
+		csv, _ := vs[0].(string)
+		val, _ := vs[1].(string)
+		allowed := splitCSV(csv)
+		if len(allowed) == 0 {
+			return val, nil
+		}
+		for _, p := range allowed {
+			if p == project {
+				return val, nil
+			}
+		}
+		return "", fmt.Errorf("%w: project %q is not permitted by ClusterArgs.AllowedProjects", ErrProjectNotAllowed, project)
+	}).(pulumi.StringOutput)
 }
 
 type stackNamespaceState struct {
@@ -723,43 +620,53 @@ func provisionCluster(ctx *pulumi.Context, name string, info core.AccountInfo, s
 	return createClusterGateways(ctx, name, info, spec, prov, res)
 }
 
-func initClusterFields(info core.AccountInfo, spec ClusterArgs, res *Cluster) {
-	clusterID := defaultK8sStr(spec.ClusterID, info.CanonicalName)
-	gwClass := defaultK8sStr(spec.GatewayClassName, DefaultGatewayClassName)
-	gwNS := defaultK8sStr(spec.GatewayNamespace, DefaultGatewayNamespace)
-	baseDomain := normalizedDomainOutput(spec.BaseDomain)
-	internalDomain := baseDomain
-	if spec.InternalBaseDomain != nil {
-		internalDomain = normalizedDomainOutput(spec.InternalBaseDomain)
+func gatewayOrEmpty(spec ClusterArgs) GatewayConfig {
+	if spec.Gateway == nil {
+		return GatewayConfig{}
 	}
-	enableKnative := boolPtrOrDefault(spec.EnableKnative, true)
-	enableSandbox := boolPtrOrDefault(spec.EnableAgentSandbox, true)
-
-	res.ClusterID = pulumi.String(clusterID).ToStringOutput()
-	res.Kubeconfig = optionalSecretInput(spec.Kubeconfig)
-	res.Context = pulumi.String(spec.Context).ToStringOutput()
-	res.GatewayClassName = pulumi.String(gwClass).ToStringOutput()
-	res.GatewayNamespace = pulumi.String(gwNS).ToStringOutput()
-	res.InternalGatewayClassName = pulumi.String(spec.InternalGatewayClassName).ToStringOutput()
-	res.BaseDomain = baseDomain
-	res.InternalBaseDomain = internalDomain
-	res.TLSClusterIssuer = pulumi.String(spec.TLSClusterIssuer).ToStringOutput()
-	res.TLSSecretName = resolveClusterTLSSecretName(info.Name, spec)
-	res.DefaultCPURequest = pulumi.String(defaultK8sStr(spec.DefaultCPURequest, DefaultCPURequest)).ToStringOutput()
-	res.DefaultMemoryRequest = pulumi.String(defaultK8sStr(spec.DefaultMemoryRequest, DefaultMemoryRequest)).ToStringOutput()
-	res.DefaultCPULimit = pulumi.String(defaultK8sStr(spec.DefaultCPULimit, DefaultCPULimit)).ToStringOutput()
-	res.DefaultMemoryLimit = pulumi.String(defaultK8sStr(spec.DefaultMemoryLimit, DefaultMemoryLimit)).ToStringOutput()
-	res.EnableKnative = pulumi.Bool(enableKnative).ToBoolOutput()
-	res.EnableAgentSandbox = pulumi.Bool(enableSandbox).ToBoolOutput()
-	res.WorkloadIdentityPool = optionalStringInput(spec.WorkloadIdentityPool)
-	res.GCPProjectNumber = optionalStringInput(spec.GCPProjectNumber)
+	return *spec.Gateway
 }
 
-func resolveClusterTLSSecretName(name string, spec ClusterArgs) pulumi.StringOutput {
-	if spec.TLSSecretName != nil {
-		return spec.TLSSecretName.ToStringOutput()
+func resourcesOrEmpty(res *ResourceLimits) ResourceLimits {
+	if res == nil {
+		return ResourceLimits{}
 	}
-	if spec.TLSClusterIssuer != "" && spec.BaseDomain != nil {
+	return *res
+}
+
+func initClusterFields(info core.AccountInfo, spec ClusterArgs, res *Cluster) {
+	gw := gatewayOrEmpty(spec)
+	limits := resourcesOrEmpty(spec.Resources)
+	gwClass := defaultK8sStr(gw.ClassName, DefaultGatewayClassName)
+	gwNS := defaultK8sStr(gw.Namespace, DefaultGatewayNamespace)
+	baseDomain := normalizedDomainOutput(spec.BaseDomain)
+	internalDomain := baseDomain
+	if gw.InternalBaseDomain != nil {
+		internalDomain = normalizedDomainOutput(gw.InternalBaseDomain)
+	}
+
+	res.ClusterID = pulumi.String(info.CanonicalName).ToStringOutput()
+	res.BaseDomain = baseDomain
+	res.GatewayNamespace = pulumi.String(gwNS).ToStringOutput()
+	res.data.kubeconfig = optionalSecretInput(spec.Kubeconfig)
+	res.data.contextName = pulumi.String(spec.Context).ToStringOutput()
+	res.data.gatewayClassName = pulumi.String(gwClass).ToStringOutput()
+	res.data.internalBaseDomain = internalDomain
+	res.data.tlsSecretName = resolveClusterTLSSecretName(info.Name, spec.BaseDomain, gw)
+	res.data.defaultCPURequest = pulumi.String(defaultK8sStr(limits.CPURequest, DefaultCPURequest)).ToStringOutput()
+	res.data.defaultMemoryRequest = pulumi.String(defaultK8sStr(limits.MemoryRequest, DefaultMemoryRequest)).ToStringOutput()
+	res.data.defaultCPULimit = pulumi.String(defaultK8sStr(limits.CPULimit, DefaultCPULimit)).ToStringOutput()
+	res.data.defaultMemoryLimit = pulumi.String(defaultK8sStr(limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput()
+	res.data.allowedProjectsKnown = true
+	res.data.allowedProjects = append([]string(nil), spec.AllowedProjects...)
+	res.data.allowedProjectsOut = pulumi.String(strings.Join(spec.AllowedProjects, ",")).ToStringOutput()
+}
+
+func resolveClusterTLSSecretName(name string, baseDomain pulumi.StringInput, gw GatewayConfig) pulumi.StringOutput {
+	if gw.TLSSecretName != nil {
+		return gw.TLSSecretName.ToStringOutput()
+	}
+	if gw.TLSClusterIssuer != "" && baseDomain != nil {
 		return pulumi.String(core.BoundedName(name+"-wildcard-tls", 63)).ToStringOutput()
 	}
 	return pulumi.String("").ToStringOutput()
@@ -790,7 +697,7 @@ func initClusterInternalAuth(ctx *pulumi.Context, name string, spec ClusterArgs,
 	}
 	initClusterOIDCAuth(auth.OIDC, res)
 	initClusterJWTAuth(auth.JWT, res)
-	res.InternalAuthPublicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
+	res.data.publicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
 	return nil
 }
 
@@ -819,46 +726,46 @@ func initClusterBypassAuth(ctx *pulumi.Context, name string, bypass *BypassAuthC
 func initClusterOIDCAuth(oidc *OIDCAuthConfig, res *Cluster) {
 	if oidc == nil {
 		empty := pulumi.String("").ToStringOutput()
-		res.InternalAuthOIDCIssuerURL = empty
-		res.InternalAuthOIDCClientID = empty
-		res.InternalAuthOIDCClientSecret = empty
-		res.InternalAuthOIDCRedirectURL = empty
-		res.InternalAuthOIDCCookieDomain = empty
+		res.data.oidcIssuerURL = empty
+		res.data.oidcClientID = empty
+		res.data.oidcClientSecret = empty
+		res.data.oidcRedirectURL = empty
+		res.data.oidcCookieDomain = empty
 		return
 	}
-	res.InternalAuthOIDCIssuerURL = optionalStringInput(oidc.IssuerURL)
-	res.InternalAuthOIDCClientID = optionalStringInput(oidc.ClientID)
-	res.InternalAuthOIDCClientSecret = optionalSecretInput(oidc.ClientSecret)
-	res.InternalAuthOIDCRedirectURL = optionalStringInput(oidc.RedirectURL)
-	res.InternalAuthOIDCCookieDomain = optionalStringInput(oidc.CookieDomain)
+	res.data.oidcIssuerURL = optionalStringInput(oidc.IssuerURL)
+	res.data.oidcClientID = optionalStringInput(oidc.ClientID)
+	res.data.oidcClientSecret = optionalSecretInput(oidc.ClientSecret)
+	res.data.oidcRedirectURL = optionalStringInput(oidc.RedirectURL)
+	res.data.oidcCookieDomain = optionalStringInput(oidc.CookieDomain)
 }
 
 func initClusterJWTAuth(jwt *JWTAuthConfig, res *Cluster) {
 	if jwt == nil {
 		empty := pulumi.String("").ToStringOutput()
-		res.InternalAuthJWTIssuerURL = empty
-		res.InternalAuthJWTJWKSURI = empty
-		res.InternalAuthJWTAudiences = empty
+		res.data.jwtIssuerURL = empty
+		res.data.jwtJWKSURI = empty
+		res.data.jwtAudiences = empty
 		return
 	}
-	res.InternalAuthJWTIssuerURL = optionalStringInput(jwt.IssuerURL)
-	res.InternalAuthJWTJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
-	res.InternalAuthJWTAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
+	res.data.jwtIssuerURL = optionalStringInput(jwt.IssuerURL)
+	res.data.jwtJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
+	res.data.jwtAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
 }
 
 func setEmptyInternalAuth(res *Cluster) {
 	empty := pulumi.String("").ToStringOutput()
 	res.ProtectionBypassHeader = pulumi.String(DefaultBypassHeaderName).ToStringOutput()
 	res.ProtectionBypassSecret = empty
-	res.InternalAuthOIDCIssuerURL = empty
-	res.InternalAuthOIDCClientID = empty
-	res.InternalAuthOIDCClientSecret = empty
-	res.InternalAuthOIDCRedirectURL = empty
-	res.InternalAuthOIDCCookieDomain = empty
-	res.InternalAuthJWTIssuerURL = empty
-	res.InternalAuthJWTJWKSURI = empty
-	res.InternalAuthJWTAudiences = empty
-	res.InternalAuthPublicPaths = empty
+	res.data.oidcIssuerURL = empty
+	res.data.oidcClientID = empty
+	res.data.oidcClientSecret = empty
+	res.data.oidcRedirectURL = empty
+	res.data.oidcCookieDomain = empty
+	res.data.jwtIssuerURL = empty
+	res.data.jwtJWKSURI = empty
+	res.data.jwtAudiences = empty
+	res.data.publicPaths = empty
 }
 
 func installOptionalAddons(
@@ -871,17 +778,18 @@ func installOptionalAddons(
 	if !spec.InstallAddons {
 		return nil
 	}
+	gw := gatewayOrEmpty(spec)
 	addons := []struct {
 		suffix string
 		url    string
 		enable bool
 	}{
 		{suffix: "envoy-gateway", url: envoyGatewayInstallURL, enable: true},
-		{suffix: "cert-manager", url: certManagerInstallURL, enable: boolPtrOrDefault(spec.EnableCertManager, spec.TLSClusterIssuer != "")},
-		{suffix: "knative-crds", url: knativeCRDsURL, enable: boolPtrOrDefault(spec.EnableKnative, true)},
-		{suffix: "knative-core", url: knativeCoreURL, enable: boolPtrOrDefault(spec.EnableKnative, true)},
-		{suffix: "knative-net-gateway", url: knativeNetGatewayURL, enable: boolPtrOrDefault(spec.EnableKnative, true)},
-		{suffix: "agent-sandbox", url: agentSandboxInstallURL, enable: boolPtrOrDefault(spec.EnableAgentSandbox, true)},
+		{suffix: "cert-manager", url: certManagerInstallURL, enable: gw.TLSClusterIssuer != ""},
+		{suffix: "knative-crds", url: knativeCRDsURL, enable: true},
+		{suffix: "knative-core", url: knativeCoreURL, enable: true},
+		{suffix: "knative-net-gateway", url: knativeNetGatewayURL, enable: true},
+		{suffix: "agent-sandbox", url: agentSandboxInstallURL, enable: true},
 	}
 	var prev []pulumi.Resource
 	for _, addon := range addons {
@@ -908,8 +816,9 @@ func createClusterGateways(
 	prov *kubernetes.Provider,
 	res *Cluster,
 ) error {
-	gwNSName := defaultK8sStr(spec.GatewayNamespace, DefaultGatewayNamespace)
-	gwClass := defaultK8sStr(spec.GatewayClassName, DefaultGatewayClassName)
+	gw := gatewayOrEmpty(spec)
+	gwNSName := defaultK8sStr(gw.Namespace, DefaultGatewayNamespace)
+	gwClass := defaultK8sStr(gw.ClassName, DefaultGatewayClassName)
 	labels := core.GCPAccountLabels(info, spec.ExtraLabels)
 	labels["app.kubernetes.io/managed-by"] = pulumi.String("openbase")
 
@@ -925,29 +834,29 @@ func createClusterGateways(
 	}
 	res.GatewayNamespaceResource = ns
 
-	if err := createOptionalWildcardCert(ctx, name, gwNSName, labels, spec, prov, ns, res); err != nil {
+	if err := createOptionalWildcardCert(ctx, name, gwNSName, labels, spec.BaseDomain, gw, prov, ns, res); err != nil {
 		return err
 	}
 
 	pubGWName := core.BoundedName(name+"-public", 63)
-	pubGW, err := createGatewayCR(ctx, name+"-public-gw", pubGWName, gwNSName, gwClass, labels, res.BaseDomain, res.TLSSecretName, prov, ns, res)
+	pubGW, err := createGatewayCR(ctx, name+"-public-gw", pubGWName, gwNSName, gwClass, labels, res.BaseDomain, res.data.tlsSecretName, prov, ns, res)
 	if err != nil {
 		return err
 	}
 	res.PublicGateway = pubGW
 	res.PublicGatewayName = pulumi.String(pubGWName).ToStringOutput()
 
-	if spec.InternalGatewayClassName == "" {
-		res.InternalGatewayName = res.PublicGatewayName
+	if gw.InternalClassName == "" {
+		res.data.internalGatewayName = res.PublicGatewayName
 		return nil
 	}
 	intGWName := core.BoundedName(name+"-internal", 63)
-	intGW, err := createGatewayCR(ctx, name+"-internal-gw", intGWName, gwNSName, spec.InternalGatewayClassName, labels, res.InternalBaseDomain, res.TLSSecretName, prov, ns, res)
+	intGW, err := createGatewayCR(ctx, name+"-internal-gw", intGWName, gwNSName, gw.InternalClassName, labels, res.data.internalBaseDomain, res.data.tlsSecretName, prov, ns, res)
 	if err != nil {
 		return err
 	}
 	res.InternalGateway = intGW
-	res.InternalGatewayName = pulumi.String(intGWName).ToStringOutput()
+	res.data.internalGatewayName = pulumi.String(intGWName).ToStringOutput()
 	return nil
 }
 
@@ -955,27 +864,28 @@ func createOptionalWildcardCert(
 	ctx *pulumi.Context,
 	name, gwNS string,
 	labels pulumi.StringMap,
-	spec ClusterArgs,
+	baseDomain pulumi.StringInput,
+	gw GatewayConfig,
 	prov *kubernetes.Provider,
 	ns *corev1.Namespace,
 	res *Cluster,
 ) error {
-	if spec.TLSClusterIssuer == "" || spec.BaseDomain == nil || spec.TLSSecretName != nil {
+	if gw.TLSClusterIssuer == "" || baseDomain == nil || gw.TLSSecretName != nil {
 		return nil
 	}
 	cert, err := apiextensions.NewCustomResource(ctx, name+"-wildcard-cert", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("cert-manager.io/v1"),
 		Kind:       pulumi.String("Certificate"),
 		Metadata: &metav1.ObjectMetaArgs{
-			Name:      res.TLSSecretName,
+			Name:      res.data.tlsSecretName,
 			Namespace: pulumi.String(gwNS),
 			Labels:    labels,
 		},
 		OtherFields: kubernetes.UntypedArgs{
 			"spec": map[string]any{
-				"secretName": res.TLSSecretName,
+				"secretName": res.data.tlsSecretName,
 				"issuerRef": map[string]any{
-					"name": spec.TLSClusterIssuer,
+					"name": gw.TLSClusterIssuer,
 					"kind": "ClusterIssuer",
 				},
 				"dnsNames": pulumi.StringArray{
@@ -1060,37 +970,32 @@ func buildGatewayListeners(baseDomain, tlsSecretName pulumi.StringOutput) pulumi
 func buildClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {
 	attrs := map[string]pulumi.StringOutput{
 		"clusterId":                    res.ClusterID,
-		"kubeconfig":                   res.Kubeconfig,
-		"context":                      res.Context,
-		"gatewayClassName":             res.GatewayClassName,
+		"kubeconfig":                   res.data.kubeconfig,
+		"context":                      res.data.contextName,
+		"gatewayClassName":             res.data.gatewayClassName,
 		"gatewayNamespace":             res.GatewayNamespace,
 		"publicGatewayName":            res.PublicGatewayName,
-		"internalGatewayName":          res.InternalGatewayName,
-		"internalGatewayClassName":     res.InternalGatewayClassName,
+		"internalGatewayName":          res.data.internalGatewayName,
 		"baseDomain":                   res.BaseDomain,
-		"internalBaseDomain":           res.InternalBaseDomain,
-		"tlsSecretName":                res.TLSSecretName,
-		"tlsClusterIssuer":             res.TLSClusterIssuer,
+		"internalBaseDomain":           res.data.internalBaseDomain,
+		"tlsSecretName":                res.data.tlsSecretName,
 		"protectionBypassHeader":       res.ProtectionBypassHeader,
 		"protectionBypassSecret":       res.ProtectionBypassSecret,
-		"defaultCpuRequest":            res.DefaultCPURequest,
-		"defaultMemoryRequest":         res.DefaultMemoryRequest,
-		"defaultCpuLimit":              res.DefaultCPULimit,
-		"defaultMemoryLimit":           res.DefaultMemoryLimit,
-		"enableKnative":                boolOutputToString(res.EnableKnative),
-		"enableAgentSandbox":           boolOutputToString(res.EnableAgentSandbox),
-		"workloadIdentityPool":         res.WorkloadIdentityPool,
-		"gcpProjectNumber":             res.GCPProjectNumber,
+		"defaultCpuRequest":            res.data.defaultCPURequest,
+		"defaultMemoryRequest":         res.data.defaultMemoryRequest,
+		"defaultCpuLimit":              res.data.defaultCPULimit,
+		"defaultMemoryLimit":           res.data.defaultMemoryLimit,
 		"hasInternalAuth":              pulumi.String(boolToStr(res.hasInternalAuth)).ToStringOutput(),
-		"internalAuthOidcIssuerUrl":    res.InternalAuthOIDCIssuerURL,
-		"internalAuthOidcClientId":     res.InternalAuthOIDCClientID,
-		"internalAuthOidcClientSecret": res.InternalAuthOIDCClientSecret,
-		"internalAuthOidcRedirectUrl":  res.InternalAuthOIDCRedirectURL,
-		"internalAuthOidcCookieDomain": res.InternalAuthOIDCCookieDomain,
-		"internalAuthJwtIssuerUrl":     res.InternalAuthJWTIssuerURL,
-		"internalAuthJwtJwksUri":       res.InternalAuthJWTJWKSURI,
-		"internalAuthJwtAudiences":     res.InternalAuthJWTAudiences,
-		"internalAuthPublicPaths":      res.InternalAuthPublicPaths,
+		"internalAuthOidcIssuerUrl":    res.data.oidcIssuerURL,
+		"internalAuthOidcClientId":     res.data.oidcClientID,
+		"internalAuthOidcClientSecret": res.data.oidcClientSecret,
+		"internalAuthOidcRedirectUrl":  res.data.oidcRedirectURL,
+		"internalAuthOidcCookieDomain": res.data.oidcCookieDomain,
+		"internalAuthJwtIssuerUrl":     res.data.jwtIssuerURL,
+		"internalAuthJwtJwksUri":       res.data.jwtJWKSURI,
+		"internalAuthJwtAudiences":     res.data.jwtAudiences,
+		"internalAuthPublicPaths":      res.data.publicPaths,
+		"allowedProjects":              res.data.allowedProjectsOut,
 	}
 	return core.LinkDescriptor{
 		Name:       info.Name,
@@ -1107,17 +1012,11 @@ func buildClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {
 func registerClusterOutputs(ctx *pulumi.Context, res *Cluster) error {
 	return ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"clusterId":              res.ClusterID,
-		"gatewayClassName":       res.GatewayClassName,
 		"gatewayNamespace":       res.GatewayNamespace,
 		"publicGatewayName":      res.PublicGatewayName,
-		"internalGatewayName":    res.InternalGatewayName,
 		"baseDomain":             res.BaseDomain,
-		"internalBaseDomain":     res.InternalBaseDomain,
-		"tlsSecretName":          res.TLSSecretName,
 		"protectionBypassHeader": res.ProtectionBypassHeader,
 		"protectionBypassSecret": res.ProtectionBypassSecret,
-		"enableKnative":          res.EnableKnative,
-		"enableAgentSandbox":     res.EnableAgentSandbox,
 	})
 }
 
@@ -1155,12 +1054,6 @@ func boolToStr(v bool) string {
 		return "true"
 	}
 	return "false"
-}
-
-func boolOutputToString(out pulumi.BoolOutput) pulumi.StringOutput {
-	return out.ApplyT(func(v bool) string {
-		return boolToStr(v)
-	}).(pulumi.StringOutput)
 }
 
 func boolAttr(out pulumi.StringOutput, fallback bool) pulumi.BoolOutput {

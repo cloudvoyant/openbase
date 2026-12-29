@@ -9,26 +9,21 @@ OpenBase starts as a Go Pulumi component library with strict stateless/stateful 
 
 ```mermaid
 flowchart LR
-    Now["Today<br/>Go Pulumi library<br/>GCP · Vercel · Neon · Kinde · Kubernetes"] --> Near["Near Term<br/>gcp.NewGKECluster · based CLI<br/>Multi-language SDKs"]
-    Near --> Mid["Next<br/>based pg & based storage (K8s)<br/>k8s.NewStaticSite · CDNs"]
-    Mid --> Later["After That<br/>Agent skills<br/>Cross-cloud inventory"]
+    Now["Today<br/>Go Pulumi library<br/>GCP · Vercel · Neon · Kinde"] --> Near["Near Term<br/>Multi-language SDKs<br/>Cross-cloud inventory"]
+    Near --> Mid["Next<br/>Kubernetes & Helm<br/>PG & Turso-style sync · CDNs"]
+    Mid --> Later["After That<br/>Agent skills<br/>Auth'd internal preview URLs"]
     Later --> Vision["Platform Vision<br/>Custom UI plugins<br/>Full IaC product catalog"]
 ```
 
-## Shipped in Wave 2
-
-- **Vendor-neutral stateless Kubernetes primitives (`libs/components/k8s`)** — `k8s.NewCluster` / `k8s.LookupCluster`, `k8s.NewService` / `k8s.LookupService`, and `k8s.NewSandboxPool` with Envoy Gateway 4-tier visibility (`public`, `authenticated`, `internal`, `private`), automatic `preview-*` protection, Knative Serving scale-to-zero previews, cross-project `AllowedProjects` `NetworkPolicy`, cluster-aware `Links`, and `kubernetes-sigs/agent-sandbox` isolation.
-
 ## Near term
 
-- **Managed GKE cluster primitive (`gcp.NewGKECluster`)** — Dedicated custom VPC, zonal GKE Standard cluster, GKE Cost Allocation, keyless Cloud DNS ACME zone, and scale-to-zero Spot gVisor sandbox node pool.
-- **`based` CLI discovery & developer workflows** — `based projects ls`, `based lookup`, `based service ls|curl|proxy`, `based k8s up|down`, and `based sweep` reading `openbaseManifest` directly from the shared Pulumi backend.
 - **Multi-language provider support** — Package OpenBase as a Pulumi Component Provider so TypeScript, Python, .NET, and Go teams consume the exact same branching-friendly components from a single Go implementation.
+- **Cross-cloud resource inventory** — Query and inventory every account, project, stateless service, and stateful data store across multi-cloud repositories using the standardized `openbaseManifest` stack exports.
 
 ## Next
 
-- **Stateful Kubernetes databases and storage (`based pg`, `based storage`)** — Commercially permissive in-cluster Postgres and object storage primitives implementing `StatefulResource` and `BranchConfig`.
-- **Static sites and background workers (`k8s.NewStaticSite`, `k8s.NewWorker`, `k8s.NewCronJob`)** — Bucket-backed static hosting over a shared origin pod plus non-HTTP workers and scheduled jobs.
+- **Kubernetes and Helm charts support** — First-class Kubernetes workloads and Helm chart wrappers that enforce the same `StatelessResource` / `StatefulResource` interfaces, canonical tagging, and preview environment branching.
+- **PostgreSQL and Turso-style sync on Kubernetes** — Branchable Postgres and embedded-replica / Turso-style sync primitives running directly on Kubernetes clusters.
 - **CDNs and edge routing** — Unified CDN and caching abstractions across cloud and edge providers.
 
 ## After that

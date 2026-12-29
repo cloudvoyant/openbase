@@ -167,8 +167,8 @@ func (r *ScopeRef) Output(key string) pulumi.StringOutput {
 	if r == nil || r.sr == nil {
 		return pulumi.String("").ToStringOutput()
 	}
-	return r.sr.GetOutput(pulumi.String(key)).ApplyT(func(v any) string {
-		if s, ok := v.(string); ok {
+	return r.sr.Outputs.ApplyT(func(outs map[string]any) string {
+		if s, ok := outs[key].(string); ok {
 			return s
 		}
 		return ""

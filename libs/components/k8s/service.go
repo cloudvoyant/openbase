@@ -55,6 +55,18 @@ var (
 	ErrCrossClusterPrivateLink = errors.New("k8s: cannot link private service across different clusters")
 )
 
+// ScaleConfig groups optional replica scaling and request timeout settings for a k8s.Service.
+type ScaleConfig struct {
+	// Min sets the minimum replica floor (defaults to 1 on dev/stage/prod and 0 on preview-*).
+	Min *int
+	// Max caps autoscaling replicas (defaults to 10).
+	Max int
+	// IdleDownSecs sets the Knative scale-to-zero retention window when Min is 0 (defaults to 300s).
+	IdleDownSecs int
+	// TimeoutSecs sets the Knative request/streaming timeout in seconds (defaults to 3600).
+	TimeoutSecs int
+}
+
 // ServiceArgs configures a unified Kubernetes application Service (Knative ksvc by default, or plain Deployment fallback).
 type ServiceArgs struct {
 	// Cluster supplies the target *k8s.Cluster or *k8s.ClusterRef from k8s.LookupCluster.
@@ -85,22 +97,10 @@ type ServiceArgs struct {
 	ProtectPreviews *bool
 	// Hostname optionally overrides the external Gateway hostname (defaults to core.EnvironmentDomain).
 	Hostname pulumi.StringInput
-	// MinScale sets the minimum replica floor (defaults to 1 on dev/stage/prod and 0 on preview-*).
-	MinScale *int
-	// MaxScale caps autoscaling replicas (defaults to 10).
-	MaxScale int
-	// IdleScaleDownSecs sets the Knative scale-to-zero retention window when MinScale is 0 (defaults to 300s).
-	IdleScaleDownSecs int
-	// CPURequest sets the explicit pod CPU request for GKE Cost Allocation (defaults to Cluster policy).
-	CPURequest string
-	// MemoryRequest sets the explicit pod memory request for GKE Cost Allocation (defaults to Cluster policy).
-	MemoryRequest string
-	// CPULimit sets the explicit pod CPU limit (defaults to Cluster policy).
-	CPULimit string
-	// MemoryLimit sets the explicit pod memory limit (defaults to Cluster policy).
-	MemoryLimit string
-	// TimeoutSecs sets the Knative request/streaming timeout in seconds (defaults to 3600).
-	TimeoutSecs int
+	// Scale optionally overrides replica bounds, idle scale-to-zero window, and request timeout.
+	Scale *ScaleConfig
+	// Resources optionally overrides container CPU/memory requests and limits (defaults to Cluster policy).
+	Resources *ResourceLimits
 	// TerminationGracePeriodSecs sets the pod termination grace period for graceful drain (defaults to 30 on Deployment).
 	TerminationGracePeriodSecs int
 	// DisableKnative renders a standard apps/v1 Deployment + ClusterIP v1 Service instead of a Knative ksvc.
@@ -111,10 +111,12 @@ type ServiceArgs struct {
 	ReadyPath string
 	// ServiceAccount optionally sets a pre-existing Kubernetes ServiceAccount name.
 	ServiceAccount pulumi.StringInput
-	// GCPServiceAccount optionally binds a GCP service account email via iam.gke.io/gcp-service-account Workload Identity annotation.
-	GCPServiceAccount pulumi.StringInput
+	// ServiceAccountAnnotations optionally attaches cloud-agnostic annotations (for example Workload Identity or IRSA) to a dedicated ServiceAccount.
+	ServiceAccountAnnotations map[string]pulumi.StringInput
 	// AllowedProjects lists peer OpenBase project names permitted cross-namespace ingress via label-based NetworkPolicy.
 	AllowedProjects []string
+	// Brokers lists optional core.IdentityBroker adapters translating the Kubernetes ServiceAccount Subject into target-cloud IAM principals.
+	Brokers []core.IdentityBroker
 	// Links lists upstream OpenBase resources (neon.Database, gcp.Bucket, kinde.OidcApp, k8s.SandboxPool, peer k8s.Service/ServiceRef).
 	Links []core.Resource
 	// Env sets plain runtime environment variables (overrides defaults from Links).
@@ -350,15 +352,20 @@ func normalizeServiceArgs(spec ServiceArgs, vis core.Visibility, proto string) S
 	if spec.Port <= 0 {
 		spec.Port = 8080
 	}
-	if spec.MaxScale <= 0 {
-		spec.MaxScale = 10
+	scale := ScaleConfig{}
+	if spec.Scale != nil {
+		scale = *spec.Scale
 	}
-	if spec.IdleScaleDownSecs <= 0 {
-		spec.IdleScaleDownSecs = 300
+	if scale.Max <= 0 {
+		scale.Max = 10
 	}
-	if spec.TimeoutSecs <= 0 {
-		spec.TimeoutSecs = 3600
+	if scale.IdleDownSecs <= 0 {
+		scale.IdleDownSecs = 300
 	}
+	if scale.TimeoutSecs <= 0 {
+		scale.TimeoutSecs = 3600
+	}
+	spec.Scale = &scale
 	if spec.HealthPath == "" {
 		spec.HealthPath = "/healthz"
 	}
@@ -376,6 +383,10 @@ func provisionService(
 	clusterData k8sClusterData,
 	res *Service,
 ) error {
+	if err := checkClusterProjectAllowed(meta.Project, clusterData); err != nil {
+		return err
+	}
+	clusterData.clusterID = enforceRemoteClusterProjectAllowed(meta.Project, clusterData, clusterData.clusterID)
 	authCfg, err := resolveServiceGatewayAuth(meta, spec, clusterData)
 	if err != nil {
 		return err
@@ -622,18 +633,20 @@ func resolveServiceAccount(
 	if spec.ServiceAccount != nil {
 		return spec.ServiceAccount.ToStringOutput(), nil, nil
 	}
-	if spec.GCPServiceAccount == nil {
+	if len(spec.ServiceAccountAnnotations) == 0 {
 		return pulumi.String(nsState.ServiceAccountName).ToStringOutput(), []pulumi.Resource{nsState.ServiceAccount}, nil
 	}
 	saName := core.BoundedName(name+"-sa", 63)
+	ann := pulumi.StringMap{}
+	for k, v := range spec.ServiceAccountAnnotations {
+		ann[k] = v
+	}
 	sa, err := corev1.NewServiceAccount(ctx, name+"-sa", &corev1.ServiceAccountArgs{
 		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String(saName),
-			Namespace: pulumi.String(nsState.Name),
-			Labels:    labels,
-			Annotations: pulumi.StringMap{
-				"iam.gke.io/gcp-service-account": spec.GCPServiceAccount,
-			},
+			Name:        pulumi.String(saName),
+			Namespace:   pulumi.String(nsState.Name),
+			Labels:      labels,
+			Annotations: ann,
 		},
 	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{nsState.Namespace}))
 	if err != nil {
@@ -651,12 +664,6 @@ func resolveServiceLinksAndEnv(
 	saName pulumi.StringOutput,
 	spec ServiceArgs,
 ) (map[string]pulumi.StringOutput, map[string]pulumi.StringOutput, error) {
-	principals := map[string]pulumi.StringOutput{}
-	if spec.GCPServiceAccount != nil {
-		principals["gcp"] = pulumi.Sprintf("serviceAccount:%s", spec.GCPServiceAccount)
-	} else if isK8sOutputSet(clusterData.workloadIdentityPool) && isK8sOutputSet(clusterData.gcpProjectNumber) {
-		principals["gcp"] = buildDirectWorkloadIdentityPrincipal(clusterData.gcpProjectNumber, clusterData.workloadIdentityPool, nsName, saName)
-	}
 	resolved, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx:          ctx,
 		ConsumerName: meta.CanonicalName,
@@ -666,29 +673,18 @@ func resolveServiceLinksAndEnv(
 			Provider: "k8s",
 			NativeID: saName,
 			Claims: map[string]pulumi.StringOutput{
-				"clusterId": clusterData.clusterID,
-				"namespace": pulumi.String(nsName).ToStringOutput(),
+				"clusterId":      clusterData.clusterID,
+				"namespace":      pulumi.String(nsName).ToStringOutput(),
+				"serviceAccount": saName,
 			},
 		},
-		Principals: principals,
+		Brokers: spec.Brokers,
 	}, spec.Links)
 	if err != nil {
 		return nil, nil, err
 	}
 	plain, secrets := core.MergeLinkBindings(resolved.Bindings, spec.Env, spec.Secrets)
 	return plain, secrets, nil
-}
-
-func buildDirectWorkloadIdentityPrincipal(projectNum, pool pulumi.StringOutput, nsName string, saName pulumi.StringOutput) pulumi.StringOutput {
-	return pulumi.All(projectNum, pool, saName).ApplyT(func(vs []any) string {
-		num, _ := vs[0].(string)
-		p, _ := vs[1].(string)
-		sa, _ := vs[2].(string)
-		if num == "" || p == "" || sa == "" {
-			return ""
-		}
-		return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/ns/%s/sa/%s", num, p, nsName, sa)
-	}).(pulumi.StringOutput)
 }
 
 func createServiceEnvSecret(
@@ -747,8 +743,8 @@ func createServiceWorkload(
 }
 
 func resolveMinScale(meta core.ResourceMeta, spec ServiceArgs) int {
-	if spec.MinScale != nil {
-		return *spec.MinScale
+	if spec.Scale != nil && spec.Scale.Min != nil {
+		return *spec.Scale.Min
 	}
 	if meta.Environment.IsPreview() {
 		return 0
@@ -777,16 +773,16 @@ func createKnativeWorkload(
 
 	podAnnotations := map[string]string{
 		"autoscaling.knative.dev/min-scale": strconv.Itoa(minScale),
-		"autoscaling.knative.dev/max-scale": strconv.Itoa(spec.MaxScale),
+		"autoscaling.knative.dev/max-scale": strconv.Itoa(spec.Scale.Max),
 	}
 	if minScale == 0 {
-		podAnnotations["autoscaling.knative.dev/scale-to-zero-pod-retention-period"] = fmt.Sprintf("%ds", spec.IdleScaleDownSecs)
+		podAnnotations["autoscaling.knative.dev/scale-to-zero-pod-retention-period"] = fmt.Sprintf("%ds", spec.Scale.IdleDownSecs)
 	}
 
 	container := buildKnativeContainer(name, spec, clusterData, secretName, plainEnv)
 	podSpec := map[string]any{
 		"serviceAccountName": saName,
-		"timeoutSeconds":     spec.TimeoutSecs,
+		"timeoutSeconds":     spec.Scale.TimeoutSecs,
 		"containers":         []any{container},
 	}
 	if spec.TerminationGracePeriodSecs > 0 {
@@ -911,10 +907,11 @@ func buildKnativeContainer(
 }
 
 func buildUntypedResources(spec ServiceArgs, clusterData k8sClusterData) map[string]any {
-	cpuReq := resolveResourceValue(spec.CPURequest, clusterData.defaultCPURequest, DefaultCPURequest)
-	memReq := resolveResourceValue(spec.MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest)
-	cpuLim := resolveResourceValue(spec.CPULimit, clusterData.defaultCPULimit, DefaultCPULimit)
-	memLim := resolveResourceValue(spec.MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit)
+	limits := resourcesOrEmpty(spec.Resources)
+	cpuReq := resolveResourceValue(limits.CPURequest, clusterData.defaultCPURequest, DefaultCPURequest)
+	memReq := resolveResourceValue(limits.MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest)
+	cpuLim := resolveResourceValue(limits.CPULimit, clusterData.defaultCPULimit, DefaultCPULimit)
+	memLim := resolveResourceValue(limits.MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit)
 	return map[string]any{
 		"requests": map[string]any{"cpu": cpuReq, "memory": memReq},
 		"limits":   map[string]any{"cpu": cpuLim, "memory": memLim},
@@ -1035,12 +1032,12 @@ func buildTypedContainer(
 		},
 		Resources: &corev1.ResourceRequirementsArgs{
 			Requests: pulumi.StringMap{
-				"cpu":    resolveResourceValue(spec.CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
-				"memory": resolveResourceValue(spec.MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
+				"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
+				"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
 			},
 			Limits: pulumi.StringMap{
-				"cpu":    resolveResourceValue(spec.CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
-				"memory": resolveResourceValue(spec.MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
+				"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
+				"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
 			},
 		},
 		Env: buildTypedEnvList(plainEnv),

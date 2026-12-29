@@ -126,14 +126,8 @@ type SandboxPoolArgs struct {
 	MaxSandboxes int
 	// IdleTTLSecs records the idle hibernation/cleanup TTL in seconds on the SandboxTemplate (defaults to 900).
 	IdleTTLSecs int
-	// CPURequest sets the per-sandbox pod CPU request for GKE Cost Allocation (defaults to Cluster policy).
-	CPURequest string
-	// MemoryRequest sets the per-sandbox pod memory request for GKE Cost Allocation (defaults to Cluster policy).
-	MemoryRequest string
-	// CPULimit sets the per-sandbox pod CPU limit (defaults to Cluster policy).
-	CPULimit string
-	// MemoryLimit sets the per-sandbox pod memory limit (defaults to Cluster policy).
-	MemoryLimit string
+	// Resources optionally overrides per-sandbox pod CPU/memory requests and limits (defaults to Cluster policy).
+	Resources *ResourceLimits
 	// EgressAllowCIDRs overrides allowed external egress CIDRs (defaults to public internet excluding RFC1918 and 169.254.0.0/16).
 	EgressAllowCIDRs []string
 	// ExtraLabels appends additional Kubernetes labels to sandbox pool resources.
@@ -240,6 +234,9 @@ func provisionSandboxPool(
 	clusterData k8sClusterData,
 	res *SandboxPool,
 ) error {
+	if err := checkClusterProjectAllowed(meta.Project, clusterData); err != nil {
+		return err
+	}
 	prov, err := resolveClusterProvider(ctx, clusterData)
 	if err != nil {
 		return err
@@ -247,7 +244,7 @@ func provisionSandboxPool(
 	res.Provider = prov
 	nsName := core.BoundedName(meta.CanonicalName, 63)
 	res.Namespace = nsName
-	res.TemplateName = pulumi.String(meta.CanonicalName).ToStringOutput()
+	res.TemplateName = enforceRemoteClusterProjectAllowed(meta.Project, clusterData, pulumi.String(meta.CanonicalName).ToStringOutput())
 	res.RuntimeClassName = pulumi.String(spec.RuntimeClassName).ToStringOutput()
 	res.ServiceAccountName = pulumi.String(DefaultSandboxServiceAccount).ToStringOutput()
 
@@ -336,12 +333,12 @@ func createSandboxLimitRange(
 				&corev1.LimitRangeItemArgs{
 					Type: pulumi.String("Container"),
 					DefaultRequest: pulumi.StringMap{
-						"cpu":    resolveResourceValue(spec.CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
-						"memory": resolveResourceValue(spec.MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
+						"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
+						"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
 					},
 					Default: pulumi.StringMap{
-						"cpu":    resolveResourceValue(spec.CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
-						"memory": resolveResourceValue(spec.MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
+						"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
+						"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
 					},
 				},
 			},
@@ -512,12 +509,12 @@ func createSandboxTemplate(
 		"image": spec.BaseImage,
 		"resources": map[string]any{
 			"requests": map[string]any{
-				"cpu":    resolveResourceValue(spec.CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
-				"memory": resolveResourceValue(spec.MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
+				"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPURequest, clusterData.defaultCPURequest, DefaultCPURequest),
+				"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryRequest, clusterData.defaultMemoryRequest, DefaultMemoryRequest),
 			},
 			"limits": map[string]any{
-				"cpu":    resolveResourceValue(spec.CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
-				"memory": resolveResourceValue(spec.MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
+				"cpu":    resolveResourceValue(resourcesOrEmpty(spec.Resources).CPULimit, clusterData.defaultCPULimit, DefaultCPULimit),
+				"memory": resolveResourceValue(resourcesOrEmpty(spec.Resources).MemoryLimit, clusterData.defaultMemoryLimit, DefaultMemoryLimit),
 			},
 		},
 		"securityContext": map[string]any{
