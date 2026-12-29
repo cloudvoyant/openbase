@@ -108,6 +108,7 @@ Every non-account component satisfies `core.Resource` (`StatelessResource` or `S
 - [User Guide](../user-guide/index.md)
 - [Cross-Stack Lookups and Manifests](./scopes.md)
 - [Core Resources and Account Contracts](./resources.md)
+- [Resource Links and Identity Federation](./links.md)
 - [GCP Provider](./providers/gcp/index.md)
 - [Vercel Provider](./providers/vercel/index.md)
 - [Neon Provider](./providers/neon/index.md)

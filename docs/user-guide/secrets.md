@@ -48,4 +48,4 @@ Avoid exporting static GCP service-account JSON keys into Vercel or CI. Instead:
 2. Pass `Brokers: []core.IdentityBroker{gcp.LookupAccount(plat, "gcp").WIFBroker("vercel")}` and `Links: []core.Resource{api, uploads}` to `vercel.NewWebApp`.
 3. At runtime, Vercel exchanges its short-lived `x-vercel-oidc-token` through GCP Workload Identity Federation for a Google OIDC ID token with zero static secrets.
 
-See [Linking Resources](./links.md) for the complete `Links`, `LinkBindings`, and `IdentityBroker` reference.
+See [Resource Links and Identity Federation](../architecture/links.md) for the `Links`, `LinkBindings`, and `IdentityBroker` architecture.

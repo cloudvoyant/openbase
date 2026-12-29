@@ -107,4 +107,5 @@ premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 
 - [OpenBase Architecture Overview](./index.md)
 - [Core Resources and Account Contracts](./resources.md)
+- [Resource Links and Identity Federation](./links.md)
 - [User Guide](../user-guide/index.md)

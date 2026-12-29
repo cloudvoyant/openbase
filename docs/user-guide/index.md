@@ -13,7 +13,6 @@ Task-oriented guides for configuring providers, setting up OpenBase across teams
 - [Component Lookups](./component-lookups.md) — Use `LookupPlatform`, `LookupShared`, `LookupEnv`, `<pkg>.LookupAccount`, `<pkg>.LookupProject`, and `scope.Resource(...)`.
 - [Defining Stateless Resources](./stateless-resources.md) — Use built-in `core.ServiceResource` components, 3-tier `core.Visibility`, and `core.NewCustomStateless`.
 - [Defining Stateful Resources](./stateful-resources.md) — Configure unified `core.BranchConfig`, deletion protection, seeding bounds, and `core.NewCustomStateful`.
-- [Linking Resources](./links.md) — Wire IAM permissions, cross-cloud `IdentityBroker` federation, default `LinkBindings`, collision rules, and remote links.
 - [Managing Secrets](./secrets.md) — Wire explicit `Secrets` maps, GCP Secret Manager mounts, Vercel encrypted env vars, and zero-static-key OIDC/WIF federation.
 - [Testing OpenBase Components](./testing-components.md) — Write fast offline `pulumi.WithMocks` and `synthetic` tests alongside live sandbox E2E suites.
 - [Using Virtual Machines](./virtual-machines.md) — Provision stateless `gcp.NewVMTemplate` runners and stateful `gcp.NewVM` instances with declarative `mise` bootstrap and idle auto-shutdown.

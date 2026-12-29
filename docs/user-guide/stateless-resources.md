@@ -43,7 +43,7 @@ Passing upstream resources in `Links: []core.Resource{...}` wires **both** least
 - **Multiple resources of the same kind:** The first linked resource claims the canonical key (for example `DATABASE_URL`), and subsequent resources of the same kind are disambiguated automatically by normalized resource name (for example `ANALYTICS_DATABASE_URL`).
 - **Explicit caller precedence:** Any key passed in `Env` or `Secrets` always overrides the linked default (and removes any opposite-visibility entry for the same key).
 
-See [Linking Resources](./links.md) for the full `Links` guide, cross-cloud `IdentityBroker` federation, remote `ScopeRef.Resource` wiring, and collision rules.
+See [Resource Links and Identity Federation](../architecture/links.md) for the `Links`, `LinkBindings`, `IdentityBroker`, and collision-resolution architecture.
 
 ## Wrapping a custom stateless resource
 

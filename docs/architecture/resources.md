@@ -119,6 +119,7 @@ Teams can wrap any raw Pulumi resource in `core.NewCustomAccount`, `core.NewCust
 
 - [OpenBase Architecture Overview](./index.md)
 - [Cross-Stack Lookups and Manifests](./scopes.md)
+- [Resource Links and Identity Federation](./links.md)
 - [GCP Provider](./providers/gcp/index.md)
 - [Vercel Provider](./providers/vercel/index.md)
 - [Neon Provider](./providers/neon/index.md)
