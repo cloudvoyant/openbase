@@ -254,6 +254,12 @@ func TestGCPGKE(t *testing.T) {
 
 // Private helpers ------------------------------------------------------------
 
+type gatewayResponse struct {
+	StatusCode int
+	Location   string
+	Body       string
+}
+
 type gkeE2EEnv struct {
 	gcpProject      string
 	projectNum      string
@@ -876,6 +882,15 @@ func (e *gkeE2EEnv) logEvent(t *testing.T, level, msg string, fields map[string]
 	line := string(raw) + "\n"
 	appendFile(t, filepath.Join(e.outputDir, "events.log"), line)
 	appendFile(t, filepath.Join(e.outputDir, "events.pretty.log"), testutils.FormatPrettyLogChunk(line))
+}
+
+func appendFile(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	require.NoError(t, err)
+	defer func() { _ = f.Close() }()
+	_, err = f.WriteString(text)
+	require.NoError(t, err)
 }
 
 func freeLocalPortGKE(t *testing.T) int {

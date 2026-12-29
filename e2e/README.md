@@ -16,7 +16,6 @@ Top-level `e2e/` organizes OpenBase end-to-end suites by target: `e2e/components
 | `gcp_cloud_run_test.go` | `gcp`, `gcp_cloud_run` | Per-resource `gcp.CloudRunService` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `gcp_vm_test.go` | `gcp`, `gcp_vm` | Live GCE `gcp.VMTemplate` and `gcp.VM` lifecycle, bootstrap, and cleanup assertions |
 | `gcp_gke_test.go` | `gcp`, `gcp_gke` | Live zonal Spot `gcp.NewGKECluster` + `libs/components/k8s` (`public`/`internal`/`private`, Knative `0 -> 1`, keyless Workload Identity GCS, 5-case cross-project linking matrix, live gVisor `SandboxPool`, and zero-orphan `gcloud` teardown) strictly on `cloudvoyant-openbase` |
-| `k8s_kind_test.go` | `k8s`, `k8s_kind` | Live local `kind` cluster E2E (Calico CNI, Envoy Gateway edge auth, Knative Serving, 5-case cross-project linking matrix, and `SandboxPool` isolation) |
 | `neon_database_test.go` | `neon`, `neon_database` | Per-resource `neon.Database` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `kinde_oidc_app_test.go` | `kinde`, `kinde_oidc_app` | Per-resource `kinde.OidcApp` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `vercel_webapp_test.go` | `vercel`, `vercel_webapp` | Per-resource `vercel.WebApp` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
