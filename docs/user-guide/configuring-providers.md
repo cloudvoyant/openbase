@@ -122,7 +122,7 @@ Register one shared cluster or multiple named clusters (`"k8s-nonprod"`, `"k8s-p
 k8sCluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 	Org:        "acme",
 	Kubeconfig: cfg.RequireSecret("k8sKubeconfig"),
-	BaseDomain: pulumi.String("gcp.acme.io"),
+	BaseDomain: pulumi.String("k8s.acme.io"),
 	InternalAuth: &k8s.AuthConfig{
 		OIDC: &k8s.OIDCAuthConfig{
 			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),

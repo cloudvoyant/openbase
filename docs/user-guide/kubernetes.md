@@ -32,7 +32,7 @@ Register your cluster once in `infra/platform/main.go`. `k8s.NewCluster` configu
 cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 	Org:        "cloudvoyant",
 	Kubeconfig: cfg.RequireSecret("kubeconfig"),
-	BaseDomain: pulumi.String("gcp.cloudvoyant.io"),
+	BaseDomain: pulumi.String("k8s.cloudvoyant.io"),
 	Gateway: &k8s.GatewayConfig{
 		TLSClusterIssuer: "letsencrypt-dns",
 	},
@@ -41,8 +41,8 @@ cluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 			IssuerURL:    pulumi.String(cfg.Require("staffOidcIssuerUrl")),
 			ClientID:     pulumi.String(cfg.Require("staffOidcClientId")),
 			ClientSecret: cfg.RequireSecret("staffOidcClientSecret"),
-			RedirectURL:  pulumi.String("https://auth.gcp.cloudvoyant.io/oauth2/callback"),
-			CookieDomain: pulumi.String("gcp.cloudvoyant.io"),
+			RedirectURL:  pulumi.String("https://auth.k8s.cloudvoyant.io/oauth2/callback"),
+			CookieDomain: pulumi.String("k8s.cloudvoyant.io"),
 		},
 		Bypass: &k8s.BypassAuthConfig{
 			HeaderName: "x-openbase-protection-bypass",
@@ -122,21 +122,23 @@ When Gateway auth is active, OpenBase emits ordered `HTTPRoute` rules targeting 
 
 ### One-time cluster DNS setup
 
-`k8s.NewCluster` creates `PublicGateway`, which causes Envoy Gateway to provision a Kubernetes `LoadBalancer` Service with an external IP. Point a wildcard DNS `A` record for `*.<BaseDomain>` (for example `*.gcp.cloudvoyant.io`, plus any fixed `OIDC.RedirectURL` host such as `auth.gcp.cloudvoyant.io`) at that Gateway IP. When `Gateway.TLSClusterIssuer` or `Gateway.TLSSecretName` is set, HTTPS is terminated automatically for every service hostname.
+`k8s.NewCluster` creates `PublicGateway`, which causes Envoy Gateway to provision a Kubernetes `LoadBalancer` Service with an external IP. Point a wildcard DNS `A` record for `*.<BaseDomain>` (for example `*.k8s.cloudvoyant.io`, plus any fixed `OIDC.RedirectURL` host such as `auth.k8s.cloudvoyant.io`) at that Gateway IP. When `Gateway.TLSClusterIssuer` or `Gateway.TLSSecretName` is set, HTTPS is terminated automatically for every service hostname.
+
+> **Coexisting with Cloud Run:** If you also run `gcp.CloudLoadBalancer` on a wildcard domain such as `*.gcp.cloudvoyant.io`, use a separate wildcard subdomain for Kubernetes (`k8s.cloudvoyant.io`) so the two Load Balancers do not collide. If you fully replace Cloud Run with Kubernetes, you can repoint the existing wildcard record to `PublicGateway` instead.
 
 ### Direct requests by `Visibility`
 
 ```bash
 # Public service (dev/stage/prod)
-curl https://difflab-io-dev.gcp.cloudvoyant.io/healthz
+curl https://difflab-io-dev.k8s.cloudvoyant.io/healthz
 
 # Protected preview-* or internal service (CI / scripts using platform protectionBypassSecret)
 curl -H "x-openbase-protection-bypass: $OPENBASE_BYPASS_SECRET" \
-  https://difflab-io-pr-42.gcp.cloudvoyant.io/
+  https://difflab-io-pr-42.k8s.cloudvoyant.io/
 
 # Authenticated public API or gRPC (h2c) service (Bearer JWT from Kinde or M2M issuer)
 curl --http2 -H "Authorization: Bearer $ACCESS_TOKEN" \
-  https://difflab-io-grpc-api-dev.gcp.cloudvoyant.io/
+  https://difflab-io-grpc-api-dev.k8s.cloudvoyant.io/
 
 # Private service (local debugging only — unreachable from external Gateways)
 kubectl port-forward -n difflab-io-dev svc/private-api 8080:80
