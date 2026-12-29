@@ -428,11 +428,11 @@ spec:
 `)
 	localGwSvc := h.waitEnvoyProxyService(t, "knative-serving", "knative-local-gateway")
 	h.Kubectl(t, "rollout", "status", "deployment/webhook", "-n", "knative-serving", "--timeout=240s")
-	h.Kubectl(t, "patch", "configmap/config-network", "-n", "knative-serving", "--type=merge",
+	h.kubectlRetry(t, 90*time.Second, "patch", "configmap/config-network", "-n", "knative-serving", "--type=merge",
 		"-p", `{"data":{"ingress-class":"gateway-api.ingress.networking.knative.dev"}}`)
 	gwPatch := fmt.Sprintf(`{"data":{"local-gateways":"- class: eg\n  gateway: knative-serving/knative-local-gateway\n  service: envoy-gateway-system/%s\n"}}`, localGwSvc)
-	h.Kubectl(t, "patch", "configmap/config-gateway", "-n", "knative-serving", "--type=merge", "-p", gwPatch)
-	h.Kubectl(t, "patch", "configmap/config-defaults", "-n", "knative-serving", "--type=merge",
+	h.kubectlRetry(t, 90*time.Second, "patch", "configmap/config-gateway", "-n", "knative-serving", "--type=merge", "-p", gwPatch)
+	h.kubectlRetry(t, 90*time.Second, "patch", "configmap/config-defaults", "-n", "knative-serving", "--type=merge",
 		"-p", `{"data":{"max-revision-timeout-seconds":"3600","revision-timeout-seconds":"300"}}`)
 	h.Kubectl(t, "rollout", "status", "deployment/controller", "-n", "knative-serving", "--timeout=240s")
 	h.Kubectl(t, "rollout", "status", "deployment/activator", "-n", "knative-serving", "--timeout=240s")
@@ -632,6 +632,25 @@ func (h *KindHarness) singleGatewayAttempt(
 		Body:       string(body),
 		Proto:      resp.Proto,
 	}, true
+}
+
+func (h *KindHarness) kubectlRetry(t *testing.T, timeout time.Duration, args ...string) string {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var out string
+	var err error
+	for {
+		out, err = h.KubectlCombined(args...)
+		if err == nil {
+			return out
+		}
+		if time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(2 * time.Second)
+	}
+	require.NoError(t, err, "kubectl %v failed after %s:\n%s", args, timeout, out)
+	return ""
 }
 
 func (h *KindHarness) runRaw(name string, args ...string) (string, error) {
