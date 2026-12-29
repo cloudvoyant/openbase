@@ -4,6 +4,7 @@ package k8s
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -304,6 +305,140 @@ const (
 	agentSandboxInstallURL = "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/v1.0.15/sandbox-with-extensions.yaml"
 )
 
+// resourceDecl declares one conditional sub-resource inside a component's provisioning table.
+type resourceDecl struct {
+	when  bool
+	build func() error
+}
+
+func applyDecls(decls ...resourceDecl) error {
+	for _, d := range decls {
+		if !d.when {
+			continue
+		}
+		if err := d.build(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// k8sBuilder captures shared Pulumi context, parent, provider, namespace, and labels for declarative resource tables.
+type k8sBuilder struct {
+	ctx       *pulumi.Context
+	parent    pulumi.Resource
+	provider  *kubernetes.Provider
+	namespace string
+	labels    pulumi.StringMap
+}
+
+func (b k8sBuilder) opts(deps ...pulumi.Resource) []pulumi.ResourceOption {
+	var filtered []pulumi.Resource
+	for _, d := range deps {
+		if d == nil {
+			continue
+		}
+		if rv := reflect.ValueOf(d); rv.Kind() == reflect.Pointer && rv.IsNil() {
+			continue
+		}
+		filtered = append(filtered, d)
+	}
+	out := []pulumi.ResourceOption{pulumi.Provider(b.provider)}
+	if b.parent != nil {
+		out = append(out, pulumi.Parent(b.parent))
+	}
+	if len(filtered) > 0 {
+		out = append(out, pulumi.DependsOn(filtered))
+	}
+	return out
+}
+
+type crdSpec struct {
+	logicalName string
+	apiVersion  string
+	kind        string
+	name        pulumi.StringInput
+	labels      pulumi.StringMap
+	annotations pulumi.StringMap
+	spec        any
+	deps        []pulumi.Resource
+	into        **apiextensions.CustomResource
+}
+
+func (b k8sBuilder) crd(c crdSpec) error {
+	labels := c.labels
+	if labels == nil {
+		labels = b.labels
+	}
+	cr, err := apiextensions.NewCustomResource(b.ctx, c.logicalName, &apiextensions.CustomResourceArgs{
+		ApiVersion:  pulumi.String(c.apiVersion),
+		Kind:        pulumi.String(c.kind),
+		Metadata:    &metav1.ObjectMetaArgs{Name: c.name, Namespace: pulumi.String(b.namespace), Labels: labels, Annotations: c.annotations},
+		OtherFields: kubernetes.UntypedArgs{"spec": c.spec},
+	}, b.opts(c.deps...)...)
+	if err != nil {
+		return err
+	}
+	if c.into != nil {
+		*c.into = cr
+	}
+	return nil
+}
+
+func (b k8sBuilder) namespaceObj(logicalName string, protect bool, into **corev1.Namespace, deps ...pulumi.Resource) error {
+	opts := b.opts(deps...)
+	if protect {
+		opts = append(opts, pulumi.Protect(true))
+	}
+	ns, err := corev1.NewNamespace(b.ctx, logicalName, &corev1.NamespaceArgs{
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(b.namespace), Labels: b.labels},
+	}, opts...)
+	if err != nil {
+		return err
+	}
+	if into != nil {
+		*into = ns
+	}
+	return nil
+}
+
+func (b k8sBuilder) limitRange(logicalName, lrName string, r resolvedResources, into **corev1.LimitRange, deps ...pulumi.Resource) error {
+	lr, err := corev1.NewLimitRange(b.ctx, logicalName, &corev1.LimitRangeArgs{
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(lrName), Namespace: pulumi.String(b.namespace), Labels: b.labels},
+		Spec: &corev1.LimitRangeSpecArgs{
+			Limits: corev1.LimitRangeItemArray{
+				&corev1.LimitRangeItemArgs{
+					Type:           pulumi.String("Container"),
+					DefaultRequest: pulumi.StringMap{"cpu": r.cpuReq, "memory": r.memReq},
+					Default:        pulumi.StringMap{"cpu": r.cpuLim, "memory": r.memLim},
+				},
+			},
+		},
+	}, b.opts(deps...)...)
+	if err != nil {
+		return err
+	}
+	if into != nil {
+		*into = lr
+	}
+	return nil
+}
+
+func (b k8sBuilder) secret(logicalName, secName string, data pulumi.StringMap, into **corev1.Secret, deps ...pulumi.Resource) error {
+	sec, err := corev1.NewSecret(b.ctx, logicalName, &corev1.SecretArgs{
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(secName), Namespace: pulumi.String(b.namespace), Labels: b.labels},
+		Type:       pulumi.String("Opaque"),
+		StringData: data,
+	}, b.opts(deps...)...)
+	if err != nil {
+		return err
+	}
+	if into != nil {
+		*into = sec
+	}
+	return nil
+}
+
 type k8sClusterData struct {
 	local                *Cluster
 	providerKey          string
@@ -490,7 +625,54 @@ func ensureStackNamespace(
 	}
 	memoMu.Unlock()
 
-	state, err := createStackNamespace(ctx, provider, data, meta, nsName, extraLabels)
+	state := &stackNamespaceState{Name: nsName, ServiceAccountName: "openbase-workload"}
+	b := k8sBuilder{ctx: ctx, provider: provider, namespace: nsName, labels: canonicalK8sLabels(meta, extraLabels)}
+	var role *rbacv1.Role
+	err := applyDecls(
+		// 1. Stack-root Namespace (<project>-<env>, protected on persistent tiers).
+		resourceDecl{when: true, build: func() error {
+			return b.namespaceObj("k8s-ns-"+nsName, meta.Environment.IsProtected(), &state.Namespace)
+		}},
+		// 2. Stack-root LimitRange enforcing cluster default CPU/memory requests and limits.
+		resourceDecl{when: true, build: func() error {
+			return b.limitRange("k8s-lr-"+nsName, "openbase-defaults", resolveContainerResources(nil, data), &state.LimitRange, state.Namespace)
+		}},
+		// 3. Baseline non-privileged ServiceAccount (automountServiceAccountToken disabled).
+		resourceDecl{when: true, build: func() error {
+			sa, err := corev1.NewServiceAccount(ctx, "k8s-sa-"+nsName, &corev1.ServiceAccountArgs{
+				Metadata:                     &metav1.ObjectMetaArgs{Name: pulumi.String(state.ServiceAccountName), Namespace: pulumi.String(nsName), Labels: b.labels},
+				AutomountServiceAccountToken: pulumi.Bool(false),
+			}, b.opts(state.Namespace)...)
+			state.ServiceAccount = sa
+			return err
+		}},
+		// 4. Baseline Role granting read-only ConfigMap access inside this namespace.
+		resourceDecl{when: true, build: func() error {
+			var err error
+			role, err = rbacv1.NewRole(ctx, "k8s-role-"+nsName, &rbacv1.RoleArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-role"), Namespace: pulumi.String(nsName), Labels: b.labels},
+				Rules: rbacv1.PolicyRuleArray{
+					&rbacv1.PolicyRuleArgs{
+						ApiGroups: pulumi.ToStringArray([]string{""}),
+						Resources: pulumi.ToStringArray([]string{"configmaps"}),
+						Verbs:     pulumi.ToStringArray([]string{"get", "list", "watch"}),
+					},
+				},
+			}, b.opts(state.Namespace)...)
+			return err
+		}},
+		// 5. RoleBinding attaching baseline Role to baseline ServiceAccount.
+		resourceDecl{when: true, build: func() error {
+			_, err := rbacv1.NewRoleBinding(ctx, "k8s-rb-"+nsName, &rbacv1.RoleBindingArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-binding"), Namespace: pulumi.String(nsName), Labels: b.labels},
+				RoleRef:  &rbacv1.RoleRefArgs{ApiGroup: pulumi.String("rbac.authorization.k8s.io"), Kind: pulumi.String("Role"), Name: role.Metadata.Name().Elem()},
+				Subjects: rbacv1.SubjectArray{
+					&rbacv1.SubjectArgs{Kind: pulumi.String("ServiceAccount"), Name: state.ServiceAccount.Metadata.Name().Elem(), Namespace: pulumi.String(nsName)},
+				},
+			}, b.opts(state.ServiceAccount, role)...)
+			return err
+		}},
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -498,84 +680,6 @@ func ensureStackNamespace(
 	memoNamespaces[ctx][memoKey] = state
 	memoMu.Unlock()
 	return state, nil
-}
-
-func createStackNamespace(
-	ctx *pulumi.Context,
-	provider *kubernetes.Provider,
-	data k8sClusterData,
-	meta core.ResourceMeta,
-	nsName string,
-	extraLabels map[string]string,
-) (*stackNamespaceState, error) {
-	labels := canonicalK8sLabels(meta, extraLabels)
-	nsOpts := []pulumi.ResourceOption{pulumi.Provider(provider)}
-	if meta.Environment.IsProtected() {
-		nsOpts = append(nsOpts, pulumi.Protect(true))
-	}
-	ns, err := corev1.NewNamespace(ctx, "k8s-ns-"+nsName, &corev1.NamespaceArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(nsName), Labels: labels},
-	}, nsOpts...)
-	if err != nil {
-		return nil, err
-	}
-	nsDep := pulumi.DependsOn([]pulumi.Resource{ns})
-	lr, err := corev1.NewLimitRange(ctx, "k8s-lr-"+nsName, &corev1.LimitRangeArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-defaults"), Namespace: ns.Metadata.Name(), Labels: labels},
-		Spec: &corev1.LimitRangeSpecArgs{
-			Limits: corev1.LimitRangeItemArray{
-				&corev1.LimitRangeItemArgs{
-					Type: pulumi.String("Container"),
-					DefaultRequest: pulumi.StringMap{
-						"cpu":    goutils.NonEmptyStringOutput(data.defaultCPURequest, DefaultCPURequest),
-						"memory": goutils.NonEmptyStringOutput(data.defaultMemoryRequest, DefaultMemoryRequest),
-					},
-					Default: pulumi.StringMap{
-						"cpu":    goutils.NonEmptyStringOutput(data.defaultCPULimit, DefaultCPULimit),
-						"memory": goutils.NonEmptyStringOutput(data.defaultMemoryLimit, DefaultMemoryLimit),
-					},
-				},
-			},
-		},
-	}, pulumi.Provider(provider), nsDep)
-	if err != nil {
-		return nil, err
-	}
-	sa, err := corev1.NewServiceAccount(ctx, "k8s-sa-"+nsName, &corev1.ServiceAccountArgs{
-		Metadata:                     &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload"), Namespace: ns.Metadata.Name(), Labels: labels},
-		AutomountServiceAccountToken: pulumi.Bool(false),
-	}, pulumi.Provider(provider), nsDep)
-	if err != nil {
-		return nil, err
-	}
-	role, err := rbacv1.NewRole(ctx, "k8s-role-"+nsName, &rbacv1.RoleArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-role"), Namespace: ns.Metadata.Name(), Labels: labels},
-		Rules: rbacv1.PolicyRuleArray{
-			&rbacv1.PolicyRuleArgs{
-				ApiGroups: pulumi.ToStringArray([]string{""}),
-				Resources: pulumi.ToStringArray([]string{"configmaps"}),
-				Verbs:     pulumi.ToStringArray([]string{"get", "list", "watch"}),
-			},
-		},
-	}, pulumi.Provider(provider), nsDep)
-	if err != nil {
-		return nil, err
-	}
-	_, err = rbacv1.NewRoleBinding(ctx, "k8s-rb-"+nsName, &rbacv1.RoleBindingArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-binding"), Namespace: ns.Metadata.Name(), Labels: labels},
-		RoleRef: &rbacv1.RoleRefArgs{
-			ApiGroup: pulumi.String("rbac.authorization.k8s.io"),
-			Kind:     pulumi.String("Role"),
-			Name:     role.Metadata.Name().Elem(),
-		},
-		Subjects: rbacv1.SubjectArray{
-			&rbacv1.SubjectArgs{Kind: pulumi.String("ServiceAccount"), Name: sa.Metadata.Name().Elem(), Namespace: ns.Metadata.Name()},
-		},
-	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{sa, role}))
-	if err != nil {
-		return nil, err
-	}
-	return &stackNamespaceState{Namespace: ns, LimitRange: lr, ServiceAccount: sa, Name: nsName, ServiceAccountName: "openbase-workload"}, nil
 }
 
 func provisionCluster(ctx *pulumi.Context, name string, info core.AccountInfo, spec ClusterArgs, res *Cluster) error {
@@ -592,22 +696,79 @@ func provisionCluster(ctx *pulumi.Context, name string, info core.AccountInfo, s
 		return err
 	}
 
-	provArgs := &kubernetes.ProviderArgs{Kubeconfig: spec.Kubeconfig}
-	if spec.Context != "" {
-		provArgs.Context = pulumi.String(spec.Context)
+	gwNS := goutils.DefaultString(gw.Namespace, DefaultGatewayNamespace)
+	gwClass := goutils.DefaultString(gw.ClassName, DefaultGatewayClassName)
+	pubGWName := core.BoundedName(name+"-public", 63)
+	intGWName := core.BoundedName(name+"-internal", 63)
+	res.PublicGatewayName = pulumi.String(pubGWName).ToStringOutput()
+	res.data.internalGatewayName = res.PublicGatewayName
+	if gw.InternalClassName != "" {
+		res.data.internalGatewayName = pulumi.String(intGWName).ToStringOutput()
 	}
-	prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	res.Provider = prov
+	labels := core.GCPAccountLabels(info, spec.ExtraLabels)
+	labels["app.kubernetes.io/managed-by"] = pulumi.String("openbase")
 
-	if spec.InstallAddons {
-		if err := installClusterAddons(ctx, name, gw, prov, res); err != nil {
+	b := k8sBuilder{ctx: ctx, parent: res, namespace: gwNS, labels: labels}
+	return applyDecls(
+		// 1. Pulumi Kubernetes Provider targeting this cluster's kubeconfig/context.
+		resourceDecl{when: true, build: func() error {
+			provArgs := &kubernetes.ProviderArgs{Kubeconfig: spec.Kubeconfig}
+			if spec.Context != "" {
+				provArgs.Context = pulumi.String(spec.Context)
+			}
+			prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, pulumi.Parent(res))
+			res.Provider, b.provider = prov, prov
 			return err
-		}
-	}
-	return createClusterGateways(ctx, name, info, spec, gw, prov, res)
+		}},
+		// 2. Optional pinned Apache-2.0 cluster controllers (Envoy Gateway, cert-manager, Knative, agent-sandbox).
+		resourceDecl{when: spec.InstallAddons, build: func() error {
+			return installClusterAddons(ctx, name, gw, b.provider, res)
+		}},
+		// 3. Gateway Namespace hosting PublicGateway, optional InternalGateway, and wildcard TLS Secrets.
+		resourceDecl{when: true, build: func() error {
+			return b.namespaceObj(name+"-gw-ns", false, &res.GatewayNamespaceResource, res.AddonResources...)
+		}},
+		// 4. Optional cert-manager wildcard Certificate when TLSClusterIssuer is set.
+		resourceDecl{when: gw.TLSClusterIssuer != "" && spec.BaseDomain != nil && gw.TLSSecretName == nil, build: func() error {
+			return b.crd(crdSpec{
+				logicalName: name + "-wildcard-cert",
+				apiVersion:  "cert-manager.io/v1",
+				kind:        "Certificate",
+				name:        res.data.tlsSecretName,
+				spec: map[string]any{
+					"secretName": res.data.tlsSecretName,
+					"issuerRef":  map[string]any{"name": gw.TLSClusterIssuer, "kind": "ClusterIssuer"},
+					"dnsNames":   pulumi.StringArray{pulumi.Sprintf("*.%s", res.BaseDomain)},
+				},
+				deps: []pulumi.Resource{res.GatewayNamespaceResource},
+				into: &res.WildcardCertificate,
+			})
+		}},
+		// 5. PublicGateway (Gateway API v1) handling external HTTP/HTTPS routes.
+		resourceDecl{when: true, build: func() error {
+			return b.crd(crdSpec{
+				logicalName: name + "-public-gw",
+				apiVersion:  "gateway.networking.k8s.io/v1",
+				kind:        "Gateway",
+				name:        pulumi.String(pubGWName),
+				spec:        buildGatewaySpec(gwClass, res.BaseDomain, res.data.tlsSecretName),
+				deps:        []pulumi.Resource{res.GatewayNamespaceResource},
+				into:        &res.PublicGateway,
+			})
+		}},
+		// 6. Optional separate InternalGateway when InternalClassName is set.
+		resourceDecl{when: gw.InternalClassName != "", build: func() error {
+			return b.crd(crdSpec{
+				logicalName: name + "-internal-gw",
+				apiVersion:  "gateway.networking.k8s.io/v1",
+				kind:        "Gateway",
+				name:        pulumi.String(intGWName),
+				spec:        buildGatewaySpec(gw.InternalClassName, res.data.internalBaseDomain, res.data.tlsSecretName),
+				deps:        []pulumi.Resource{res.GatewayNamespaceResource},
+				into:        &res.InternalGateway,
+			})
+		}},
+	)
 }
 
 func initClusterFields(info core.AccountInfo, spec ClusterArgs, gw GatewayConfig, limits ResourceLimits, res *Cluster) {
@@ -721,78 +882,7 @@ func installClusterAddons(ctx *pulumi.Context, name string, gw GatewayConfig, pr
 	return nil
 }
 
-func createClusterGateways(
-	ctx *pulumi.Context,
-	name string,
-	info core.AccountInfo,
-	spec ClusterArgs,
-	gw GatewayConfig,
-	prov *kubernetes.Provider,
-	res *Cluster,
-) error {
-	gwNS := goutils.DefaultString(gw.Namespace, DefaultGatewayNamespace)
-	gwClass := goutils.DefaultString(gw.ClassName, DefaultGatewayClassName)
-	labels := core.GCPAccountLabels(info, spec.ExtraLabels)
-	labels["app.kubernetes.io/managed-by"] = pulumi.String("openbase")
-
-	ns, err := corev1.NewNamespace(ctx, name+"-gw-ns", &corev1.NamespaceArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(gwNS), Labels: labels},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(res.AddonResources))
-	if err != nil {
-		return err
-	}
-	res.GatewayNamespaceResource = ns
-
-	if gw.TLSClusterIssuer != "" && spec.BaseDomain != nil && gw.TLSSecretName == nil {
-		cert, err := apiextensions.NewCustomResource(ctx, name+"-wildcard-cert", &apiextensions.CustomResourceArgs{
-			ApiVersion: pulumi.String("cert-manager.io/v1"),
-			Kind:       pulumi.String("Certificate"),
-			Metadata:   &metav1.ObjectMetaArgs{Name: res.data.tlsSecretName, Namespace: pulumi.String(gwNS), Labels: labels},
-			OtherFields: kubernetes.UntypedArgs{
-				"spec": map[string]any{
-					"secretName": res.data.tlsSecretName,
-					"issuerRef":  map[string]any{"name": gw.TLSClusterIssuer, "kind": "ClusterIssuer"},
-					"dnsNames":   pulumi.StringArray{pulumi.Sprintf("*.%s", res.BaseDomain)},
-				},
-			},
-		}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
-		if err != nil {
-			return err
-		}
-		res.WildcardCertificate = cert
-	}
-
-	pubGWName := core.BoundedName(name+"-public", 63)
-	pubGW, err := newGatewayCR(ctx, name+"-public-gw", pubGWName, gwNS, gwClass, labels, res.BaseDomain, res.data.tlsSecretName, prov, ns, res)
-	if err != nil {
-		return err
-	}
-	res.PublicGateway = pubGW
-	res.PublicGatewayName = pulumi.String(pubGWName).ToStringOutput()
-
-	if gw.InternalClassName == "" {
-		res.data.internalGatewayName = res.PublicGatewayName
-		return nil
-	}
-	intGWName := core.BoundedName(name+"-internal", 63)
-	intGW, err := newGatewayCR(ctx, name+"-internal-gw", intGWName, gwNS, gw.InternalClassName, labels, res.data.internalBaseDomain, res.data.tlsSecretName, prov, ns, res)
-	if err != nil {
-		return err
-	}
-	res.InternalGateway = intGW
-	res.data.internalGatewayName = pulumi.String(intGWName).ToStringOutput()
-	return nil
-}
-
-func newGatewayCR(
-	ctx *pulumi.Context,
-	logicalName, gwName, gwNS, gwClass string,
-	labels pulumi.StringMap,
-	baseDomain, tlsSecretName pulumi.StringOutput,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	parent pulumi.Resource,
-) (*apiextensions.CustomResource, error) {
+func buildGatewaySpec(gwClass string, baseDomain, tlsSecretName pulumi.StringOutput) map[string]any {
 	listeners := pulumi.All(baseDomain, tlsSecretName).ApplyT(func(vs []any) []map[string]any {
 		domain, _ := vs[0].(string)
 		tlsSecret, _ := vs[1].(string)
@@ -814,12 +904,7 @@ func newGatewayCR(
 		}
 		return out
 	})
-	return apiextensions.NewCustomResource(ctx, logicalName, &apiextensions.CustomResourceArgs{
-		ApiVersion:  pulumi.String("gateway.networking.k8s.io/v1"),
-		Kind:        pulumi.String("Gateway"),
-		Metadata:    &metav1.ObjectMetaArgs{Name: pulumi.String(gwName), Namespace: pulumi.String(gwNS), Labels: labels},
-		OtherFields: kubernetes.UntypedArgs{"spec": map[string]any{"gatewayClassName": gwClass, "listeners": listeners}},
-	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
+	return map[string]any{"gatewayClassName": gwClass, "listeners": listeners}
 }
 
 func buildClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {

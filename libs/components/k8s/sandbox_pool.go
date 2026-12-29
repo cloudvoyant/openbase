@@ -237,110 +237,96 @@ func provisionSandboxPool(
 
 	labels := canonicalK8sLabels(meta, spec.ExtraLabels)
 	labels["openbase-sandbox-pool"] = pulumi.String(core.BoundedName(name, 63))
-
-	ns, err := corev1.NewNamespace(ctx, name+"-ns", &corev1.NamespaceArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(nsName), Labels: labels},
-	}, pulumi.Parent(res), pulumi.Provider(prov))
-	if err != nil {
-		return err
-	}
-	res.NamespaceResource = ns
-	nsDep := pulumi.DependsOn([]pulumi.Resource{ns})
-
+	b := k8sBuilder{ctx: ctx, parent: res, provider: prov, namespace: nsName, labels: labels}
 	r := resolveContainerResources(spec.Resources, clusterData)
-	lr, err := corev1.NewLimitRange(ctx, name+"-lr", &corev1.LimitRangeArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-defaults"), Namespace: pulumi.String(nsName), Labels: labels},
-		Spec: &corev1.LimitRangeSpecArgs{
-			Limits: corev1.LimitRangeItemArray{
-				&corev1.LimitRangeItemArgs{
-					Type:           pulumi.String("Container"),
-					DefaultRequest: pulumi.StringMap{"cpu": r.cpuReq, "memory": r.memReq},
-					Default:        pulumi.StringMap{"cpu": r.cpuLim, "memory": r.memLim},
+
+	return applyDecls(
+		// 1. Isolated sandbox Namespace (<project>-<env>-<name>).
+		resourceDecl{when: true, build: func() error {
+			return b.namespaceObj(name+"-ns", false, &res.NamespaceResource)
+		}},
+		// 2. LimitRange enforcing default sandbox CPU/memory requests and limits.
+		resourceDecl{when: true, build: func() error {
+			return b.limitRange(name+"-lr", "sandbox-defaults", r, &res.LimitRange, res.NamespaceResource)
+		}},
+		// 3. ResourceQuota capping concurrent pods at MaxSandboxes.
+		resourceDecl{when: true, build: func() error {
+			q, err := corev1.NewResourceQuota(ctx, name+"-quota", &corev1.ResourceQuotaArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-quota"), Namespace: pulumi.String(nsName), Labels: labels},
+				Spec:     &corev1.ResourceQuotaSpecArgs{Hard: pulumi.StringMap{"pods": pulumi.String(strconv.Itoa(spec.MaxSandboxes))}},
+			}, b.opts(res.NamespaceResource)...)
+			res.ResourceQuota = q
+			return err
+		}},
+		// 4. Least-privilege ServiceAccount (automountServiceAccountToken disabled).
+		resourceDecl{when: true, build: func() error {
+			sa, err := corev1.NewServiceAccount(ctx, name+"-sa", &corev1.ServiceAccountArgs{
+				Metadata:                     &metav1.ObjectMetaArgs{Name: pulumi.String(DefaultSandboxServiceAccount), Namespace: pulumi.String(nsName), Labels: labels},
+				AutomountServiceAccountToken: pulumi.Bool(false),
+			}, b.opts(res.NamespaceResource)...)
+			res.ServiceAccount = sa
+			return err
+		}},
+		// 5. Least-privilege Role (read-only events in this namespace; zero secret access).
+		resourceDecl{when: true, build: func() error {
+			role, err := rbacv1.NewRole(ctx, name+"-role", &rbacv1.RoleArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-runner-role"), Namespace: pulumi.String(nsName), Labels: labels},
+				Rules: rbacv1.PolicyRuleArray{
+					&rbacv1.PolicyRuleArgs{
+						ApiGroups: pulumi.ToStringArray([]string{""}),
+						Resources: pulumi.ToStringArray([]string{"events"}),
+						Verbs:     pulumi.ToStringArray([]string{"get", "list"}),
+					},
 				},
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), nsDep)
-	if err != nil {
-		return err
-	}
-	res.LimitRange = lr
-
-	quota, err := corev1.NewResourceQuota(ctx, name+"-quota", &corev1.ResourceQuotaArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-quota"), Namespace: pulumi.String(nsName), Labels: labels},
-		Spec:     &corev1.ResourceQuotaSpecArgs{Hard: pulumi.StringMap{"pods": pulumi.String(strconv.Itoa(spec.MaxSandboxes))}},
-	}, pulumi.Parent(res), pulumi.Provider(prov), nsDep)
-	if err != nil {
-		return err
-	}
-	res.ResourceQuota = quota
-
-	if err := createSandboxRBAC(ctx, name, nsName, labels, prov, ns, res); err != nil {
-		return err
-	}
-	np, err := createSandboxNetworkPolicy(ctx, name, nsName, spec, labels, prov, ns, res)
-	if err != nil {
-		return err
-	}
-	res.NetworkPolicy = np
-	return createSandboxTemplate(ctx, name, meta, nsName, spec, r, labels, prov, ns, res)
+			}, b.opts(res.NamespaceResource)...)
+			res.Role = role
+			return err
+		}},
+		// 6. RoleBinding attaching Role to sandbox-runner ServiceAccount.
+		resourceDecl{when: true, build: func() error {
+			rb, err := rbacv1.NewRoleBinding(ctx, name+"-rb", &rbacv1.RoleBindingArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-runner-binding"), Namespace: pulumi.String(nsName), Labels: labels},
+				RoleRef:  &rbacv1.RoleRefArgs{ApiGroup: pulumi.String("rbac.authorization.k8s.io"), Kind: pulumi.String("Role"), Name: res.Role.Metadata.Name().Elem()},
+				Subjects: rbacv1.SubjectArray{&rbacv1.SubjectArgs{Kind: pulumi.String("ServiceAccount"), Name: res.ServiceAccount.Metadata.Name().Elem(), Namespace: pulumi.String(nsName)}},
+			}, b.opts(res.ServiceAccount, res.Role)...)
+			res.RoleBinding = rb
+			return err
+		}},
+		// 7. NetworkPolicy denying all ingress and blocking cloud metadata + internal CIDRs on egress.
+		resourceDecl{when: true, build: func() error {
+			np, err := networkingv1.NewNetworkPolicy(ctx, name+"-netpol", &networkingv1.NetworkPolicyArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-isolation"), Namespace: pulumi.String(nsName), Labels: labels},
+				Spec: &networkingv1.NetworkPolicySpecArgs{
+					PodSelector: &metav1.LabelSelectorArgs{},
+					PolicyTypes: pulumi.ToStringArray([]string{"Ingress", "Egress"}),
+					Ingress:     networkingv1.NetworkPolicyIngressRuleArray{},
+					Egress:      buildSandboxEgressRules(spec.EgressAllowCIDRs),
+				},
+			}, b.opts(res.NamespaceResource)...)
+			res.NetworkPolicy = np
+			return err
+		}},
+		// 8. agent-sandbox SandboxTemplate (extensions.agents.x-k8s.io/v1beta1).
+		resourceDecl{when: true, build: func() error {
+			return b.crd(crdSpec{
+				logicalName: name + "-template",
+				apiVersion:  "extensions.agents.x-k8s.io/v1beta1",
+				kind:        "SandboxTemplate",
+				name:        pulumi.String(meta.CanonicalName),
+				annotations: pulumi.StringMap{
+					"openbase.io/idle-ttl-secs": pulumi.String(strconv.Itoa(spec.IdleTTLSecs)),
+					"openbase.io/max-sandboxes": pulumi.String(strconv.Itoa(spec.MaxSandboxes)),
+				},
+				spec: buildSandboxTemplateSpec(spec, r, labels),
+				deps: []pulumi.Resource{res.NamespaceResource, res.ServiceAccount, res.NetworkPolicy},
+				into: &res.SandboxTemplate,
+			})
+		}},
+	)
 }
 
-func createSandboxRBAC(
-	ctx *pulumi.Context,
-	name, nsName string,
-	labels pulumi.StringMap,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	res *SandboxPool,
-) error {
-	nsDep := pulumi.DependsOn([]pulumi.Resource{ns})
-	sa, err := corev1.NewServiceAccount(ctx, name+"-sa", &corev1.ServiceAccountArgs{
-		Metadata:                     &metav1.ObjectMetaArgs{Name: pulumi.String(DefaultSandboxServiceAccount), Namespace: pulumi.String(nsName), Labels: labels},
-		AutomountServiceAccountToken: pulumi.Bool(false),
-	}, pulumi.Parent(res), pulumi.Provider(prov), nsDep)
-	if err != nil {
-		return err
-	}
-	res.ServiceAccount = sa
-
-	// Least-privilege Role: read-only events inside this sandbox namespace only; zero access to secrets or other namespaces.
-	role, err := rbacv1.NewRole(ctx, name+"-role", &rbacv1.RoleArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-runner-role"), Namespace: pulumi.String(nsName), Labels: labels},
-		Rules: rbacv1.PolicyRuleArray{
-			&rbacv1.PolicyRuleArgs{
-				ApiGroups: pulumi.ToStringArray([]string{""}),
-				Resources: pulumi.ToStringArray([]string{"events"}),
-				Verbs:     pulumi.ToStringArray([]string{"get", "list"}),
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), nsDep)
-	if err != nil {
-		return err
-	}
-	res.Role = role
-
-	rb, err := rbacv1.NewRoleBinding(ctx, name+"-rb", &rbacv1.RoleBindingArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-runner-binding"), Namespace: pulumi.String(nsName), Labels: labels},
-		RoleRef:  &rbacv1.RoleRefArgs{ApiGroup: pulumi.String("rbac.authorization.k8s.io"), Kind: pulumi.String("Role"), Name: role.Metadata.Name().Elem()},
-		Subjects: rbacv1.SubjectArray{&rbacv1.SubjectArgs{Kind: pulumi.String("ServiceAccount"), Name: sa.Metadata.Name().Elem(), Namespace: pulumi.String(nsName)}},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{sa, role}))
-	if err != nil {
-		return err
-	}
-	res.RoleBinding = rb
-	return nil
-}
-
-func createSandboxNetworkPolicy(
-	ctx *pulumi.Context,
-	name, nsName string,
-	spec SandboxPoolArgs,
-	labels pulumi.StringMap,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	parent pulumi.Resource,
-) (*networkingv1.NetworkPolicy, error) {
-	egressRules := networkingv1.NetworkPolicyEgressRuleArray{
+func buildSandboxEgressRules(allowCIDRs []string) networkingv1.NetworkPolicyEgressRuleArray {
+	rules := networkingv1.NetworkPolicyEgressRuleArray{
 		// Permit DNS lookups strictly to kube-dns in kube-system.
 		&networkingv1.NetworkPolicyEgressRuleArgs{
 			To: networkingv1.NetworkPolicyPeerArray{
@@ -355,46 +341,25 @@ func createSandboxNetworkPolicy(
 			},
 		},
 	}
-	if len(spec.EgressAllowCIDRs) == 0 {
-		egressRules = append(egressRules, &networkingv1.NetworkPolicyEgressRuleArgs{
+	if len(allowCIDRs) == 0 {
+		return append(rules, &networkingv1.NetworkPolicyEgressRuleArgs{
 			To: networkingv1.NetworkPolicyPeerArray{
 				&networkingv1.NetworkPolicyPeerArgs{IpBlock: &networkingv1.IPBlockArgs{Cidr: pulumi.String("0.0.0.0/0"), Except: pulumi.ToStringArray(defaultBlockedEgressCIDRs)}},
 			},
 		})
-	} else {
-		peers := make(networkingv1.NetworkPolicyPeerArray, 0, len(spec.EgressAllowCIDRs))
-		for _, raw := range spec.EgressAllowCIDRs {
-			if cidr := strings.TrimSpace(raw); cidr != "" {
-				peers = append(peers, &networkingv1.NetworkPolicyPeerArgs{
-					IpBlock: &networkingv1.IPBlockArgs{Cidr: pulumi.String(cidr), Except: pulumi.ToStringArray([]string{"169.254.169.254/32"})},
-				})
-			}
-		}
-		egressRules = append(egressRules, &networkingv1.NetworkPolicyEgressRuleArgs{To: peers})
 	}
-	return networkingv1.NewNetworkPolicy(ctx, name+"-netpol", &networkingv1.NetworkPolicyArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-isolation"), Namespace: pulumi.String(nsName), Labels: labels},
-		Spec: &networkingv1.NetworkPolicySpecArgs{
-			PodSelector: &metav1.LabelSelectorArgs{},
-			PolicyTypes: pulumi.ToStringArray([]string{"Ingress", "Egress"}),
-			Ingress:     networkingv1.NetworkPolicyIngressRuleArray{},
-			Egress:      egressRules,
-		},
-	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
+	peers := make(networkingv1.NetworkPolicyPeerArray, 0, len(allowCIDRs))
+	for _, raw := range allowCIDRs {
+		if cidr := strings.TrimSpace(raw); cidr != "" {
+			peers = append(peers, &networkingv1.NetworkPolicyPeerArgs{
+				IpBlock: &networkingv1.IPBlockArgs{Cidr: pulumi.String(cidr), Except: pulumi.ToStringArray([]string{"169.254.169.254/32"})},
+			})
+		}
+	}
+	return append(rules, &networkingv1.NetworkPolicyEgressRuleArgs{To: peers})
 }
 
-func createSandboxTemplate(
-	ctx *pulumi.Context,
-	name string,
-	meta core.ResourceMeta,
-	nsName string,
-	spec SandboxPoolArgs,
-	r resolvedResources,
-	labels pulumi.StringMap,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	res *SandboxPool,
-) error {
+func buildSandboxTemplateSpec(spec SandboxPoolArgs, r resolvedResources, labels pulumi.StringMap) map[string]any {
 	container := map[string]any{
 		"name":  "sandbox",
 		"image": spec.BaseImage,
@@ -422,46 +387,24 @@ func createSandboxTemplate(
 		podSpec["nodeSelector"] = spec.NodeSelector
 	}
 	if len(spec.Tolerations) > 0 {
-		podSpec["tolerations"] = buildSandboxTolerations(spec.Tolerations)
-	}
-	tmpl, err := apiextensions.NewCustomResource(ctx, name+"-template", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("extensions.agents.x-k8s.io/v1beta1"),
-		Kind:       pulumi.String("SandboxTemplate"),
-		Metadata: &metav1.ObjectMetaArgs{
-			Name: pulumi.String(meta.CanonicalName), Namespace: pulumi.String(nsName), Labels: labels,
-			Annotations: pulumi.StringMap{
-				"openbase.io/idle-ttl-secs": pulumi.String(strconv.Itoa(spec.IdleTTLSecs)),
-				"openbase.io/max-sandboxes": pulumi.String(strconv.Itoa(spec.MaxSandboxes)),
-			},
-		},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"networkPolicyManagement": "Unmanaged",
-				"podTemplate":             map[string]any{"metadata": map[string]any{"labels": labels}, "spec": podSpec},
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns, res.ServiceAccount, res.NetworkPolicy}))
-	if err != nil {
-		return err
-	}
-	res.SandboxTemplate = tmpl
-	return nil
-}
-
-func buildSandboxTolerations(in []Toleration) []map[string]any {
-	out := make([]map[string]any, 0, len(in))
-	for _, t := range in {
-		op := goutils.DefaultString(t.Operator, "Equal")
-		entry := map[string]any{"key": t.Key, "operator": op}
-		if op == "Equal" && t.Value != "" {
-			entry["value"] = t.Value
+		tols := make([]map[string]any, 0, len(spec.Tolerations))
+		for _, t := range spec.Tolerations {
+			op := goutils.DefaultString(t.Operator, "Equal")
+			entry := map[string]any{"key": t.Key, "operator": op}
+			if op == "Equal" && t.Value != "" {
+				entry["value"] = t.Value
+			}
+			if t.Effect != "" {
+				entry["effect"] = t.Effect
+			}
+			tols = append(tols, entry)
 		}
-		if t.Effect != "" {
-			entry["effect"] = t.Effect
-		}
-		out = append(out, entry)
+		podSpec["tolerations"] = tols
 	}
-	return out
+	return map[string]any{
+		"networkPolicyManagement": "Unmanaged",
+		"podTemplate":             map[string]any{"metadata": map[string]any{"labels": labels}, "spec": podSpec},
+	}
 }
 
 func buildSandboxPoolLink(meta core.ResourceMeta, res *SandboxPool) core.LinkDescriptor {

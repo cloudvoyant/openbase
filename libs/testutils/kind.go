@@ -427,6 +427,7 @@ spec:
         from: All
 `)
 	localGwSvc := h.waitEnvoyProxyService(t, "knative-serving", "knative-local-gateway")
+	h.Kubectl(t, "rollout", "status", "deployment/webhook", "-n", "knative-serving", "--timeout=240s")
 	h.Kubectl(t, "patch", "configmap/config-network", "-n", "knative-serving", "--type=merge",
 		"-p", `{"data":{"ingress-class":"gateway-api.ingress.networking.knative.dev"}}`)
 	gwPatch := fmt.Sprintf(`{"data":{"local-gateways":"- class: eg\n  gateway: knative-serving/knative-local-gateway\n  service: envoy-gateway-system/%s\n"}}`, localGwSvc)

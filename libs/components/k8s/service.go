@@ -346,71 +346,240 @@ func provisionService(
 		return err
 	}
 	res.Provider, res.Namespace, res.NamespaceResource, res.LimitRange = prov, nsState.Name, nsState.Namespace, nsState.LimitRange
+	configureServiceURLs(name, meta, spec, clusterData, res)
 
 	labels := canonicalK8sLabels(meta, spec.ExtraLabels)
 	labels["app.kubernetes.io/name"] = pulumi.String(core.BoundedName(name, 63))
 	labels["openbase-service"] = pulumi.String(core.BoundedName(name, 63))
+	b := k8sBuilder{ctx: ctx, parent: res, provider: prov, namespace: nsState.Name, labels: labels}
 
-	saName, saDeps, err := resolveServiceAccount(ctx, name, prov, nsState, labels, spec, res)
+	saName, saDep := initialServiceAccount(name, spec, nsState)
+	plainEnv, secretEnv, err := resolveServiceLinks(ctx, meta, clusterData, nsState.Name, saName, spec)
 	if err != nil {
 		return err
 	}
-	secretName, plainEnv, secretDeps, err := resolveServiceEnv(ctx, name, meta, clusterData, prov, nsState, labels, saName, spec, res)
-	if err != nil {
+	res.ResolvedEnv, res.ResolvedSecrets = plainEnv, secretEnv
+
+	var envSecretName string
+	minScale := resolveMinScale(meta, spec)
+	selector := pulumi.StringMap{
+		"app.kubernetes.io/name": pulumi.String(core.BoundedName(name, 63)),
+		"openbase-service":       pulumi.String(core.BoundedName(name, 63)),
+	}
+	if err := applyDecls(
+		// 1. Optional dedicated ServiceAccount carrying workload identity annotations.
+		resourceDecl{when: spec.ServiceAccount == nil && len(spec.ServiceAccountAnnotations) > 0, build: func() error {
+			sa, err := corev1.NewServiceAccount(ctx, name+"-sa", &corev1.ServiceAccountArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(core.BoundedName(name+"-sa", 63)), Namespace: pulumi.String(nsState.Name), Labels: labels, Annotations: toStringMap(spec.ServiceAccountAnnotations)},
+			}, b.opts(nsState.Namespace)...)
+			res.ServiceAccount, saDep = sa, sa
+			return err
+		}},
+		// 2. Optional Opaque Secret storing merged secret runtime env vars.
+		resourceDecl{when: len(secretEnv) > 0, build: func() error {
+			envSecretName = core.BoundedName(name+"-env-secrets", 63)
+			return b.secret(name+"-env-secrets", envSecretName, toStringMap(secretEnv), &res.Secret, nsState.Namespace)
+		}},
+		// 3a. Default workload: cluster-local Knative Service (serving.knative.dev/v1).
+		resourceDecl{when: !spec.DisableKnative, build: func() error {
+			ksvcLabels := maps.Clone(labels)
+			ksvcLabels["networking.knative.dev/visibility"] = pulumi.String("cluster-local")
+			return b.crd(crdSpec{
+				logicalName: name + "-ksvc",
+				apiVersion:  "serving.knative.dev/v1",
+				kind:        "Service",
+				name:        pulumi.String(name),
+				labels:      ksvcLabels,
+				spec:        buildKnativeSpec(name, spec, clusterData, labels, saName, envSecretName, plainEnv, minScale),
+				deps:        []pulumi.Resource{nsState.Namespace, nsState.LimitRange, saDep, res.Secret},
+				into:        &res.KnativeService,
+			})
+		}},
+		// 3b. Escape hatch (DisableKnative): standard apps/v1 Deployment.
+		resourceDecl{when: spec.DisableKnative, build: func() error {
+			dep, err := appsv1.NewDeployment(ctx, name+"-deploy", &appsv1.DeploymentArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(name), Namespace: pulumi.String(nsState.Name), Labels: labels},
+				Spec: &appsv1.DeploymentSpecArgs{
+					Replicas: pulumi.Int(minScale),
+					Selector: &metav1.LabelSelectorArgs{MatchLabels: selector},
+					Template: &corev1.PodTemplateSpecArgs{
+						Metadata: &metav1.ObjectMetaArgs{Labels: labels},
+						Spec: &corev1.PodSpecArgs{
+							ServiceAccountName:            saName,
+							TerminationGracePeriodSeconds: pulumi.Int(cmp.Or(spec.TerminationGracePeriodSecs, 30)),
+							Containers:                    corev1.ContainerArray{buildTypedContainer(name, spec, clusterData, envSecretName, plainEnv)},
+						},
+					},
+				},
+			}, b.opts(nsState.Namespace, nsState.LimitRange, saDep, res.Secret)...)
+			res.Deployment = dep
+			return err
+		}},
+		// 3c. Escape hatch (DisableKnative): ClusterIP core/v1 Service.
+		resourceDecl{when: spec.DisableKnative, build: func() error {
+			appProto := "http"
+			if spec.Protocol == ProtocolH2C {
+				appProto = "kubernetes.io/h2c"
+			}
+			svc, err := corev1.NewService(ctx, name+"-svc", &corev1.ServiceArgs{
+				Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(name), Namespace: pulumi.String(nsState.Name), Labels: labels},
+				Spec: &corev1.ServiceSpecArgs{
+					Type:     pulumi.String("ClusterIP"),
+					Selector: selector,
+					Ports: corev1.ServicePortArray{
+						&corev1.ServicePortArgs{Name: pulumi.String(spec.Protocol), Port: pulumi.Int(80), TargetPort: pulumi.Int(spec.Port), AppProtocol: pulumi.String(appProto)},
+					},
+				},
+			}, b.opts(res.Deployment)...)
+			res.K8sService = svc
+			return err
+		}},
+	); err != nil {
 		return err
 	}
-	deps := append(append([]pulumi.Resource{nsState.Namespace, nsState.LimitRange}, saDeps...), secretDeps...)
-	if err := createServiceWorkload(ctx, name, meta, spec, clusterData, prov, nsState, labels, saName, secretName, plainEnv, deps, res); err != nil {
-		return err
-	}
-	configureServiceURLs(name, meta, spec, clusterData, res)
 	if spec.Visibility == VisibilityPrivate {
 		return nil
 	}
-	return createServiceRoutingAndAuth(ctx, name, spec, clusterData, authCfg, prov, nsState, labels, res)
+	return provisionServiceRouting(b, name, spec, clusterData, authCfg, nsState, res)
 }
 
-func resolveServiceEnv(
-	ctx *pulumi.Context,
+func provisionServiceRouting(
+	b k8sBuilder,
 	name string,
+	spec ServiceArgs,
+	clusterData k8sClusterData,
+	authCfg resolvedGatewayAuth,
+	nsState *stackNamespaceState,
+	res *Service,
+) error {
+	routeName := core.BoundedName(name+"-route", 63)
+	gwName := clusterData.publicGatewayName
+	if spec.Visibility == VisibilityInternal {
+		gwName = clusterData.internalGatewayName
+	}
+	gwNS := goutils.NonEmptyStringOutput(clusterData.gatewayNamespace, DefaultGatewayNamespace)
+	needBypass, needBrowser := authCfg.policyFlags()
+	bypassSecName := core.BoundedName(name+"-bypass-auth", 63)
+	oidcSecName := core.BoundedName(name+"-oidc-auth", 63)
+
+	return applyDecls(
+		// 4. Envoy Gateway Backend targeting cluster-local Knative ksvc (when Knative is enabled).
+		resourceDecl{when: res.KnativeService != nil, build: func() error {
+			backendSpec := map[string]any{
+				"endpoints": []map[string]any{{"fqdn": map[string]any{"hostname": fmt.Sprintf("%s.%s.svc.cluster.local", name, nsState.Name), "port": 80}}},
+			}
+			if spec.Protocol == ProtocolH2C {
+				backendSpec["appProtocols"] = []string{"gateway.envoyproxy.io/h2c"}
+			}
+			return b.crd(crdSpec{
+				logicalName: name + "-knative-backend",
+				apiVersion:  "gateway.envoyproxy.io/v1alpha1",
+				kind:        "Backend",
+				name:        pulumi.String(core.BoundedName(name+"-knative", 63)),
+				spec:        backendSpec,
+				deps:        []pulumi.Resource{res.KnativeService},
+				into:        &res.KnativeBackend,
+			})
+		}},
+		// 5. Gateway API HTTPRoute attaching this service to PublicGateway or InternalGateway.
+		resourceDecl{when: true, build: func() error {
+			return b.crd(crdSpec{
+				logicalName: name + "-httproute",
+				apiVersion:  "gateway.networking.k8s.io/v1",
+				kind:        "HTTPRoute",
+				name:        pulumi.String(routeName),
+				spec:        buildHTTPRouteSpec(gwName, gwNS, res.Hostname, buildHTTPRouteRules(name, nsState.Name, spec, authCfg)),
+				deps:        []pulumi.Resource{res.KnativeService, res.KnativeBackend, res.K8sService},
+				into:        &res.HTTPRoute,
+			})
+		}},
+		// 6. Optional Bypass Secret + SecurityPolicy (x-openbase-protection-bypass apiKeyAuth).
+		resourceDecl{when: needBypass, build: func() error {
+			if err := b.secret(name+"-bypass-auth", bypassSecName, pulumi.StringMap{"openbase-bypass": authCfg.bypassSecret}, &res.BypassSecret, nsState.Namespace); err != nil {
+				return err
+			}
+			specOut := authCfg.bypassHeader.ApplyT(func(hdr string) map[string]any {
+				return map[string]any{"targetRefs": routeSectionTarget(routeName, "bypass"), "apiKeyAuth": apiKeyAuthSpec(bypassSecName, hdr)}
+			})
+			return b.crd(crdSpec{
+				logicalName: name + "-bypass-policy",
+				apiVersion:  "gateway.envoyproxy.io/v1alpha1",
+				kind:        "SecurityPolicy",
+				name:        pulumi.String(core.BoundedName(name+"-bypass", 63)),
+				spec:        specOut,
+				deps:        []pulumi.Resource{res.HTTPRoute, res.BypassSecret},
+				into:        &res.BypassSecurityPolicy,
+			})
+		}},
+		// 7. Optional JWT SecurityPolicy validating Authorization: Bearer <jwt> via remote JWKS.
+		resourceDecl{when: authCfg.active, build: func() error {
+			return createJWTSecurityPolicy(b, name, routeName, authCfg, res)
+		}},
+		// 8. Optional OIDC Secret + Browser SecurityPolicy (staff OIDC or fail-closed apiKeyAuth/JWT).
+		resourceDecl{when: needBrowser, build: func() error {
+			if err := b.secret(name+"-oidc-auth", oidcSecName, pulumi.StringMap{"client-secret": authCfg.oidcClientSecret}, &res.OIDCSecret, nsState.Namespace); err != nil {
+				return err
+			}
+			bSecName := ""
+			if needBypass {
+				bSecName = bypassSecName
+			}
+			return b.crd(crdSpec{
+				logicalName: name + "-browser-policy",
+				apiVersion:  "gateway.envoyproxy.io/v1alpha1",
+				kind:        "SecurityPolicy",
+				name:        pulumi.String(core.BoundedName(name+"-browser", 63)),
+				spec:        buildBrowserPolicySpec(routeName, bSecName, oidcSecName, authCfg, res.ExternalURL),
+				deps:        []pulumi.Resource{res.HTTPRoute, res.BypassSecret, res.OIDCSecret},
+				into:        &res.BrowserSecurityPolicy,
+			})
+		}},
+	)
+}
+
+func initialServiceAccount(name string, spec ServiceArgs, nsState *stackNamespaceState) (pulumi.StringOutput, pulumi.Resource) {
+	if spec.ServiceAccount != nil {
+		return spec.ServiceAccount.ToStringOutput(), nil
+	}
+	if len(spec.ServiceAccountAnnotations) > 0 {
+		return pulumi.String(core.BoundedName(name+"-sa", 63)).ToStringOutput(), nil
+	}
+	return pulumi.String(nsState.ServiceAccountName).ToStringOutput(), nsState.ServiceAccount
+}
+
+func resolveMinScale(meta core.ResourceMeta, spec ServiceArgs) int {
+	if spec.Scale.Min != nil {
+		return *spec.Scale.Min
+	}
+	if meta.Environment.IsPreview() {
+		return 0
+	}
+	return 1
+}
+
+func resolveServiceLinks(
+	ctx *pulumi.Context,
 	meta core.ResourceMeta,
 	clusterData k8sClusterData,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
+	nsName string,
 	saName pulumi.StringOutput,
 	spec ServiceArgs,
-	res *Service,
-) (string, map[string]pulumi.StringOutput, []pulumi.Resource, error) {
+) (map[string]pulumi.StringOutput, map[string]pulumi.StringOutput, error) {
 	resolved, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx: ctx, ConsumerName: meta.CanonicalName, ConsumerMeta: meta, Environment: meta.Environment,
 		Subject: core.Subject{
 			Provider: "k8s", NativeID: saName,
 			Claims: map[string]pulumi.StringOutput{
-				"clusterId": clusterData.clusterID, "namespace": pulumi.String(nsState.Name).ToStringOutput(), "serviceAccount": saName,
+				"clusterId": clusterData.clusterID, "namespace": pulumi.String(nsName).ToStringOutput(), "serviceAccount": saName,
 			},
 		},
 		Brokers: spec.IdentityFederations,
 	}, spec.Links)
 	if err != nil {
-		return "", nil, nil, err
+		return nil, nil, err
 	}
 	plainEnv, secretEnv := core.MergeLinkBindings(resolved.Bindings, spec.Env, spec.Secrets)
-	res.ResolvedEnv, res.ResolvedSecrets = plainEnv, secretEnv
-	if len(secretEnv) == 0 {
-		return "", plainEnv, nil, nil
-	}
-	secretName := core.BoundedName(name+"-env-secrets", 63)
-	strData := pulumi.StringMap{}
-	for k, v := range secretEnv {
-		strData[k] = v
-	}
-	sec, err := newOpaqueSecret(ctx, name+"-env-secrets", secretName, nsState.Name, labels, strData, prov, nsState.Namespace, res)
-	if err != nil {
-		return "", nil, nil, err
-	}
-	res.Secret = sec
-	return secretName, plainEnv, []pulumi.Resource{sec}, nil
+	return plainEnv, secretEnv, nil
 }
 
 func resolveServiceGatewayAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) (resolvedGatewayAuth, error) {
@@ -559,64 +728,16 @@ func mergeCSVOutputs(base pulumi.StringOutput, extra []string) pulumi.StringOutp
 	}).(pulumi.StringOutput)
 }
 
-func resolveServiceAccount(
-	ctx *pulumi.Context,
+func buildKnativeSpec(
 	name string,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	spec ServiceArgs,
-	res *Service,
-) (pulumi.StringOutput, []pulumi.Resource, error) {
-	if spec.ServiceAccount != nil {
-		return spec.ServiceAccount.ToStringOutput(), nil, nil
-	}
-	if len(spec.ServiceAccountAnnotations) == 0 {
-		return pulumi.String(nsState.ServiceAccountName).ToStringOutput(), []pulumi.Resource{nsState.ServiceAccount}, nil
-	}
-	saName := core.BoundedName(name+"-sa", 63)
-	ann := pulumi.StringMap{}
-	for k, v := range spec.ServiceAccountAnnotations {
-		ann[k] = v
-	}
-	sa, err := corev1.NewServiceAccount(ctx, name+"-sa", &corev1.ServiceAccountArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(saName), Namespace: pulumi.String(nsState.Name), Labels: labels, Annotations: ann},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{nsState.Namespace}))
-	if err != nil {
-		return pulumi.StringOutput{}, nil, err
-	}
-	res.ServiceAccount = sa
-	return pulumi.String(saName).ToStringOutput(), []pulumi.Resource{sa}, nil
-}
-
-func createServiceWorkload(
-	ctx *pulumi.Context,
-	name string,
-	meta core.ResourceMeta,
 	spec ServiceArgs,
 	clusterData k8sClusterData,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
 	saName pulumi.StringOutput,
 	secretName string,
 	plainEnv map[string]pulumi.StringOutput,
-	deps []pulumi.Resource,
-	res *Service,
-) error {
-	minScale := 1
-	if meta.Environment.IsPreview() {
-		minScale = 0
-	}
-	if spec.Scale.Min != nil {
-		minScale = *spec.Scale.Min
-	}
-	if spec.DisableKnative {
-		return createDeploymentWorkload(ctx, name, spec, clusterData, prov, nsState, labels, saName, secretName, plainEnv, minScale, deps, res)
-	}
-	ksvcLabels := maps.Clone(labels)
-	// Always mark ksvc cluster-local so OpenBase's HTTPRoute + Envoy SecurityPolicy owns external Gateway routing cleanly without collisions.
-	ksvcLabels["networking.knative.dev/visibility"] = pulumi.String("cluster-local")
+	minScale int,
+) map[string]any {
 	podAnnotations := map[string]string{
 		"autoscaling.knative.dev/min-scale": strconv.Itoa(minScale),
 		"autoscaling.knative.dev/max-scale": strconv.Itoa(spec.Scale.Max),
@@ -632,24 +753,12 @@ func createServiceWorkload(
 	if spec.TerminationGracePeriodSecs > 0 {
 		podSpec["terminationGracePeriodSeconds"] = spec.TerminationGracePeriodSecs
 	}
-	ksvc, err := apiextensions.NewCustomResource(ctx, name+"-ksvc", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("serving.knative.dev/v1"),
-		Kind:       pulumi.String("Service"),
-		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(name), Namespace: pulumi.String(nsState.Name), Labels: ksvcLabels},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"template": map[string]any{
-					"metadata": map[string]any{"labels": labels, "annotations": podAnnotations},
-					"spec":     podSpec,
-				},
-			},
+	return map[string]any{
+		"template": map[string]any{
+			"metadata": map[string]any{"labels": labels, "annotations": podAnnotations},
+			"spec":     podSpec,
 		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(deps))
-	if err != nil {
-		return err
 	}
-	res.KnativeService = ksvc
-	return nil
 }
 
 func buildKnativeContainer(name string, spec ServiceArgs, clusterData k8sClusterData, secretName string, plainEnv map[string]pulumi.StringOutput) map[string]any {
@@ -690,66 +799,6 @@ func buildKnativeContainer(name string, spec ServiceArgs, clusterData k8sCluster
 		container["livenessProbe"] = map[string]any{"httpGet": map[string]any{"path": spec.HealthPath, "port": spec.Port}}
 	}
 	return container
-}
-
-func createDeploymentWorkload(
-	ctx *pulumi.Context,
-	name string,
-	spec ServiceArgs,
-	clusterData k8sClusterData,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	saName pulumi.StringOutput,
-	secretName string,
-	plainEnv map[string]pulumi.StringOutput,
-	minScale int,
-	deps []pulumi.Resource,
-	res *Service,
-) error {
-	selector := pulumi.StringMap{
-		"app.kubernetes.io/name": pulumi.String(core.BoundedName(name, 63)),
-		"openbase-service":       pulumi.String(core.BoundedName(name, 63)),
-	}
-	dep, err := appsv1.NewDeployment(ctx, name+"-deploy", &appsv1.DeploymentArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(name), Namespace: pulumi.String(nsState.Name), Labels: labels},
-		Spec: &appsv1.DeploymentSpecArgs{
-			Replicas: pulumi.Int(minScale),
-			Selector: &metav1.LabelSelectorArgs{MatchLabels: selector},
-			Template: &corev1.PodTemplateSpecArgs{
-				Metadata: &metav1.ObjectMetaArgs{Labels: labels},
-				Spec: &corev1.PodSpecArgs{
-					ServiceAccountName:            saName,
-					TerminationGracePeriodSeconds: pulumi.Int(cmp.Or(spec.TerminationGracePeriodSecs, 30)),
-					Containers:                    corev1.ContainerArray{buildTypedContainer(name, spec, clusterData, secretName, plainEnv)},
-				},
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(deps))
-	if err != nil {
-		return err
-	}
-	res.Deployment = dep
-
-	appProto := "http"
-	if spec.Protocol == ProtocolH2C {
-		appProto = "kubernetes.io/h2c"
-	}
-	k8sSvc, err := corev1.NewService(ctx, name+"-svc", &corev1.ServiceArgs{
-		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(name), Namespace: pulumi.String(nsState.Name), Labels: labels},
-		Spec: &corev1.ServiceSpecArgs{
-			Type:     pulumi.String("ClusterIP"),
-			Selector: selector,
-			Ports: corev1.ServicePortArray{
-				&corev1.ServicePortArgs{Name: pulumi.String(spec.Protocol), Port: pulumi.Int(80), TargetPort: pulumi.Int(spec.Port), AppProtocol: pulumi.String(appProto)},
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{dep}))
-	if err != nil {
-		return err
-	}
-	res.K8sService = k8sSvc
-	return nil
 }
 
 func buildTypedContainer(name string, spec ServiceArgs, clusterData k8sClusterData, secretName string, plainEnv map[string]pulumi.StringOutput) *corev1.ContainerArgs {
@@ -833,49 +882,8 @@ func resolveServiceHostname(name string, meta core.ResourceMeta, spec ServiceArg
 	}).(pulumi.StringOutput)
 }
 
-func createServiceRoutingAndAuth(
-	ctx *pulumi.Context,
-	name string,
-	spec ServiceArgs,
-	clusterData k8sClusterData,
-	authCfg resolvedGatewayAuth,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	res *Service,
-) error {
-	gwName := clusterData.publicGatewayName
-	if spec.Visibility == VisibilityInternal {
-		gwName = clusterData.internalGatewayName
-	}
-	gwNS := goutils.NonEmptyStringOutput(clusterData.gatewayNamespace, DefaultGatewayNamespace)
-	routeName := core.BoundedName(name+"-route", 63)
-
-	var workloadDep []pulumi.Resource
-	if res.KnativeService != nil {
-		backendSpec := map[string]any{
-			"endpoints": []map[string]any{{"fqdn": map[string]any{"hostname": fmt.Sprintf("%s.%s.svc.cluster.local", name, nsState.Name), "port": 80}}},
-		}
-		if spec.Protocol == ProtocolH2C {
-			backendSpec["appProtocols"] = []string{"gateway.envoyproxy.io/h2c"}
-		}
-		backend, err := apiextensions.NewCustomResource(ctx, name+"-knative-backend", &apiextensions.CustomResourceArgs{
-			ApiVersion:  pulumi.String("gateway.envoyproxy.io/v1alpha1"),
-			Kind:        pulumi.String("Backend"),
-			Metadata:    &metav1.ObjectMetaArgs{Name: pulumi.String(core.BoundedName(name+"-knative", 63)), Namespace: pulumi.String(nsState.Name), Labels: labels},
-			OtherFields: kubernetes.UntypedArgs{"spec": backendSpec},
-		}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{res.KnativeService}))
-		if err != nil {
-			return err
-		}
-		res.KnativeBackend = backend
-		workloadDep = []pulumi.Resource{res.KnativeService, backend}
-	} else if res.K8sService != nil {
-		workloadDep = []pulumi.Resource{res.K8sService}
-	}
-
-	rules := buildHTTPRouteRules(name, nsState.Name, spec, authCfg)
-	routeSpec := pulumi.All(gwName, gwNS, res.Hostname, rules).ApplyT(func(vs []any) map[string]any {
+func buildHTTPRouteSpec(gwName, gwNS, host pulumi.StringOutput, rules pulumi.Output) pulumi.Output {
+	return pulumi.All(gwName, gwNS, host, rules).ApplyT(func(vs []any) map[string]any {
 		gw, _ := vs[0].(string)
 		ns, _ := vs[1].(string)
 		h, _ := vs[2].(string)
@@ -888,20 +896,6 @@ func createServiceRoutingAndAuth(
 		}
 		return out
 	})
-	route, err := apiextensions.NewCustomResource(ctx, name+"-httproute", &apiextensions.CustomResourceArgs{
-		ApiVersion:  pulumi.String("gateway.networking.k8s.io/v1"),
-		Kind:        pulumi.String("HTTPRoute"),
-		Metadata:    &metav1.ObjectMetaArgs{Name: pulumi.String(routeName), Namespace: pulumi.String(nsState.Name), Labels: labels},
-		OtherFields: kubernetes.UntypedArgs{"spec": routeSpec},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(workloadDep))
-	if err != nil {
-		return err
-	}
-	res.HTTPRoute = route
-	if !authCfg.active {
-		return nil
-	}
-	return createGatewaySecurityPolicies(ctx, name, routeName, authCfg, prov, nsState, labels, route, res)
 }
 
 type routeBackend struct {
@@ -969,99 +963,42 @@ func newHTTPRouteRule(ruleName string, matches []map[string]any, backend routeBa
 	return rule
 }
 
-func createGatewaySecurityPolicies(
-	ctx *pulumi.Context,
-	name, routeName string,
-	authCfg resolvedGatewayAuth,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	route *apiextensions.CustomResource,
-	res *Service,
-) error {
-	var bypassSecName string
-	bypassDeps := []pulumi.Resource{route}
-	if authCfg.hasBypassStatic || (authCfg.isRemoteCluster && goutils.IsStringOutputSet(authCfg.bypassSecret)) {
-		bypassSecName = core.BoundedName(name+"-bypass-auth", 63)
-		sec, err := newOpaqueSecret(ctx, name+"-bypass-auth", bypassSecName, nsState.Name, labels, pulumi.StringMap{"openbase-bypass": authCfg.bypassSecret}, prov, nsState.Namespace, res)
-		if err != nil {
-			return err
-		}
-		res.BypassSecret = sec
-		bypassDeps = append(bypassDeps, sec)
-		specOut := authCfg.bypassHeader.ApplyT(func(hdr string) map[string]any {
-			return map[string]any{"targetRefs": routeSectionTarget(routeName, "bypass"), "apiKeyAuth": apiKeyAuthSpec(bypassSecName, hdr)}
-		})
-		pol, err := newSecurityPolicy(ctx, name+"-bypass-policy", core.BoundedName(name+"-bypass", 63), nsState.Name, labels, specOut, prov, bypassDeps, res)
-		if err != nil {
-			return err
-		}
-		res.BypassSecurityPolicy = pol
-	}
-	if err := createJWTSecurityPolicy(ctx, name, routeName, authCfg, prov, nsState, labels, route, res); err != nil {
-		return err
-	}
-	if !authCfg.hasOIDCStatic && !authCfg.isRemoteCluster {
-		return nil
-	}
-	return createBrowserSecurityPolicy(ctx, name, routeName, bypassSecName, authCfg, prov, nsState, labels, bypassDeps, res)
-}
-
-func createJWTSecurityPolicy(
-	ctx *pulumi.Context,
-	name, routeName string,
-	authCfg resolvedGatewayAuth,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	route *apiextensions.CustomResource,
-	res *Service,
-) error {
-	build := func() (*apiextensions.CustomResource, error) {
+func createJWTSecurityPolicy(b k8sBuilder, name, routeName string, authCfg resolvedGatewayAuth, res *Service) error {
+	apply := func() error {
 		specOut := pulumi.All(authCfg.jwtIssuerURL, authCfg.jwtJWKSURI, authCfg.jwtAudiences).ApplyT(func(vs []any) map[string]any {
 			issuer, _ := vs[0].(string)
 			jwksURI, _ := vs[1].(string)
 			audCSV, _ := vs[2].(string)
 			return map[string]any{"targetRefs": routeSectionTarget(routeName, "jwt"), "jwt": jwtProviderSpec(issuer, jwksURI, audCSV)}
 		})
-		return newSecurityPolicy(ctx, name+"-jwt-policy", core.BoundedName(name+"-jwt", 63), nsState.Name, labels, specOut, prov, []pulumi.Resource{route}, res)
+		return b.crd(crdSpec{
+			logicalName: name + "-jwt-policy",
+			apiVersion:  "gateway.envoyproxy.io/v1alpha1",
+			kind:        "SecurityPolicy",
+			name:        pulumi.String(core.BoundedName(name+"-jwt", 63)),
+			spec:        specOut,
+			deps:        []pulumi.Resource{res.HTTPRoute},
+			into:        &res.JWTSecurityPolicy,
+		})
 	}
 	if authCfg.hasJWTStatic {
-		pol, err := build()
-		res.JWTSecurityPolicy = pol
-		return err
+		return apply()
 	}
 	if authCfg.isRemoteCluster && goutils.IsStringOutputSet(authCfg.jwtIssuerURL) {
 		authCfg.jwtIssuerURL.ApplyT(func(issuer string) (string, error) {
 			if strings.TrimSpace(issuer) == "" {
 				return "", nil
 			}
-			_, err := build()
-			return issuer, err
+			return issuer, apply()
 		})
 	}
 	return nil
 }
 
-func createBrowserSecurityPolicy(
-	ctx *pulumi.Context,
-	name, routeName, bypassSecName string,
-	authCfg resolvedGatewayAuth,
-	prov *kubernetes.Provider,
-	nsState *stackNamespaceState,
-	labels pulumi.StringMap,
-	deps []pulumi.Resource,
-	res *Service,
-) error {
-	oidcSecName := core.BoundedName(name+"-oidc-auth", 63)
-	sec, err := newOpaqueSecret(ctx, name+"-oidc-auth", oidcSecName, nsState.Name, labels, pulumi.StringMap{"client-secret": authCfg.oidcClientSecret}, prov, nsState.Namespace, res)
-	if err != nil {
-		return err
-	}
-	res.OIDCSecret = sec
-	specOut := pulumi.All(
+func buildBrowserPolicySpec(routeName, bypassSecName, oidcSecName string, authCfg resolvedGatewayAuth, externalURL pulumi.StringOutput) pulumi.Output {
+	return pulumi.All(
 		authCfg.oidcIssuerURL, authCfg.oidcClientID, authCfg.oidcRedirectURL, authCfg.oidcCookieDomain,
-		authCfg.bypassHeader, res.ExternalURL, authCfg.jwtIssuerURL, authCfg.jwtJWKSURI, authCfg.jwtAudiences,
+		authCfg.bypassHeader, externalURL, authCfg.jwtIssuerURL, authCfg.jwtJWKSURI, authCfg.jwtAudiences,
 	).ApplyT(func(vs []any) map[string]any {
 		issuer, _ := vs[0].(string)
 		clientID, _ := vs[1].(string)
@@ -1098,44 +1035,6 @@ func createBrowserSecurityPolicy(
 		spec["jwt"] = jwtProviderSpec(jwtIssuer, jwtJWKS, jwtAuds)
 		return spec
 	})
-	pol, err := newSecurityPolicy(ctx, name+"-browser-policy", core.BoundedName(name+"-browser", 63), nsState.Name, labels, specOut, prov, append(deps, sec), res)
-	if err != nil {
-		return err
-	}
-	res.BrowserSecurityPolicy = pol
-	return nil
-}
-
-func newOpaqueSecret(
-	ctx *pulumi.Context,
-	logicalName, secName, nsName string,
-	labels, data pulumi.StringMap,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	parent pulumi.Resource,
-) (*corev1.Secret, error) {
-	return corev1.NewSecret(ctx, logicalName, &corev1.SecretArgs{
-		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(secName), Namespace: pulumi.String(nsName), Labels: labels},
-		Type:       pulumi.String("Opaque"),
-		StringData: data,
-	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
-}
-
-func newSecurityPolicy(
-	ctx *pulumi.Context,
-	logicalName, policyName, nsName string,
-	labels pulumi.StringMap,
-	specOut pulumi.Output,
-	prov *kubernetes.Provider,
-	deps []pulumi.Resource,
-	parent pulumi.Resource,
-) (*apiextensions.CustomResource, error) {
-	return apiextensions.NewCustomResource(ctx, logicalName, &apiextensions.CustomResourceArgs{
-		ApiVersion:  pulumi.String("gateway.envoyproxy.io/v1alpha1"),
-		Kind:        pulumi.String("SecurityPolicy"),
-		Metadata:    &metav1.ObjectMetaArgs{Name: pulumi.String(policyName), Namespace: pulumi.String(nsName), Labels: labels},
-		OtherFields: kubernetes.UntypedArgs{"spec": specOut},
-	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn(deps))
 }
 
 func routeSectionTarget(routeName, section string) []map[string]any {
@@ -1220,6 +1119,22 @@ func registerServiceOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Se
 		"internalUrl":   res.InternalURL,
 		"hostname":      res.Hostname,
 	})
+}
+
+func (a resolvedGatewayAuth) policyFlags() (needBypass, needBrowser bool) {
+	if !a.active {
+		return false, false
+	}
+	return a.hasBypassStatic || (a.isRemoteCluster && goutils.IsStringOutputSet(a.bypassSecret)),
+		a.hasOIDCStatic || a.isRemoteCluster
+}
+
+func toStringMap[V pulumi.StringInput](in map[string]V) pulumi.StringMap {
+	out := make(pulumi.StringMap, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 func sortedKeys[V any](m map[string]V) []string {
