@@ -59,9 +59,8 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-42",
-					BranchFrom:      "dev",
+					Branch:          &core.BranchConfig{From: "dev", Source: pulumi.String("cv-openbase-storefront-dev-uploads")},
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Source: pulumi.String("cv-openbase-storefront-dev-uploads")}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
 				})
 				if err != nil {
 					return err
@@ -89,9 +88,8 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 				bkt, err := NewBucket(ctx, "uploads", &BucketArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-43",
-					BranchFrom:      "dev",
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Disabled: true}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
+					Seed:            &core.SeedConfig{Disabled: true}, //nolint:staticcheck // Verifies temporary SeedConfig shim for difflab-io (DIFF-451).
 				})
 				if err != nil {
 					return err

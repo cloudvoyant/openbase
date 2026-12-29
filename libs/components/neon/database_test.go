@@ -87,9 +87,11 @@ func TestNeonDatabase(t *testing.T) {
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
-					BranchFrom:     "dev",
-					ProjectID:      pulumi.String("proj-123"),
-					ParentBranchID: pulumi.String("br-dev-123"),
+					ProjectID: pulumi.String("proj-123"),
+					Branch: &core.BranchConfig{
+						From:   "dev",
+						Source: pulumi.String("br-dev-123"),
+					},
 				})
 				if err != nil {
 					return err

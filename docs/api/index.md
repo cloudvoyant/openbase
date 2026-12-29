@@ -144,8 +144,7 @@ func NewCustomStateful(ctx *pulumi.Context, name string, args *CustomStatefulArg
 | `Repo` | `string` | No | Source repository slug recorded in resource tags. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Kind` | `string` | No | Resource kind stored in `openbaseManifest` (defaults to `"custom-stateful"`). |
-| `Branch` | `*BranchConfig` | No | Unified cross-environment branching configuration (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
-| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
+| `Branch` | `*BranchConfig` | No | Cross-environment branching configuration (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection / backup policy. |
 | `Links` | `[]Resource` | No | Upstream OpenBase resources linked to this component. |
 | `Attributes` | `map[string]pulumi.StringInput` | No | Custom key/value outputs exported into `openbaseManifest`. |
@@ -166,4 +165,4 @@ Unified cross-environment data lineage struct shared by `neon.DatabaseArgs.Branc
 | `Source` | `pulumi.StringInput` | Explicit raw upstream native identifier override (Neon branch ID, GCS bucket name, or Blob RW token). |
 | `Seed` | `*SeedLimits` | Optional eager copy caps (`MaxObjects`, `MaxBytes`) for non-CoW storage resources. |
 
-> **Deprecated:** `core.SeedConfig` remains available as a compatibility shim for existing callers passing `Seed` on `gcp.BucketArgs` and `vercel.BlobStoreArgs`.
+> **Deprecated:** `core.SeedConfig` remains available temporarily on `gcp.BucketArgs.Seed` for `difflab-io` compatibility (removal tracked in `DIFF-451`).

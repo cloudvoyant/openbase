@@ -139,10 +139,7 @@ Provisions a `core.StatefulResource` per-environment Vercel Blob store with auto
 | --- | --- | --- | --- |
 | `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
-| `Branch` | `*core.BranchConfig` | No | Unified branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
-| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
-| `BranchStackRef` | `string` | No | Deprecated flat parent `StackReference` override (use `Branch.StackRef`). |
-| `Seed` | `*core.SeedConfig` | No | Deprecated eager blob seeding config (use `Branch` and `Branch.Seed`). |
+| `Branch` | `*core.BranchConfig` | No | Cross-environment branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
 | `Access` | `string` | No | Blob access level (`"public"` or `"private"`). |
 | `Region` | `string` | No | Vercel Blob region. |
 | `APIToken` | `pulumi.StringInput` | No | Optional Vercel API token for resolving `BLOB_READ_WRITE_TOKEN`. |

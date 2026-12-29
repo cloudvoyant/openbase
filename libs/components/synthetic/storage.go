@@ -18,14 +18,10 @@ type StorageArgs struct {
 	Repo        string
 	Environment string
 	Kind        string
-	// Branch configures unified cross-environment data lineage (From, StageFrom, PreviewFrom, Disabled).
+	// Branch configures cross-environment data lineage (From, StageFrom, PreviewFrom, Disabled).
 	Branch *core.BranchConfig
-	// BranchFrom is the deprecated flat parent environment override.
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) instead.
-	BranchFrom string
-	Backup     *bool
-	Links      []core.Resource
+	Backup *bool
+	Links  []core.Resource
 }
 
 // Storage is the deterministic offline StatefulResource handle returned by NewStorage.
@@ -42,12 +38,12 @@ func NewStorage(ctx *pulumi.Context, name string, args *StorageArgs, opts ...pul
 	if args == nil {
 		args = &StorageArgs{}
 	}
-	branchFrom := args.BranchFrom
+	branchFrom := ""
 	if env, err := core.ResolveEnvironment(ctx, args.Environment); err == nil {
-		resolved := core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, args.ProjectName), args.Branch, core.LegacyBranchInputs{
-			BranchFrom: args.BranchFrom,
-		}, core.BranchDefaults{})
+		resolved := core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, args.ProjectName), args.Branch, core.BranchDefaults{})
 		branchFrom = resolved.From
+	} else if args.Branch != nil && !args.Branch.Disabled {
+		branchFrom = args.Branch.From
 	}
 	st := &Storage{}
 	meta, err := core.InitStateful(ctx, "openbase:synthetic:Storage", "synthetic-storage", st, &st.StatefulMeta, core.StatefulSpec{

@@ -62,7 +62,7 @@ stageSeeded, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
 
 When branching is active, OpenBase opens a Pulumi `StackReference` to `<org>/<project>/<parent>` (overridable via `Branch.StackRef`) and resolves the parent identifier (`branchId`, `bucketName`, or `blobReadWriteToken`) from the matching component name in `openbaseManifest`, falling back to flat stack outputs on older stacks. Multi-database and multi-bucket stacks branch each resource from its matching parent automatically.
 
-> **Deprecated compatibility shims:** Flat `BranchFrom`, `BranchStackRef`, `ParentBranchID`, and `Seed *core.SeedConfig` remain accepted during migration so existing stacks upgrade with zero breaking diffs.
+> **Temporary compatibility shim:** `gcp.BucketArgs.Seed` (`*core.SeedConfig`) remains temporarily supported for `difflab-io` compatibility and is tracked for removal in `DIFF-451`.
 
 ## Wrapping a custom stateful resource
 

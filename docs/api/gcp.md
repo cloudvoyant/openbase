@@ -101,7 +101,7 @@ Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResour
 | `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
 | `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
-| `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`; deprecated `gcp.VisibilityWorker` maps to `private`). |
+| `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`). |
 | `Ingress` | `string` | No | Explicit Cloud Run ingress override. |
 | `Port` | `int` | No | Container listening port (defaults to `8080`). |
 | `MinInstances` / `MaxInstances` | `*int` | No | Autoscaling instance bounds. |
@@ -142,10 +142,8 @@ Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware
 | `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
-| `Branch` | `*core.BranchConfig` | No | Unified branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
-| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
-| `BranchStackRef` | `string` | No | Deprecated flat parent `StackReference` override (use `Branch.StackRef`). |
-| `Seed` | `*core.SeedConfig` | No | Deprecated eager seeding config (use `Branch` and `Branch.Seed`). |
+| `Branch` | `*core.BranchConfig` | No | Cross-environment branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
+| `Seed` | `*core.SeedConfig` | No | Temporary deprecated shim for `difflab-io` (use `Branch` and `Branch.Seed`; tracked in `DIFF-451`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection. |
 | `ForceDestroy` | `*bool` | No | Overrides bucket `ForceDestroy` behavior (true on `preview-*`, false on `prod`/`stage`). |
 | `Location` | `string` | No | GCS bucket location (e.g., `"US"` or `"us-central1"`). |

@@ -74,7 +74,7 @@ func TestCloudRunService(t *testing.T) {
 					Links:       []core.Resource{backend},
 					Env:         map[string]pulumi.StringInput{"ORDERS_URL": backend.URL},
 					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
-					Visibility:  gcp.VisibilityWorker,
+					Visibility:  gcp.VisibilityPrivate,
 				})
 				if err != nil {
 					return err
@@ -143,10 +143,10 @@ func TestCloudRunService(t *testing.T) {
 			assertCloudRunBaseDomainAndMappings(t)
 		})
 
-		t.Run("when Visibility is private or uses the deprecated VisibilityWorker alias, then ServiceVisibility resolves to private with internal-only ingress", func(t *testing.T) {
+		t.Run("when Visibility is private, then ServiceVisibility resolves to private with internal-only ingress", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
-			var privSvc, workerSvc core.ServiceResource
+			var privSvc core.ServiceResource
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -159,23 +159,14 @@ func TestCloudRunService(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				w, err := gcp.NewCloudRunService(ctx, "worker-api", &gcp.CloudRunServiceArgs{
-					ProjectName: "storefront",
-					Environment: "dev",
-					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
-					Visibility:  gcp.VisibilityWorker, //nolint:staticcheck // Verifies deprecated alias.
-				})
-				if err != nil {
-					return err
-				}
-				privSvc, workerSvc = p, w
+				privSvc = p
 				return nil
 			}, pulumi.WithMocks("storefront", "dev", mocks))
 
 			// Assert.
 			requireGCPNoErr(t, err)
-			if privSvc.ServiceVisibility() != core.VisibilityPrivate || workerSvc.ServiceVisibility() != core.VisibilityPrivate {
-				t.Fatalf("expected private visibility for both, got priv=%q worker=%q", privSvc.ServiceVisibility(), workerSvc.ServiceVisibility())
+			if privSvc.ServiceVisibility() != core.VisibilityPrivate {
+				t.Fatalf("expected private visibility, got %q", privSvc.ServiceVisibility())
 			}
 			svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
 			if !ok || svcRec.inputs["ingress"].StringValue() != "INGRESS_TRAFFIC_INTERNAL_ONLY" {

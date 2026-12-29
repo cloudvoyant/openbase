@@ -20,7 +20,7 @@ func main() {
 			Repo:        "cloudvoyant/openbase",
 			Environment: explicitEnv,
 			Kind:        "ledger-store",
-			BranchFrom:  branchFrom,
+			Branch:      &core.BranchConfig{From: branchFrom},
 			Attributes: map[string]pulumi.StringInput{
 				"endpoint": pulumi.String("https://ledger.storefront.internal"),
 			},

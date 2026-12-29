@@ -87,10 +87,7 @@ Provisions a `core.StatefulResource` per-environment Neon PostgreSQL branch, rea
 | `ProjectID` | `pulumi.StringInput` | No | Direct Neon project ID when `Project` is omitted. |
 | `DefaultBranchID` | `pulumi.StringInput` | No | Direct root branch ID when `Project` is omitted. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `Branch` | `*core.BranchConfig` | No | Unified branching configuration (defaults to CoW `stage <- prod` and `preview-* <- dev`; pass `Disabled: true` to create a standalone root branch). |
-| `BranchFrom` | `string` | No | Deprecated flat parent environment override (use `Branch`). |
-| `ParentBranchID` | `pulumi.StringInput` | No | Deprecated explicit parent branch ID override (use `Branch.Source`). |
-| `BranchStackRef` | `string` | No | Deprecated explicit parent `StackReference` override (use `Branch.StackRef`). |
+| `Branch` | `*core.BranchConfig` | No | Cross-environment branching configuration (defaults to CoW `stage <- prod` and `preview-* <- dev`; pass `Disabled: true` to create a standalone root branch). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection on the Neon branch. |
 | `DatabaseName` | `string` | No | PostgreSQL database name on root branches (defaults to `"openbase"`). |
 | `RoleName` | `string` | No | PostgreSQL role name on root branches (defaults to `"openbase_app"`). |

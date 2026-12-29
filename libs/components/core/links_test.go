@@ -169,10 +169,10 @@ func TestLinksAndTags(t *testing.T) {
 
 		t.Run("when BranchConfig is nil on stage and preview, then provider defaults apply cleanly", func(t *testing.T) {
 			// Act.
-			stageDB := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, core.LegacyBranchInputs{}, dbDefaults)
-			prevDB := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, core.LegacyBranchInputs{}, dbDefaults)
-			stageBkt := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, core.LegacyBranchInputs{}, bucketDefaults)
-			prevBkt := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, core.LegacyBranchInputs{}, bucketDefaults)
+			stageDB := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, dbDefaults)
+			prevDB := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, dbDefaults)
+			stageBkt := core.ResolveBranchConfig(nil, core.EnvStage, "orders", nil, bucketDefaults)
+			prevBkt := core.ResolveBranchConfig(nil, core.Environment("preview-pr-1"), "orders", nil, bucketDefaults)
 
 			// Assert.
 			require.Equal(t, "prod", stageDB.From)
@@ -185,12 +185,12 @@ func TestLinksAndTags(t *testing.T) {
 			// Act.
 			disabled := core.ResolveBranchConfig(nil, core.Environment("preview-pr-5"), "orders", &core.BranchConfig{
 				Disabled: true,
-			}, core.LegacyBranchInputs{BranchFrom: "dev"}, dbDefaults)
+			}, dbDefaults)
 			stageSeeded := core.ResolveBranchConfig(nil, core.EnvStage, "orders", &core.BranchConfig{
 				StageFrom:   "prod",
 				PreviewFrom: "dev",
 				Seed:        &core.SeedLimits{MaxObjects: 250, MaxBytes: 128 << 20},
-			}, core.LegacyBranchInputs{}, bucketDefaults)
+			}, bucketDefaults)
 
 			// Assert.
 			require.True(t, disabled.Disabled)
@@ -291,7 +291,7 @@ func newLinkedTestStateful(ctx *pulumi.Context, name string, grantedCh chan<- st
 		Repo:        "cloudvoyant/orders",
 		Environment: "preview-pr-7",
 		Kind:        "postgres",
-		BranchFrom:  "dev",
+		Branch:      &core.BranchConfig{From: "dev"},
 		Attributes:  map[string]pulumi.StringInput{"host": pulumi.String("db.internal")},
 		GrantAccess: func(g core.LinkGrantContext) error {
 			grantedCh <- g.ConsumerName

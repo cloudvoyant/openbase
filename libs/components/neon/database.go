@@ -32,12 +32,8 @@ type DatabaseArgs struct {
 	Environment string
 	// Kind overrides the default "neon-database" kind stored in openbaseManifest.
 	Kind string
-	// Branch configures unified cross-environment data lineage (defaults to CoW stage <- prod and preview-* <- dev; pass Disabled: true to create a standalone branch).
+	// Branch configures cross-environment data lineage (defaults to CoW stage <- prod and preview-* <- dev; pass Disabled: true to create a standalone branch).
 	Branch *core.BranchConfig
-	// BranchFrom names the parent environment stack to branch from via Neon copy-on-write (defaults to "prod" on stage and "dev" on preview-*).
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) instead.
-	BranchFrom string
 	// Backup overrides tier-default deletion protection on the Neon branch.
 	Backup *bool
 	// Links lists upstream OpenBase resources linked to this database.
@@ -48,14 +44,6 @@ type DatabaseArgs struct {
 	ProjectID pulumi.StringInput
 	// DefaultBranchID sets the root Neon branch ID directly when Project is omitted.
 	DefaultBranchID pulumi.StringInput
-	// ParentBranchID overrides stack-reference lookup of the parent Neon branch ID when BranchFrom is set.
-	//
-	// Deprecated: Use Branch.Source instead.
-	ParentBranchID pulumi.StringInput
-	// BranchStackRef overrides the Pulumi StackReference name used to read the parent environment's branchId output.
-	//
-	// Deprecated: Use Branch.StackRef instead.
-	BranchStackRef string
 	// APIKey supplies the Neon API key used to call reveal_password on the Neon v2 API (inherited from Project when in-memory).
 	APIKey pulumi.StringInput
 	// APIBaseURL overrides the Neon v2 API base URL (used in offline tests).
@@ -187,13 +175,9 @@ type neonParentRefs struct {
 func resolveDBBranchConfig(ctx *pulumi.Context, spec *DatabaseArgs) core.ResolvedBranch {
 	env, err := core.ResolveEnvironment(ctx, spec.Environment)
 	if err != nil {
-		return core.ResolvedBranch{From: spec.BranchFrom, StackRef: spec.BranchStackRef, Source: spec.ParentBranchID}
+		return core.ResolvedBranch{}
 	}
-	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.LegacyBranchInputs{
-		BranchFrom: spec.BranchFrom,
-		StackRef:   spec.BranchStackRef,
-		Source:     spec.ParentBranchID,
-	}, core.BranchDefaults{
+	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.BranchDefaults{
 		StageFromProd:  true,
 		PreviewFromDev: true,
 	})

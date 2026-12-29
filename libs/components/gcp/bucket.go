@@ -45,12 +45,8 @@ type BucketArgs struct {
 	Repo        string
 	Environment string
 	Kind        string
-	// Branch configures unified cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
-	Branch *core.BranchConfig
-	// BranchFrom is the deprecated flat parent environment override.
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) instead.
-	BranchFrom      string
+	// Branch configures cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
+	Branch          *core.BranchConfig
 	Backup          *bool
 	Links           []core.Resource
 	Account         AccountInput
@@ -58,14 +54,10 @@ type BucketArgs struct {
 	BucketNamespace string
 	Location        string
 	StorageClass    string
-	// BranchStackRef is the deprecated flat parent stack reference override.
-	//
-	// Deprecated: Use Branch.StackRef instead.
-	BranchStackRef string
-	// Seed optionally configures eager BranchFrom object seeding (disabled flag, source override, and object/byte caps).
+	// Seed optionally configures eager bucket object seeding (temporary shim for difflab-io; tracked in DIFF-451/DIFF-452/DIFF-453).
 	//
 	// Deprecated: Use Branch (*core.BranchConfig) with Branch.Seed (*core.SeedLimits) instead.
-	Seed         *core.SeedConfig //nolint:staticcheck // Deprecated compatibility shim for existing stacks.
+	Seed         *core.SeedConfig //nolint:staticcheck // Temporary compatibility shim for difflab-io (DIFF-451).
 	CORS         []BucketCORSRule
 	ExtraLabels  map[string]string
 	ForceDestroy *bool
@@ -192,16 +184,23 @@ const sevenDaysSeconds = 604800
 func resolveBucketBranchConfig(ctx *pulumi.Context, spec BucketArgs) core.ResolvedBranch {
 	env, err := core.ResolveEnvironment(ctx, spec.Environment)
 	if err != nil {
-		return core.ResolvedBranch{From: spec.BranchFrom, StackRef: spec.BranchStackRef}
+		return core.ResolvedBranch{}
 	}
-	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.LegacyBranchInputs{
-		BranchFrom: spec.BranchFrom,
-		StackRef:   spec.BranchStackRef,
-		Seed:       spec.Seed,
-	}, core.BranchDefaults{
+	resolved := core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.BranchDefaults{
 		StageFromProd:  false,
 		PreviewFromDev: true,
 	})
+	if spec.Seed != nil && !resolved.Disabled {
+		if spec.Branch == nil || spec.Branch.Seed == nil {
+			resolved.SeedDisabled = spec.Seed.Disabled
+			resolved.MaxObjects = spec.Seed.MaxObjects
+			resolved.MaxBytes = spec.Seed.MaxBytes
+		}
+		if resolved.Source == nil && spec.Seed.Source != nil {
+			resolved.Source = spec.Seed.Source
+		}
+	}
+	return resolved
 }
 
 func registerBucketSeedHook(

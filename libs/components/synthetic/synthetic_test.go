@@ -29,7 +29,7 @@ func TestSyntheticComponents(t *testing.T) {
 				uploads, err := synthetic.NewStorage(ctx, "uploads", &synthetic.StorageArgs{
 					ProjectName: "storefront",
 					Environment: "preview-pr-12",
-					BranchFrom:  "dev",
+					Branch:      &core.BranchConfig{From: "dev"},
 				})
 				if err != nil {
 					return err

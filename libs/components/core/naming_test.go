@@ -58,7 +58,7 @@ func TestNamingAndBranchValidation(t *testing.T) {
 			require.ErrorIs(t, err, core.ErrInvalidIdentifier)
 		})
 
-		t.Run("when BranchFrom references an ephemeral, self, shared, or unknown tier, then NewCustomStateful rejects with ErrInvalidBranchSource", func(t *testing.T) {
+		t.Run("when Branch.From references an ephemeral, self, shared, or unknown tier, then NewCustomStateful rejects with ErrInvalidBranchSource", func(t *testing.T) {
 			// Arrange.
 			cases := []struct{ target, source string }{
 				{"preview-pr-1", "preview-other"},
@@ -73,7 +73,7 @@ func TestNamingAndBranchValidation(t *testing.T) {
 					_, e := core.NewCustomStateful(ctx, "db", &core.CustomStatefulArgs{
 						ProjectName: "orders",
 						Environment: tc.target,
-						BranchFrom:  tc.source,
+						Branch:      &core.BranchConfig{From: tc.source},
 					})
 					return e
 				}, pulumi.WithMocks("orders", tc.target, &noopMocks{}))

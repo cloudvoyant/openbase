@@ -44,10 +44,9 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 				prevStore, err := NewBlobStore(ctx, "uploads-preview", &BlobStoreArgs{
 					ProjectName:        "storefront",
 					Environment:        "preview-pr-9",
-					BranchFrom:         "dev",
 					VercelProjectID:    pulumi.String("prj_1"),
 					BlobReadWriteToken: pulumi.String("vercel_blob_rw_prev"),
-					Seed:               &core.SeedConfig{Source: pulumi.String("vercel_blob_rw_dev")}, //nolint:staticcheck // Verifies legacy SeedConfig shim.
+					Branch:             &core.BranchConfig{From: "dev", Source: pulumi.String("vercel_blob_rw_dev")},
 				})
 				if err != nil {
 					return err
@@ -65,7 +64,7 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 			require.Equal(t, "vercel_blob_rw_dev", <-seedTokCh)
 		})
 
-		t.Run("when SeedDisabled is true, then SeedSourceToken is empty", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true, then SeedSourceToken is empty", func(t *testing.T) {
 			// Arrange.
 			mocks := &blobTestMocks{counts: map[string]int{}}
 			seedTokCh := make(chan string, 1)
@@ -75,9 +74,8 @@ func TestBlobStorePerEnvIsolationAndSeeding(t *testing.T) {
 				prevStore, err := NewBlobStore(ctx, "uploads", &BlobStoreArgs{
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-10",
-					BranchFrom:      "dev",
 					VercelProjectID: pulumi.String("prj_1"),
-					Seed: &core.SeedConfig{ //nolint:staticcheck // Verifies legacy SeedConfig shim.
+					Branch: &core.BranchConfig{
 						Disabled: true,
 						Source:   pulumi.String("vercel_blob_rw_dev"),
 					},

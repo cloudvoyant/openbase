@@ -80,18 +80,6 @@ type BranchDefaults struct {
 	PreviewFromDev bool
 }
 
-// LegacyBranchInputs carries deprecated flat branching and SeedConfig fields for backward compatibility.
-type LegacyBranchInputs struct {
-	// BranchFrom is the deprecated flat parent environment override.
-	BranchFrom string
-	// StackRef is the deprecated flat BranchStackRef override.
-	StackRef string
-	// Source is the deprecated flat ParentBranchID or Seed.Source override.
-	Source pulumi.StringInput
-	// Seed is the deprecated flat SeedConfig override.
-	Seed *SeedConfig //nolint:staticcheck // Deprecated compatibility shim for existing stacks.
-}
-
 // ResolvedBranch holds normalized branching lineage, stack reference, source override, and seed limits.
 type ResolvedBranch struct {
 	// From is the resolved parent environment name, or "" when branching is disabled or inapplicable.
@@ -110,31 +98,36 @@ type ResolvedBranch struct {
 	MaxBytes int64
 }
 
-// ResolveBranchConfig normalizes unified BranchConfig and deprecated flat inputs against tier defaults.
+// ResolveBranchConfig normalizes BranchConfig against provider tier defaults.
 func ResolveBranchConfig(
 	ctx *pulumi.Context,
 	env Environment,
 	project string,
 	cfg *BranchConfig,
-	legacy LegacyBranchInputs,
 	defaults BranchDefaults,
 ) ResolvedBranch {
 	if cfg != nil && cfg.Disabled {
 		return ResolvedBranch{Disabled: true, SeedDisabled: true}
 	}
-	from := resolveBranchParentEnv(env, cfg, legacy.BranchFrom, defaults)
-	explicitRef := legacy.StackRef
-	if cfg != nil && cfg.StackRef != "" {
+	from := resolveBranchParentEnv(env, cfg, defaults)
+	explicitRef := ""
+	var source pulumi.StringInput
+	var maxObj int
+	var maxBytes int64
+	if cfg != nil {
 		explicitRef = cfg.StackRef
+		source = cfg.Source
+		if cfg.Seed != nil {
+			maxObj = cfg.Seed.MaxObjects
+			maxBytes = cfg.Seed.MaxBytes
+		}
 	}
-	maxObj, maxBytes, seedDisabled := resolveBranchSeedSettings(cfg, legacy.Seed)
 	return ResolvedBranch{
-		From:         from,
-		StackRef:     DefaultBranchStackRef(ctx, project, from, explicitRef),
-		Source:       resolveBranchSourceInput(cfg, legacy),
-		SeedDisabled: seedDisabled,
-		MaxObjects:   maxObj,
-		MaxBytes:     maxBytes,
+		From:       from,
+		StackRef:   DefaultBranchStackRef(ctx, project, from, explicitRef),
+		Source:     source,
+		MaxObjects: maxObj,
+		MaxBytes:   maxBytes,
 	}
 }
 
@@ -450,12 +443,8 @@ type CustomStatefulArgs struct {
 	Repo        string
 	Environment string
 	Kind        string
-	// Branch configures unified cross-environment data lineage (From, StageFrom, PreviewFrom, Disabled, StackRef, Source, Seed).
-	Branch *BranchConfig
-	// BranchFrom is the deprecated flat parent environment override.
-	//
-	// Deprecated: Use Branch (&core.BranchConfig{From: ...}) instead.
-	BranchFrom  string
+	// Branch configures cross-environment data lineage (From, StageFrom, PreviewFrom, Disabled, StackRef, Source, Seed).
+	Branch      *BranchConfig
 	Backup      *bool
 	Links       []Resource
 	Attributes  map[string]pulumi.StringInput
@@ -474,12 +463,12 @@ func NewCustomStateful(ctx *pulumi.Context, name string, args *CustomStatefulArg
 	if args == nil {
 		args = &CustomStatefulArgs{}
 	}
-	branchFrom := args.BranchFrom
+	branchFrom := ""
 	if env, err := ResolveEnvironment(ctx, args.Environment); err == nil {
-		resolved := ResolveBranchConfig(ctx, env, ResolveProject(ctx, args.ProjectName), args.Branch, LegacyBranchInputs{
-			BranchFrom: args.BranchFrom,
-		}, BranchDefaults{})
+		resolved := ResolveBranchConfig(ctx, env, ResolveProject(ctx, args.ProjectName), args.Branch, BranchDefaults{})
 		branchFrom = resolved.From
+	} else if args.Branch != nil && !args.Branch.Disabled {
+		branchFrom = args.Branch.From
 	}
 	res := &CustomStateful{}
 	meta, err := InitStateful(ctx, "openbase:core:StatefulResource", "custom-stateful", res, &res.StatefulMeta, StatefulSpec{
@@ -508,9 +497,9 @@ func NewCustomStateful(ctx *pulumi.Context, name string, args *CustomStatefulArg
 
 // Private helpers ------------------------------------------------------------
 
-func resolveBranchParentEnv(env Environment, cfg *BranchConfig, legacyFrom string, defaults BranchDefaults) string {
-	if from := explicitBranchFrom(cfg, legacyFrom); from != "" {
-		return from
+func resolveBranchParentEnv(env Environment, cfg *BranchConfig, defaults BranchDefaults) string {
+	if cfg != nil && cfg.From != "" {
+		return cfg.From
 	}
 	if env == EnvStage {
 		return tierBranchFrom(cfg, true, defaults.StageFromProd)
@@ -519,13 +508,6 @@ func resolveBranchParentEnv(env Environment, cfg *BranchConfig, legacyFrom strin
 		return tierBranchFrom(cfg, false, defaults.PreviewFromDev)
 	}
 	return ""
-}
-
-func explicitBranchFrom(cfg *BranchConfig, legacyFrom string) string {
-	if cfg != nil && cfg.From != "" {
-		return cfg.From
-	}
-	return legacyFrom
 }
 
 func tierBranchFrom(cfg *BranchConfig, isStage, fallbackEnabled bool) string {
@@ -545,29 +527,6 @@ func tierBranchFrom(cfg *BranchConfig, isStage, fallbackEnabled bool) string {
 		return string(EnvDev)
 	}
 	return ""
-}
-
-func resolveBranchSeedSettings(cfg *BranchConfig, legacySeed *SeedConfig) (int, int64, bool) { //nolint:staticcheck // Deprecated compatibility shim.
-	if cfg != nil && cfg.Seed != nil {
-		return cfg.Seed.MaxObjects, cfg.Seed.MaxBytes, false
-	}
-	if legacySeed != nil {
-		return legacySeed.MaxObjects, legacySeed.MaxBytes, legacySeed.Disabled
-	}
-	return 0, 0, false
-}
-
-func resolveBranchSourceInput(cfg *BranchConfig, legacy LegacyBranchInputs) pulumi.StringInput {
-	if cfg != nil && cfg.Source != nil {
-		return cfg.Source
-	}
-	if legacy.Source != nil {
-		return legacy.Source
-	}
-	if legacy.Seed != nil {
-		return legacy.Seed.Source
-	}
-	return nil
 }
 
 func buildEscapeHatchLink(

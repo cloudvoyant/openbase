@@ -30,10 +30,6 @@ const (
 	VisibilityInternal = core.VisibilityInternal
 	// VisibilityPrivate restricts ingress to internal VPC/Google traffic with IAM enforcement.
 	VisibilityPrivate = core.VisibilityPrivate
-	// VisibilityWorker is a deprecated alias for VisibilityPrivate.
-	//
-	// Deprecated: Use core.VisibilityPrivate (or gcp.VisibilityPrivate) instead.
-	VisibilityWorker core.Visibility = "worker"
 )
 
 var (
@@ -71,7 +67,7 @@ type CloudRunServiceArgs struct {
 	Image                    pulumi.StringInput
 	Command                  []string
 	ContainerArgs            []string
-	// Visibility selects 3-tier exposure (core.VisibilityPublic, core.VisibilityInternal, or core.VisibilityPrivate; deprecated gcp.VisibilityWorker maps to private).
+	// Visibility selects 3-tier exposure (core.VisibilityPublic, core.VisibilityInternal, or core.VisibilityPrivate).
 	Visibility     core.Visibility
 	Ingress        string
 	Port           int
@@ -233,9 +229,6 @@ type sharedRefs struct {
 func validateCloudRunSpec(spec CloudRunServiceArgs) (core.Visibility, error) {
 	if spec.Image == nil {
 		return "", ErrImageRequired
-	}
-	if spec.Visibility == VisibilityWorker {
-		return core.VisibilityPrivate, nil
 	}
 	return core.ParseVisibility(spec.Visibility)
 }

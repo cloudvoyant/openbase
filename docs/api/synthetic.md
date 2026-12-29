@@ -50,7 +50,7 @@ func NewStorage(ctx *pulumi.Context, name string, args *StorageArgs, opts ...pul
 | `Repo` | `string` | No | Repository slug for tags. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Kind` | `string` | No | Resource kind (defaults to `"synthetic-storage"`). |
-| `BranchFrom` | `string` | No | Parent environment stack to branch from (`"prod"` on `stage`, `"dev"` on `preview-*`). |
+| `Branch` | `*core.BranchConfig` | No | Cross-environment branching configuration (`From`, `StageFrom`, `PreviewFrom`, `Disabled`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection. |
 | `Links` | `[]core.Resource` | No | Upstream resources linked via `ResolveLinks`. |
 

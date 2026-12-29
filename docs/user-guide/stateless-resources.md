@@ -28,8 +28,6 @@ Every OpenBase compute service implements `core.ServiceResource` (`ServiceURL()`
 | `core.VisibilityInternal` | `"internal"` | Exposed only behind platform edge auth (GCP Cloud Run IAM or Envoy Gateway `SecurityPolicy`). |
 | `core.VisibilityPrivate` | `"private"` | Internal network / cluster-local traffic only (`INGRESS_TRAFFIC_INTERNAL_ONLY` on Cloud Run). |
 
-> **Backward compatibility:** `gcp.VisibilityWorker` remains accepted as a deprecated alias for `core.VisibilityPrivate`.
-
 ## Automatic `Links` wiring (IAM + runtime bindings)
 
 Passing upstream resources in `Links: []core.Resource{...}` wires **both** least-privilege IAM / Workload Identity permissions **and** standard runtime `Env` and `Secrets` bindings (`core.LinkBindings`):

@@ -35,16 +35,8 @@ type BlobStoreArgs struct {
 	Repo        string
 	Environment string
 	Kind        string
-	// Branch configures unified cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
-	Branch *core.BranchConfig
-	// BranchFrom is the deprecated flat parent environment override.
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) instead.
-	BranchFrom string
-	// BranchStackRef is the deprecated flat parent stack reference override.
-	//
-	// Deprecated: Use Branch.StackRef instead.
-	BranchStackRef           string
+	// Branch configures cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
+	Branch                   *core.BranchConfig
 	Backup                   *bool
 	Links                    []core.Resource
 	Project                  ProjectInput
@@ -60,10 +52,6 @@ type BlobStoreArgs struct {
 	APIToken pulumi.StringInput
 	// BlobReadWriteToken optionally overrides automatic token resolution for this store.
 	BlobReadWriteToken pulumi.StringInput
-	// Seed optionally configures eager BranchFrom blob seeding (disabled flag, source token override, and object/byte caps).
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) with Branch.Seed (*core.SeedLimits) instead.
-	Seed *core.SeedConfig //nolint:staticcheck // Deprecated compatibility shim for existing stacks.
 }
 
 // BlobStore is the provisioned per-environment Vercel Blob store handle with isolated storage, resolved token, and BranchFrom seeding.
@@ -171,13 +159,9 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 func resolveBlobBranchConfig(ctx *pulumi.Context, spec BlobStoreArgs) core.ResolvedBranch {
 	env, err := core.ResolveEnvironment(ctx, spec.Environment)
 	if err != nil {
-		return core.ResolvedBranch{From: spec.BranchFrom, StackRef: spec.BranchStackRef}
+		return core.ResolvedBranch{}
 	}
-	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.LegacyBranchInputs{
-		BranchFrom: spec.BranchFrom,
-		StackRef:   spec.BranchStackRef,
-		Seed:       spec.Seed,
-	}, core.BranchDefaults{
+	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.BranchDefaults{
 		StageFromProd:  false,
 		PreviewFromDev: true,
 	})
