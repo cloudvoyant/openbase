@@ -123,8 +123,8 @@ Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResour
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
+| `Account` | `AccountInput` | No | Legacy fallback `*Account` or `LookupAccount(plat, name)` used only when `Project` is `nil`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
 | `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
 | `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`). |
@@ -165,8 +165,8 @@ Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)` (fallback GCP project when `Project` and `GCPProject` are unset or empty). |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` to target the product's dedicated GCP project while supporting cross-project GKE Workload Identity bindings via `Links`. |
+| `Account` | `AccountInput` | No | Legacy fallback `*Account` or `LookupAccount(plat, name)` used only when `Project` is `nil`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project while supporting cross-project GKE Workload Identity bindings via `Links` (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override (highest precedence over `Project` and `Account`). |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Branch` | `*core.BranchConfig` | No | Cross-environment branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
@@ -226,7 +226,8 @@ func RenderVMStartupScript(sshUser string, idleMinutes int, extraScript string) 
 | `ProjectName` | `string` | No | Logical application/project name for resource naming and labels. |
 | `Repo` | `string` | No | Source repository identifier for labels. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `Account` | `AccountInput` | No | Legacy fallback `*Account` or `LookupAccount(plat, name)` used only when `Project` is `nil`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
 | `Zone` | `string` | No | GCE zone (defaults to `"us-central1-a"`). |
 | `Network` / `Subnetwork` | `string` / `pulumi.StringPtrInput` | No | VPC network (defaults to `"default"`) and optional subnetwork. |

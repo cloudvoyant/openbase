@@ -86,6 +86,7 @@ gcpProj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
 ```
 
 - **Default APIs:** When managing or importing a product project, `gcp.NewProject` enables `storage`, `secretmanager`, `artifactregistry`, `logging`, and `iam` automatically (override via `Services`).
+- **Adopting manually created resources:** Every non-idempotent GCP resource supports a dedicated `Import*ID` field (`ImportWorkloadIdentityPoolID`, `ImportKeyRingID`, `ImportBillingExportDatasetID` on `gcp.AccountArgs`; `ImportProjectID`, `ImportRepositoryID` on `gcp.ProjectArgs`), while API enablements (`projects.Service`) and IAM member bindings are idempotent in GCP.
 - **Folder placement:** Pass `FolderID` to place a new project under a GCP folder instead of the inherited `OrgID`.
 - **Zero-cost log routing:** `RouteClusterLogsFromAccount: true` creates a host-project `logging.ProjectSink` filtering `resource.type="k8s_container" AND resource.labels.namespace_name=~"^<project>-"`, grants the sink writer `roles/logging.bucketWriter` on the product project, and installs a matching host `logging.ProjectExclusion` so logs are billed only once in the product project.
 

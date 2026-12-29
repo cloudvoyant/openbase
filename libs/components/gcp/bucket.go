@@ -41,16 +41,18 @@ type BucketCORSRule struct {
 
 // BucketArgs configures a Google Cloud Storage Bucket component.
 type BucketArgs struct {
+	// ProjectName overrides the OpenBase logical application slug used in naming and labels (defaults to ctx.Project(); does not select a GCP project).
 	ProjectName string
 	Repo        string
 	Environment string
 	Kind        string
 	// Branch configures cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
-	Branch  *core.BranchConfig
-	Backup  *bool
-	Links   []core.Resource
+	Branch *core.BranchConfig
+	Backup *bool
+	Links  []core.Resource
+	// Account optionally supplies a legacy fallback GCP project only when Project is nil; prefer Project (gcp.LookupProject(shared, "gcp")) so product buckets never land in the platform account.
 	Account AccountInput
-	// Project optionally inherits the dedicated per-product GCP project from gcp.Project or gcp.LookupProject(shared, "gcp").
+	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so the bucket is provisioned in the product's dedicated Google Cloud project (never falling back to Account when set).
 	Project         ProjectInput
 	GCPProject      pulumi.StringPtrInput
 	BucketNamespace string
@@ -137,7 +139,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	}
 	spec := *args
 	branchCfg := resolveBucketBranchConfig(ctx, spec)
-	spec.GCPProject = resolveBucketGCPProject(spec)
+	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account)
 	res := &Bucket{}
 	meta, err := core.InitStateful(ctx, "openbase:gcp:Bucket", "gcp-bucket", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -177,29 +179,6 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 // Private helpers ------------------------------------------------------------
 
 const sevenDaysSeconds = 604800
-
-func resolveBucketGCPProject(spec BucketArgs) pulumi.StringPtrInput {
-	if spec.GCPProject != nil {
-		return spec.GCPProject
-	}
-	var projOut, accOut pulumi.StringOutput
-	if spec.Project != nil {
-		projOut = spec.Project.gcpProjectValues().gcpProject
-	}
-	if spec.Account != nil {
-		accOut = spec.Account.gcpAccountValues().gcpProject
-	}
-	switch {
-	case isOutputSet(projOut) && isOutputSet(accOut):
-		return coalesceStringPtrOutput(projOut, accOut)
-	case isOutputSet(projOut):
-		return nonEmptyStrPtrOutput(projOut)
-	case isOutputSet(accOut):
-		return nonEmptyStrPtrOutput(accOut)
-	default:
-		return nil
-	}
-}
 
 func resolveBucketBranchConfig(ctx *pulumi.Context, spec BucketArgs) core.ResolvedBranch {
 	env, err := core.ResolveEnvironment(ctx, spec.Environment)

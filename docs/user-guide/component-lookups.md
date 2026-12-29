@@ -56,10 +56,9 @@ authProj := kinde.LookupProject(shared, "auth")
   ```go
   shared, err := openbase.LookupShared(ctx, "acme/storefront-shared/shared")
   ```
-- **Per-product GCP project propagation:** `gcp.LookupProject(shared, "gcp")` exports `GCPProject` and `GCPProjectNumber` from `openbaseManifest`. Pass `Project: gcpProj` into `gcp.NewBucket` (and future project-owned `gcp.NewGKECluster` components) so buckets, secrets, and storage bindings stay in the product's GCP project even when workloads run on the shared platform cluster:
+- **Per-product GCP project propagation:** `gcp.LookupProject(shared, "gcp")` exports `GCPProject` and `GCPProjectNumber` from `openbaseManifest`. Pass `Project: gcpProj` into every application-scoped GCP resource (`gcp.NewBucket`, `gcp.NewCloudRunService`, `gcp.NewVMTemplate`, `gcp.NewVM`) so buckets, services, VMs, and storage bindings always live in the product's GCP project and never fall back to the platform `devops` account (if `Project` has an empty `gcpProject` output, OpenBase fails fast with `gcp.ErrProjectGCPProjectRequired`):
   ```go
   artifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-  	Account: gcp.LookupAccount(plat, "gcp"), // fallback if shared has not adopted a product project yet
   	Project: gcp.LookupProject(shared, "gcp"),
   })
   ```

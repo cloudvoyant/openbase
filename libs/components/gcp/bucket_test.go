@@ -299,7 +299,7 @@ func TestBucketProjectIsolationAndCrossProjectWIF(t *testing.T) {
 			require.Equal(t, wifPrincipal, iamRec.inputs["member"].StringValue())
 		})
 
-		t.Run("when Project has an empty gcpProject output at runtime and Account is also provided, then NewBucket falls back to Account.GCPProject", func(t *testing.T) {
+		t.Run("when Project has an empty gcpProject output at runtime even if Account is also provided, then NewBucket fails with ErrProjectGCPProjectRequired instead of falling back to the platform account", func(t *testing.T) {
 			// Arrange.
 			mocks := &bucketTestMocks{}
 
@@ -322,10 +322,7 @@ func TestBucketProjectIsolationAndCrossProjectWIF(t *testing.T) {
 			}, pulumi.WithMocks("difflab-io", "dev", mocks))
 
 			// Assert.
-			require.NoError(t, err)
-			bktRec, ok := mocks.findFirst("gcp:storage/bucket:Bucket")
-			require.True(t, ok)
-			require.Equal(t, "devops-466002", bktRec.inputs["project"].StringValue())
+			require.ErrorIs(t, err, ErrProjectGCPProjectRequired)
 		})
 	})
 }

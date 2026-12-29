@@ -12,6 +12,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
@@ -25,6 +26,8 @@ var (
 	ErrLogSourceProjectRequired = errors.New("gcp: log source GCP project is required when RouteClusterLogsFromAccount is enabled")
 	// ErrLogTargetProjectRequired reports routing cluster logs from Account without a dedicated product GCP project.
 	ErrLogTargetProjectRequired = errors.New("gcp: dedicated product GCP project is required when routing cluster logs from Account")
+	// ErrProjectGCPProjectRequired reports a gcp.Project handle whose gcpProject output is empty, preventing silent fallback into the platform account's GCP project.
+	ErrProjectGCPProjectRequired = errors.New("gcp: Project has an empty gcpProject output; configure a product GCP project in infra/shared instead of falling back to the platform account")
 )
 
 // ProjectInput is satisfied by in-memory *Project handles and cross-stack *ProjectRef lookups.
@@ -616,16 +619,33 @@ func nonEmptyStrPtrOutput(out pulumi.StringOutput) pulumi.StringPtrOutput {
 	}).(pulumi.StringPtrOutput)
 }
 
-func coalesceStringPtrOutput(primary, fallback pulumi.StringOutput) pulumi.StringPtrOutput {
-	return pulumi.All(primary, fallback).ApplyT(func(vs []any) *string {
-		if p, _ := vs[0].(string); strings.TrimSpace(p) != "" {
-			trimmed := strings.TrimSpace(p)
-			return &trimmed
+func resolveProductGCPProject(explicit pulumi.StringPtrInput, proj ProjectInput, acc AccountInput) pulumi.StringPtrInput {
+	if explicit != nil {
+		return explicit
+	}
+	if proj != nil {
+		return requireProjectGCPProject(proj.gcpProjectValues().gcpProject)
+	}
+	if acc != nil {
+		accProj := acc.gcpAccountValues().gcpProject
+		if pulumix.IsSet(accProj) {
+			return nonEmptyStrPtrOutput(accProj)
 		}
-		if f, _ := vs[1].(string); strings.TrimSpace(f) != "" {
-			trimmed := strings.TrimSpace(f)
-			return &trimmed
+	}
+	return nil
+}
+
+func requireProjectGCPProject(out pulumi.StringOutput) pulumi.StringPtrOutput {
+	if !pulumix.IsSet(out) {
+		return pulumi.String("").ToStringOutput().ApplyT(func(string) (*string, error) {
+			return nil, ErrProjectGCPProjectRequired
+		}).(pulumi.StringPtrOutput)
+	}
+	return out.ApplyT(func(s string) (*string, error) {
+		trimmed := strings.TrimSpace(s)
+		if trimmed == "" {
+			return nil, ErrProjectGCPProjectRequired
 		}
-		return nil
+		return &trimmed, nil
 	}).(pulumi.StringPtrOutput)
 }

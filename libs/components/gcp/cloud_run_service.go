@@ -168,12 +168,7 @@ func NewCloudRunService(
 	}
 	spec := *args
 	spec.Visibility = vis
-	if spec.Account != nil && spec.GCPProject == nil {
-		acc := spec.Account.gcpAccountValues()
-		if isOutputSet(acc.gcpProject) {
-			spec.GCPProject = nonEmptyStrPtrOutput(acc.gcpProject)
-		}
-	}
+	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account)
 	res := &CloudRunService{visibility: vis}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:CloudRunService", "gcp-cloud-run", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,

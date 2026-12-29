@@ -686,6 +686,14 @@ func mockSharedStackOutputs() resource.PropertyValue {
 			"org":     resource.NewStringProperty("cloudvoyant"),
 			"project": resource.NewStringProperty("storefront"),
 			"resources": resource.NewObjectProperty(resource.PropertyMap{
+				"gcp": resource.NewObjectProperty(resource.PropertyMap{
+					"kind": resource.NewStringProperty("gcp-project"),
+					"attributes": resource.NewObjectProperty(resource.PropertyMap{
+						"gcpProject":       resource.NewStringProperty("cloudvoyant-openbase"),
+						"gcpProjectNumber": resource.NewStringProperty("785485436615"),
+						"repositoryId":     resource.NewStringProperty("orders-shared-ar"),
+					}),
+				}),
 				"shared-assets": resource.NewObjectProperty(resource.PropertyMap{
 					"kind": resource.NewStringProperty("gcp-bucket"),
 					"attributes": resource.NewObjectProperty(resource.PropertyMap{

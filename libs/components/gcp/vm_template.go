@@ -88,8 +88,10 @@ type VMTemplateArgs struct {
 	Repo string
 	// Environment is the deployment environment (dev, stage, prod, preview-*).
 	Environment string
-	// Account optionally supplies GCP project defaults from an infra/platform gcp.Account.
+	// Account optionally supplies legacy GCP project defaults only when Project is nil; prefer Project (gcp.LookupProject(shared, "gcp")) so product VMs never land in the platform account.
 	Account AccountInput
+	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so VMs are provisioned in the product's dedicated Google Cloud project.
+	Project ProjectInput
 	// GCPProject overrides the target Google Cloud project ID.
 	GCPProject pulumi.StringPtrInput
 	// Zone is the default GCE zone associated with this template (defaults to "us-central1-a").
@@ -245,7 +247,7 @@ func resolveVMConfig(meta core.ResourceMeta, args VMTemplateArgs) resolvedVMConf
 		assignExternalIP = *args.AssignExternalIP
 	}
 	return resolvedVMConfig{
-		gcpProject:       resolveVMProject(args.GCPProject, args.Account),
+		gcpProject:       resolveProductGCPProject(args.GCPProject, args.Project, args.Account),
 		zone:             defaultStr(args.Zone, DefaultVMZone),
 		network:          defaultStr(args.Network, "default"),
 		subnetwork:       args.Subnetwork,
@@ -471,16 +473,6 @@ func provisionGCEInstanceTemplate(
 	}
 	res.Template = tmpl
 	res.InstanceTemplateSelfLink = tmpl.SelfLink
-	return nil
-}
-
-func resolveVMProject(gcpProject pulumi.StringPtrInput, account AccountInput) pulumi.StringPtrInput {
-	if gcpProject != nil {
-		return gcpProject
-	}
-	if account != nil {
-		return account.gcpAccountValues().gcpProject
-	}
 	return nil
 }
 
