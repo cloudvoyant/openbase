@@ -16,7 +16,7 @@ Stateless resources represent compute, routing, and identity bindings that hold 
 | `gcp.NewVMTemplate` | `libs/components/gcp` | Reusable GCE `InstanceTemplate`, runtime SA, IAP SSH firewall, optional dynamic runner SA | No |
 | `vercel.NewWebApp` | `libs/components/vercel` | Vercel deployment, scoped env vars, preview/custom domain aliases, OIDC + runtime `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
 | `kinde.NewOidcApp` | `libs/components/kinde` | Per-environment OIDC tier routing, callback/logout URLs, and `OIDC_*` link bindings | No |
-| `k8s.NewService` | `libs/components/k8s` | Auto stack-root Namespace, Knative `ksvc` (or `Deployment`), Envoy Gateway `HTTPRoute` + `SecurityPolicy`, `AllowedProjects` `NetworkPolicy`, cluster-aware `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
+| `k8s.NewService` | `libs/components/k8s` | Auto stack-root Namespace, Knative `ksvc` (or `Deployment`), Envoy Gateway `HTTPRoute` + `SecurityPolicy`, cluster-aware `Links` | Yes (`public`, `authenticated`, `internal`, `private`) |
 | `k8s.NewSandboxPool` | `libs/components/k8s` | Isolated sandbox Namespace, `agent-sandbox` `SandboxTemplate` (gVisor/Kata), `ResourceQuota`, least-privilege RBAC, egress-restricted `NetworkPolicy` | No |
 | `synthetic.NewService` | `libs/components/synthetic` | Deterministic offline service double for unit tests | Yes (`public`, `authenticated`, `internal`, `private`) |
 

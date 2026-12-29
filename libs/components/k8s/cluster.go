@@ -4,7 +4,7 @@ package k8s
 import (
 	"errors"
 	"fmt"
-	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -18,6 +18,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
+	"github.com/cloudvoyant/openbase/libs/goutils"
 )
 
 // Public API -----------------------------------------------------------------
@@ -215,12 +216,11 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	if args == nil {
 		args = &ClusterArgs{}
 	}
-	name = defaultK8sStr(name, "k8s")
-	orgScope := core.OrgScope(args.Org, ctx.Organization())
+	name = goutils.DefaultString(name, "k8s")
 	res := &Cluster{}
 	info, err := core.InitAccount(ctx, "openbase:k8s:Cluster", "k8s-cluster", res, &res.AccountMeta, core.AccountSpec{
 		Name: name,
-		Org:  orgScope,
+		Org:  core.OrgScope(args.Org, ctx.Organization()),
 	}, opts...)
 	if err != nil {
 		return nil, err
@@ -238,13 +238,22 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	if plat == nil {
 		return nil
 	}
-	aliasName := firstAlias(name)
-	clusterID := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "clusterId"))
-	baseDomain := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "baseDomain", "k8sBaseDomain"))
-	gwNS := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "gatewayNamespace"))
-	pubGW := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "publicGatewayName"))
-	bypassHdr := unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassHeader"))
-	bypassSec := secretAttr(plat.ManifestAttr("k8s-cluster", name, "protectionBypassSecret"))
+	providerKey := "k8s"
+	if len(name) > 0 {
+		providerKey = goutils.DefaultString(name[0], "k8s")
+	}
+	attr := func(key string, fallback ...string) pulumi.StringOutput {
+		return goutils.UnsecretStringOutput(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+	}
+	secAttr := func(key string, fallback ...string) pulumi.StringOutput {
+		return goutils.SecretStringOutput(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+	}
+	clusterID := attr("clusterId")
+	baseDomain := attr("baseDomain", "k8sBaseDomain")
+	gwNS := attr("gatewayNamespace")
+	pubGW := attr("publicGatewayName")
+	bypassHdr := attr("protectionBypassHeader")
+	bypassSec := secAttr("protectionBypassSecret")
 	return &ClusterRef{
 		ClusterID:              clusterID,
 		BaseDomain:             baseDomain,
@@ -253,35 +262,33 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 		ProtectionBypassHeader: bypassHdr,
 		ProtectionBypassSecret: bypassSec,
 		data: k8sClusterData{
-			providerKey:          defaultK8sStr(aliasName, "k8s"),
+			providerKey:          providerKey,
 			clusterID:            clusterID,
-			kubeconfig:           secretAttr(plat.ManifestAttr("k8s-cluster", name, "kubeconfig")),
-			contextName:          unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "context")),
+			kubeconfig:           secAttr("kubeconfig"),
+			contextName:          attr("context"),
 			gatewayNamespace:     gwNS,
 			publicGatewayName:    pubGW,
-			internalGatewayName:  unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalGatewayName")),
+			internalGatewayName:  attr("internalGatewayName"),
 			baseDomain:           baseDomain,
-			internalBaseDomain:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalBaseDomain")),
-			tlsSecretName:        unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "tlsSecretName")),
+			internalBaseDomain:   attr("internalBaseDomain"),
+			tlsSecretName:        attr("tlsSecretName"),
 			bypassHeader:         bypassHdr,
 			bypassSecret:         bypassSec,
-			defaultCPURequest:    unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuRequest")),
-			defaultMemoryRequest: unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryRequest")),
-			defaultCPULimit:      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultCpuLimit")),
-			defaultMemoryLimit:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "defaultMemoryLimit")),
-			oidcIssuerURL:        unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcIssuerUrl")),
-			oidcClientID:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientId")),
-			oidcClientSecret:     secretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcClientSecret")),
-			oidcRedirectURL:      unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcRedirectUrl")),
-			oidcCookieDomain:     unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthOidcCookieDomain")),
-			jwtIssuerURL:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtIssuerUrl")),
-			jwtJWKSURI:           unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtJwksUri")),
-			jwtAudiences:         unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthJwtAudiences")),
-			publicPaths:          unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "internalAuthPublicPaths")),
-			hasInternalAuthKnown: false,
-			hasInternalAuthOut:   boolAttr(unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "hasInternalAuth")), false),
-			allowedProjectsKnown: false,
-			allowedProjectsOut:   unsecretAttr(plat.ManifestAttr("k8s-cluster", name, "allowedProjects")),
+			defaultCPURequest:    attr("defaultCpuRequest"),
+			defaultMemoryRequest: attr("defaultMemoryRequest"),
+			defaultCPULimit:      attr("defaultCpuLimit"),
+			defaultMemoryLimit:   attr("defaultMemoryLimit"),
+			oidcIssuerURL:        attr("internalAuthOidcIssuerUrl"),
+			oidcClientID:         attr("internalAuthOidcClientId"),
+			oidcClientSecret:     secAttr("internalAuthOidcClientSecret"),
+			oidcRedirectURL:      attr("internalAuthOidcRedirectUrl"),
+			oidcCookieDomain:     attr("internalAuthOidcCookieDomain"),
+			jwtIssuerURL:         attr("internalAuthJwtIssuerUrl"),
+			jwtJWKSURI:           attr("internalAuthJwtJwksUri"),
+			jwtAudiences:         attr("internalAuthJwtAudiences"),
+			publicPaths:          attr("internalAuthPublicPaths"),
+			hasInternalAuthOut:   goutils.BoolStringOutput(attr("hasInternalAuth"), false),
+			allowedProjectsOut:   attr("allowedProjects"),
 		},
 	}
 }
@@ -333,13 +340,36 @@ type k8sClusterData struct {
 	allowedProjectsOut   pulumi.StringOutput
 }
 
+type resolvedResources struct {
+	cpuReq, memReq, cpuLim, memLim pulumi.StringOutput
+}
+
+func resolveContainerResources(explicit *ResourceLimits, data k8sClusterData) resolvedResources {
+	var l ResourceLimits
+	if explicit != nil {
+		l = *explicit
+	}
+	pick := func(val string, clusterOut pulumi.StringOutput, fallback string) pulumi.StringOutput {
+		if trimmed := strings.TrimSpace(val); trimmed != "" {
+			return pulumi.String(trimmed).ToStringOutput()
+		}
+		return goutils.NonEmptyStringOutput(clusterOut, fallback)
+	}
+	return resolvedResources{
+		cpuReq: pick(l.CPURequest, data.defaultCPURequest, DefaultCPURequest),
+		memReq: pick(l.MemoryRequest, data.defaultMemoryRequest, DefaultMemoryRequest),
+		cpuLim: pick(l.CPULimit, data.defaultCPULimit, DefaultCPULimit),
+		memLim: pick(l.MemoryLimit, data.defaultMemoryLimit, DefaultMemoryLimit),
+	}
+}
+
 func (c *Cluster) k8sClusterValues() k8sClusterData {
 	if c == nil {
 		return k8sClusterData{}
 	}
 	out := c.data
 	out.local = c
-	out.providerKey = defaultK8sStr(c.OpenBaseAccount().Name, "k8s")
+	out.providerKey = goutils.DefaultString(c.OpenBaseAccount().Name, "k8s")
 	out.clusterID = c.ClusterID
 	out.gatewayNamespace = c.GatewayNamespace
 	out.publicGatewayName = c.PublicGatewayName
@@ -372,13 +402,13 @@ func checkClusterProjectAllowed(project string, data k8sClusterData) error {
 }
 
 func enforceRemoteClusterProjectAllowed(project string, data k8sClusterData, passThrough pulumi.StringOutput) pulumi.StringOutput {
-	if data.allowedProjectsKnown || !isK8sOutputSet(data.allowedProjectsOut) {
+	if data.allowedProjectsKnown || !goutils.IsStringOutputSet(data.allowedProjectsOut) {
 		return passThrough
 	}
 	return pulumi.All(data.allowedProjectsOut, passThrough).ApplyT(func(vs []any) (string, error) {
 		csv, _ := vs[0].(string)
 		val, _ := vs[1].(string)
-		allowed := splitCSV(csv)
+		allowed := goutils.SplitCSV(csv)
 		if len(allowed) == 0 {
 			return val, nil
 		}
@@ -395,8 +425,6 @@ type stackNamespaceState struct {
 	Namespace          *corev1.Namespace
 	LimitRange         *corev1.LimitRange
 	ServiceAccount     *corev1.ServiceAccount
-	Role               *rbacv1.Role
-	RoleBinding        *rbacv1.RoleBinding
 	Name               string
 	ServiceAccountName string
 }
@@ -423,15 +451,14 @@ func resolveClusterProvider(ctx *pulumi.Context, data k8sClusterData) (*kubernet
 	}
 	memoMu.Unlock()
 
-	provName := core.BoundedName("openbase-k8s-provider-"+data.providerKey, 63)
 	provArgs := &kubernetes.ProviderArgs{}
-	if isK8sOutputSet(data.kubeconfig) {
+	if goutils.IsStringOutputSet(data.kubeconfig) {
 		provArgs.Kubeconfig = data.kubeconfig
 	}
-	if isK8sOutputSet(data.contextName) {
+	if goutils.IsStringOutputSet(data.contextName) {
 		provArgs.Context = data.contextName
 	}
-	prov, err := kubernetes.NewProvider(ctx, provName, provArgs)
+	prov, err := kubernetes.NewProvider(ctx, core.BoundedName("openbase-k8s-provider-"+data.providerKey, 63), provArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -487,90 +514,42 @@ func createStackNamespace(
 		nsOpts = append(nsOpts, pulumi.Protect(true))
 	}
 	ns, err := corev1.NewNamespace(ctx, "k8s-ns-"+nsName, &corev1.NamespaceArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:   pulumi.String(nsName),
-			Labels: labels,
-		},
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(nsName), Labels: labels},
 	}, nsOpts...)
 	if err != nil {
 		return nil, err
 	}
-	lr, err := createNamespaceLimitRange(ctx, provider, ns, nsName, labels, data)
-	if err != nil {
-		return nil, err
-	}
-	sa, role, binding, err := createBaselineRBAC(ctx, provider, ns, nsName, labels)
-	if err != nil {
-		return nil, err
-	}
-	return &stackNamespaceState{
-		Namespace:          ns,
-		LimitRange:         lr,
-		ServiceAccount:     sa,
-		Role:               role,
-		RoleBinding:        binding,
-		Name:               nsName,
-		ServiceAccountName: "openbase-workload",
-	}, nil
-}
-
-func createNamespaceLimitRange(
-	ctx *pulumi.Context,
-	provider *kubernetes.Provider,
-	ns *corev1.Namespace,
-	nsName string,
-	labels pulumi.StringMap,
-	data k8sClusterData,
-) (*corev1.LimitRange, error) {
-	return corev1.NewLimitRange(ctx, "k8s-lr-"+nsName, &corev1.LimitRangeArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String("openbase-defaults"),
-			Namespace: ns.Metadata.Name(),
-			Labels:    labels,
-		},
+	nsDep := pulumi.DependsOn([]pulumi.Resource{ns})
+	lr, err := corev1.NewLimitRange(ctx, "k8s-lr-"+nsName, &corev1.LimitRangeArgs{
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-defaults"), Namespace: ns.Metadata.Name(), Labels: labels},
 		Spec: &corev1.LimitRangeSpecArgs{
 			Limits: corev1.LimitRangeItemArray{
 				&corev1.LimitRangeItemArgs{
 					Type: pulumi.String("Container"),
 					DefaultRequest: pulumi.StringMap{
-						"cpu":    nonEmptyOutputOr(data.defaultCPURequest, DefaultCPURequest),
-						"memory": nonEmptyOutputOr(data.defaultMemoryRequest, DefaultMemoryRequest),
+						"cpu":    goutils.NonEmptyStringOutput(data.defaultCPURequest, DefaultCPURequest),
+						"memory": goutils.NonEmptyStringOutput(data.defaultMemoryRequest, DefaultMemoryRequest),
 					},
 					Default: pulumi.StringMap{
-						"cpu":    nonEmptyOutputOr(data.defaultCPULimit, DefaultCPULimit),
-						"memory": nonEmptyOutputOr(data.defaultMemoryLimit, DefaultMemoryLimit),
+						"cpu":    goutils.NonEmptyStringOutput(data.defaultCPULimit, DefaultCPULimit),
+						"memory": goutils.NonEmptyStringOutput(data.defaultMemoryLimit, DefaultMemoryLimit),
 					},
 				},
 			},
 		},
-	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{ns}))
-}
-
-func createBaselineRBAC(
-	ctx *pulumi.Context,
-	provider *kubernetes.Provider,
-	ns *corev1.Namespace,
-	nsName string,
-	labels pulumi.StringMap,
-) (*corev1.ServiceAccount, *rbacv1.Role, *rbacv1.RoleBinding, error) {
-	saName := "openbase-workload"
-	sa, err := corev1.NewServiceAccount(ctx, "k8s-sa-"+nsName, &corev1.ServiceAccountArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String(saName),
-			Namespace: ns.Metadata.Name(),
-			Labels:    labels,
-		},
-		AutomountServiceAccountToken: pulumi.Bool(false),
-	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{ns}))
+	}, pulumi.Provider(provider), nsDep)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
+	}
+	sa, err := corev1.NewServiceAccount(ctx, "k8s-sa-"+nsName, &corev1.ServiceAccountArgs{
+		Metadata:                     &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload"), Namespace: ns.Metadata.Name(), Labels: labels},
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, pulumi.Provider(provider), nsDep)
+	if err != nil {
+		return nil, err
 	}
 	role, err := rbacv1.NewRole(ctx, "k8s-role-"+nsName, &rbacv1.RoleArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String("openbase-workload-role"),
-			Namespace: ns.Metadata.Name(),
-			Labels:    labels,
-		},
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-role"), Namespace: ns.Metadata.Name(), Labels: labels},
 		Rules: rbacv1.PolicyRuleArray{
 			&rbacv1.PolicyRuleArgs{
 				ApiGroups: pulumi.ToStringArray([]string{""}),
@@ -578,137 +557,127 @@ func createBaselineRBAC(
 				Verbs:     pulumi.ToStringArray([]string{"get", "list", "watch"}),
 			},
 		},
-	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{ns}))
+	}, pulumi.Provider(provider), nsDep)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
-	binding, err := rbacv1.NewRoleBinding(ctx, "k8s-rb-"+nsName, &rbacv1.RoleBindingArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String("openbase-workload-binding"),
-			Namespace: ns.Metadata.Name(),
-			Labels:    labels,
-		},
+	_, err = rbacv1.NewRoleBinding(ctx, "k8s-rb-"+nsName, &rbacv1.RoleBindingArgs{
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-workload-binding"), Namespace: ns.Metadata.Name(), Labels: labels},
 		RoleRef: &rbacv1.RoleRefArgs{
 			ApiGroup: pulumi.String("rbac.authorization.k8s.io"),
 			Kind:     pulumi.String("Role"),
 			Name:     role.Metadata.Name().Elem(),
 		},
 		Subjects: rbacv1.SubjectArray{
-			&rbacv1.SubjectArgs{
-				Kind:      pulumi.String("ServiceAccount"),
-				Name:      sa.Metadata.Name().Elem(),
-				Namespace: ns.Metadata.Name(),
-			},
+			&rbacv1.SubjectArgs{Kind: pulumi.String("ServiceAccount"), Name: sa.Metadata.Name().Elem(), Namespace: ns.Metadata.Name()},
 		},
 	}, pulumi.Provider(provider), pulumi.DependsOn([]pulumi.Resource{sa, role}))
-	return sa, role, binding, err
+	if err != nil {
+		return nil, err
+	}
+	return &stackNamespaceState{Namespace: ns, LimitRange: lr, ServiceAccount: sa, Name: nsName, ServiceAccountName: "openbase-workload"}, nil
 }
 
 func provisionCluster(ctx *pulumi.Context, name string, info core.AccountInfo, spec ClusterArgs, res *Cluster) error {
-	initClusterFields(info, spec, res)
-	prov, err := createClusterProvider(ctx, name, spec, res)
+	var gw GatewayConfig
+	if spec.Gateway != nil {
+		gw = *spec.Gateway
+	}
+	var limits ResourceLimits
+	if spec.Resources != nil {
+		limits = *spec.Resources
+	}
+	initClusterFields(info, spec, gw, limits, res)
+	if err := initClusterAuth(ctx, name, spec.InternalAuth, res); err != nil {
+		return err
+	}
+
+	provArgs := &kubernetes.ProviderArgs{Kubeconfig: spec.Kubeconfig}
+	if spec.Context != "" {
+		provArgs.Context = pulumi.String(spec.Context)
+	}
+	prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, pulumi.Parent(res))
 	if err != nil {
 		return err
 	}
 	res.Provider = prov
-	if err := initClusterInternalAuth(ctx, name, spec, res); err != nil {
-		return err
+
+	if spec.InstallAddons {
+		if err := installClusterAddons(ctx, name, gw, prov, res); err != nil {
+			return err
+		}
 	}
-	if err := installOptionalAddons(ctx, name, spec, prov, res); err != nil {
-		return err
-	}
-	return createClusterGateways(ctx, name, info, spec, prov, res)
+	return createClusterGateways(ctx, name, info, spec, gw, prov, res)
 }
 
-func gatewayOrEmpty(spec ClusterArgs) GatewayConfig {
-	if spec.Gateway == nil {
-		return GatewayConfig{}
-	}
-	return *spec.Gateway
-}
-
-func resourcesOrEmpty(res *ResourceLimits) ResourceLimits {
-	if res == nil {
-		return ResourceLimits{}
-	}
-	return *res
-}
-
-func initClusterFields(info core.AccountInfo, spec ClusterArgs, res *Cluster) {
-	gw := gatewayOrEmpty(spec)
-	limits := resourcesOrEmpty(spec.Resources)
-	gwClass := defaultK8sStr(gw.ClassName, DefaultGatewayClassName)
-	gwNS := defaultK8sStr(gw.Namespace, DefaultGatewayNamespace)
+func initClusterFields(info core.AccountInfo, spec ClusterArgs, gw GatewayConfig, limits ResourceLimits, res *Cluster) {
 	baseDomain := normalizedDomainOutput(spec.BaseDomain)
 	internalDomain := baseDomain
 	if gw.InternalBaseDomain != nil {
 		internalDomain = normalizedDomainOutput(gw.InternalBaseDomain)
 	}
+	tlsSecret := pulumi.String("").ToStringOutput()
+	if gw.TLSSecretName != nil {
+		tlsSecret = gw.TLSSecretName.ToStringOutput()
+	} else if gw.TLSClusterIssuer != "" && spec.BaseDomain != nil {
+		tlsSecret = pulumi.String(core.BoundedName(info.Name+"-wildcard-tls", 63)).ToStringOutput()
+	}
 
 	res.ClusterID = pulumi.String(info.CanonicalName).ToStringOutput()
 	res.BaseDomain = baseDomain
-	res.GatewayNamespace = pulumi.String(gwNS).ToStringOutput()
-	res.data.kubeconfig = optionalSecretInput(spec.Kubeconfig)
+	res.GatewayNamespace = pulumi.String(goutils.DefaultString(gw.Namespace, DefaultGatewayNamespace)).ToStringOutput()
+	res.data.kubeconfig = goutils.OptionalSecretStringOutput(spec.Kubeconfig)
 	res.data.contextName = pulumi.String(spec.Context).ToStringOutput()
-	res.data.gatewayClassName = pulumi.String(gwClass).ToStringOutput()
+	res.data.gatewayClassName = pulumi.String(goutils.DefaultString(gw.ClassName, DefaultGatewayClassName)).ToStringOutput()
 	res.data.internalBaseDomain = internalDomain
-	res.data.tlsSecretName = resolveClusterTLSSecretName(info.Name, spec.BaseDomain, gw)
-	res.data.defaultCPURequest = pulumi.String(defaultK8sStr(limits.CPURequest, DefaultCPURequest)).ToStringOutput()
-	res.data.defaultMemoryRequest = pulumi.String(defaultK8sStr(limits.MemoryRequest, DefaultMemoryRequest)).ToStringOutput()
-	res.data.defaultCPULimit = pulumi.String(defaultK8sStr(limits.CPULimit, DefaultCPULimit)).ToStringOutput()
-	res.data.defaultMemoryLimit = pulumi.String(defaultK8sStr(limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput()
+	res.data.tlsSecretName = tlsSecret
+	res.data.defaultCPURequest = pulumi.String(goutils.DefaultString(limits.CPURequest, DefaultCPURequest)).ToStringOutput()
+	res.data.defaultMemoryRequest = pulumi.String(goutils.DefaultString(limits.MemoryRequest, DefaultMemoryRequest)).ToStringOutput()
+	res.data.defaultCPULimit = pulumi.String(goutils.DefaultString(limits.CPULimit, DefaultCPULimit)).ToStringOutput()
+	res.data.defaultMemoryLimit = pulumi.String(goutils.DefaultString(limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput()
 	res.data.allowedProjectsKnown = true
 	res.data.allowedProjects = append([]string(nil), spec.AllowedProjects...)
 	res.data.allowedProjectsOut = pulumi.String(strings.Join(spec.AllowedProjects, ",")).ToStringOutput()
 }
 
-func resolveClusterTLSSecretName(name string, baseDomain pulumi.StringInput, gw GatewayConfig) pulumi.StringOutput {
-	if gw.TLSSecretName != nil {
-		return gw.TLSSecretName.ToStringOutput()
-	}
-	if gw.TLSClusterIssuer != "" && baseDomain != nil {
-		return pulumi.String(core.BoundedName(name+"-wildcard-tls", 63)).ToStringOutput()
-	}
-	return pulumi.String("").ToStringOutput()
-}
-
-func createClusterProvider(ctx *pulumi.Context, name string, spec ClusterArgs, parent pulumi.Resource) (*kubernetes.Provider, error) {
-	provArgs := &kubernetes.ProviderArgs{}
-	if spec.Kubeconfig != nil {
-		provArgs.Kubeconfig = spec.Kubeconfig
-	}
-	if spec.Context != "" {
-		provArgs.Context = pulumi.String(spec.Context)
-	}
-	return kubernetes.NewProvider(ctx, name+"-provider", provArgs, pulumi.Parent(parent))
-}
-
-func initClusterInternalAuth(ctx *pulumi.Context, name string, spec ClusterArgs, res *Cluster) error {
-	auth := spec.InternalAuth
+func initClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, res *Cluster) error {
+	empty := pulumi.String("").ToStringOutput()
+	res.ProtectionBypassHeader = pulumi.String(DefaultBypassHeaderName).ToStringOutput()
+	res.ProtectionBypassSecret = empty
+	res.data.oidcIssuerURL, res.data.oidcClientID, res.data.oidcClientSecret = empty, empty, empty
+	res.data.oidcRedirectURL, res.data.oidcCookieDomain = empty, empty
+	res.data.jwtIssuerURL, res.data.jwtJWKSURI, res.data.jwtAudiences, res.data.publicPaths = empty, empty, empty, empty
 	if auth == nil {
-		setEmptyInternalAuth(res)
 		return nil
 	}
 	res.hasInternalAuth = true
-	res.hasOIDCAuth = auth.OIDC != nil && auth.OIDC.IssuerURL != nil
-	res.hasJWTAuth = auth.JWT != nil && auth.JWT.IssuerURL != nil
-	if err := initClusterBypassAuth(ctx, name, auth.Bypass, res); err != nil {
+	res.data.publicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
+	if err := initClusterBypass(ctx, name, auth.Bypass, res); err != nil {
 		return err
 	}
-	initClusterOIDCAuth(auth.OIDC, res)
-	initClusterJWTAuth(auth.JWT, res)
-	res.data.publicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
+	if auth.OIDC != nil {
+		res.hasOIDCAuth = auth.OIDC.IssuerURL != nil
+		res.data.oidcIssuerURL = goutils.OptionalStringOutput(auth.OIDC.IssuerURL)
+		res.data.oidcClientID = goutils.OptionalStringOutput(auth.OIDC.ClientID)
+		res.data.oidcClientSecret = goutils.OptionalSecretStringOutput(auth.OIDC.ClientSecret)
+		res.data.oidcRedirectURL = goutils.OptionalStringOutput(auth.OIDC.RedirectURL)
+		res.data.oidcCookieDomain = goutils.OptionalStringOutput(auth.OIDC.CookieDomain)
+	}
+	if auth.JWT != nil {
+		res.hasJWTAuth = auth.JWT.IssuerURL != nil
+		res.data.jwtIssuerURL = goutils.OptionalStringOutput(auth.JWT.IssuerURL)
+		res.data.jwtJWKSURI = resolveJWKSURI(auth.JWT.IssuerURL, auth.JWT.JWKSURI)
+		res.data.jwtAudiences = pulumi.String(strings.Join(auth.JWT.Audiences, ",")).ToStringOutput()
+	}
 	return nil
 }
 
-func initClusterBypassAuth(ctx *pulumi.Context, name string, bypass *BypassAuthConfig, res *Cluster) error {
-	hdr := DefaultBypassHeaderName
+func initClusterBypass(ctx *pulumi.Context, name string, bypass *BypassAuthConfig, res *Cluster) error {
 	if bypass != nil && bypass.HeaderName != "" {
-		hdr = bypass.HeaderName
+		res.ProtectionBypassHeader = pulumi.String(bypass.HeaderName).ToStringOutput()
 	}
-	res.ProtectionBypassHeader = pulumi.String(hdr).ToStringOutput()
 	if bypass != nil && bypass.Secret != nil {
-		res.ProtectionBypassSecret = pulumi.ToSecret(bypass.Secret.ToStringOutput()).(pulumi.StringOutput)
+		res.ProtectionBypassSecret = goutils.SecretStringOutput(bypass.Secret.ToStringOutput())
 		return nil
 	}
 	pw, err := random.NewRandomPassword(ctx, name+"-bypass-secret", &random.RandomPasswordArgs{
@@ -719,77 +688,21 @@ func initClusterBypassAuth(ctx *pulumi.Context, name string, bypass *BypassAuthC
 		return err
 	}
 	res.BypassPassword = pw
-	res.ProtectionBypassSecret = pulumi.ToSecret(pw.Result).(pulumi.StringOutput)
+	res.ProtectionBypassSecret = goutils.SecretStringOutput(pw.Result)
 	return nil
 }
 
-func initClusterOIDCAuth(oidc *OIDCAuthConfig, res *Cluster) {
-	if oidc == nil {
-		empty := pulumi.String("").ToStringOutput()
-		res.data.oidcIssuerURL = empty
-		res.data.oidcClientID = empty
-		res.data.oidcClientSecret = empty
-		res.data.oidcRedirectURL = empty
-		res.data.oidcCookieDomain = empty
-		return
-	}
-	res.data.oidcIssuerURL = optionalStringInput(oidc.IssuerURL)
-	res.data.oidcClientID = optionalStringInput(oidc.ClientID)
-	res.data.oidcClientSecret = optionalSecretInput(oidc.ClientSecret)
-	res.data.oidcRedirectURL = optionalStringInput(oidc.RedirectURL)
-	res.data.oidcCookieDomain = optionalStringInput(oidc.CookieDomain)
-}
-
-func initClusterJWTAuth(jwt *JWTAuthConfig, res *Cluster) {
-	if jwt == nil {
-		empty := pulumi.String("").ToStringOutput()
-		res.data.jwtIssuerURL = empty
-		res.data.jwtJWKSURI = empty
-		res.data.jwtAudiences = empty
-		return
-	}
-	res.data.jwtIssuerURL = optionalStringInput(jwt.IssuerURL)
-	res.data.jwtJWKSURI = resolveJWKSURI(jwt.IssuerURL, jwt.JWKSURI)
-	res.data.jwtAudiences = pulumi.String(strings.Join(jwt.Audiences, ",")).ToStringOutput()
-}
-
-func setEmptyInternalAuth(res *Cluster) {
-	empty := pulumi.String("").ToStringOutput()
-	res.ProtectionBypassHeader = pulumi.String(DefaultBypassHeaderName).ToStringOutput()
-	res.ProtectionBypassSecret = empty
-	res.data.oidcIssuerURL = empty
-	res.data.oidcClientID = empty
-	res.data.oidcClientSecret = empty
-	res.data.oidcRedirectURL = empty
-	res.data.oidcCookieDomain = empty
-	res.data.jwtIssuerURL = empty
-	res.data.jwtJWKSURI = empty
-	res.data.jwtAudiences = empty
-	res.data.publicPaths = empty
-}
-
-func installOptionalAddons(
-	ctx *pulumi.Context,
-	name string,
-	spec ClusterArgs,
-	prov *kubernetes.Provider,
-	res *Cluster,
-) error {
-	if !spec.InstallAddons {
-		return nil
-	}
-	gw := gatewayOrEmpty(spec)
+func installClusterAddons(ctx *pulumi.Context, name string, gw GatewayConfig, prov *kubernetes.Provider, res *Cluster) error {
 	addons := []struct {
-		suffix string
-		url    string
-		enable bool
+		suffix, url string
+		enable      bool
 	}{
-		{suffix: "envoy-gateway", url: envoyGatewayInstallURL, enable: true},
-		{suffix: "cert-manager", url: certManagerInstallURL, enable: gw.TLSClusterIssuer != ""},
-		{suffix: "knative-crds", url: knativeCRDsURL, enable: true},
-		{suffix: "knative-core", url: knativeCoreURL, enable: true},
-		{suffix: "knative-net-gateway", url: knativeNetGatewayURL, enable: true},
-		{suffix: "agent-sandbox", url: agentSandboxInstallURL, enable: true},
+		{"envoy-gateway", envoyGatewayInstallURL, true},
+		{"cert-manager", certManagerInstallURL, gw.TLSClusterIssuer != ""},
+		{"knative-crds", knativeCRDsURL, true},
+		{"knative-core", knativeCoreURL, true},
+		{"knative-net-gateway", knativeNetGatewayURL, true},
+		{"agent-sandbox", agentSandboxInstallURL, true},
 	}
 	var prev []pulumi.Resource
 	for _, addon := range addons {
@@ -813,33 +726,44 @@ func createClusterGateways(
 	name string,
 	info core.AccountInfo,
 	spec ClusterArgs,
+	gw GatewayConfig,
 	prov *kubernetes.Provider,
 	res *Cluster,
 ) error {
-	gw := gatewayOrEmpty(spec)
-	gwNSName := defaultK8sStr(gw.Namespace, DefaultGatewayNamespace)
-	gwClass := defaultK8sStr(gw.ClassName, DefaultGatewayClassName)
+	gwNS := goutils.DefaultString(gw.Namespace, DefaultGatewayNamespace)
+	gwClass := goutils.DefaultString(gw.ClassName, DefaultGatewayClassName)
 	labels := core.GCPAccountLabels(info, spec.ExtraLabels)
 	labels["app.kubernetes.io/managed-by"] = pulumi.String("openbase")
 
-	nsDeps := append([]pulumi.Resource(nil), res.AddonResources...)
 	ns, err := corev1.NewNamespace(ctx, name+"-gw-ns", &corev1.NamespaceArgs{
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:   pulumi.String(gwNSName),
-			Labels: labels,
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(nsDeps))
+		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String(gwNS), Labels: labels},
+	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(res.AddonResources))
 	if err != nil {
 		return err
 	}
 	res.GatewayNamespaceResource = ns
 
-	if err := createOptionalWildcardCert(ctx, name, gwNSName, labels, spec.BaseDomain, gw, prov, ns, res); err != nil {
-		return err
+	if gw.TLSClusterIssuer != "" && spec.BaseDomain != nil && gw.TLSSecretName == nil {
+		cert, err := apiextensions.NewCustomResource(ctx, name+"-wildcard-cert", &apiextensions.CustomResourceArgs{
+			ApiVersion: pulumi.String("cert-manager.io/v1"),
+			Kind:       pulumi.String("Certificate"),
+			Metadata:   &metav1.ObjectMetaArgs{Name: res.data.tlsSecretName, Namespace: pulumi.String(gwNS), Labels: labels},
+			OtherFields: kubernetes.UntypedArgs{
+				"spec": map[string]any{
+					"secretName": res.data.tlsSecretName,
+					"issuerRef":  map[string]any{"name": gw.TLSClusterIssuer, "kind": "ClusterIssuer"},
+					"dnsNames":   pulumi.StringArray{pulumi.Sprintf("*.%s", res.BaseDomain)},
+				},
+			},
+		}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
+		if err != nil {
+			return err
+		}
+		res.WildcardCertificate = cert
 	}
 
 	pubGWName := core.BoundedName(name+"-public", 63)
-	pubGW, err := createGatewayCR(ctx, name+"-public-gw", pubGWName, gwNSName, gwClass, labels, res.BaseDomain, res.data.tlsSecretName, prov, ns, res)
+	pubGW, err := newGatewayCR(ctx, name+"-public-gw", pubGWName, gwNS, gwClass, labels, res.BaseDomain, res.data.tlsSecretName, prov, ns, res)
 	if err != nil {
 		return err
 	}
@@ -851,7 +775,7 @@ func createClusterGateways(
 		return nil
 	}
 	intGWName := core.BoundedName(name+"-internal", 63)
-	intGW, err := createGatewayCR(ctx, name+"-internal-gw", intGWName, gwNSName, gw.InternalClassName, labels, res.data.internalBaseDomain, res.data.tlsSecretName, prov, ns, res)
+	intGW, err := newGatewayCR(ctx, name+"-internal-gw", intGWName, gwNS, gw.InternalClassName, labels, res.data.internalBaseDomain, res.data.tlsSecretName, prov, ns, res)
 	if err != nil {
 		return err
 	}
@@ -860,48 +784,7 @@ func createClusterGateways(
 	return nil
 }
 
-func createOptionalWildcardCert(
-	ctx *pulumi.Context,
-	name, gwNS string,
-	labels pulumi.StringMap,
-	baseDomain pulumi.StringInput,
-	gw GatewayConfig,
-	prov *kubernetes.Provider,
-	ns *corev1.Namespace,
-	res *Cluster,
-) error {
-	if gw.TLSClusterIssuer == "" || baseDomain == nil || gw.TLSSecretName != nil {
-		return nil
-	}
-	cert, err := apiextensions.NewCustomResource(ctx, name+"-wildcard-cert", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("cert-manager.io/v1"),
-		Kind:       pulumi.String("Certificate"),
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      res.data.tlsSecretName,
-			Namespace: pulumi.String(gwNS),
-			Labels:    labels,
-		},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"secretName": res.data.tlsSecretName,
-				"issuerRef": map[string]any{
-					"name": gw.TLSClusterIssuer,
-					"kind": "ClusterIssuer",
-				},
-				"dnsNames": pulumi.StringArray{
-					pulumi.Sprintf("*.%s", res.BaseDomain),
-				},
-			},
-		},
-	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
-	if err != nil {
-		return err
-	}
-	res.WildcardCertificate = cert
-	return nil
-}
-
-func createGatewayCR(
+func newGatewayCR(
 	ctx *pulumi.Context,
 	logicalName, gwName, gwNS, gwClass string,
 	labels pulumi.StringMap,
@@ -910,97 +793,68 @@ func createGatewayCR(
 	ns *corev1.Namespace,
 	parent pulumi.Resource,
 ) (*apiextensions.CustomResource, error) {
-	listeners := buildGatewayListeners(baseDomain, tlsSecretName)
-	return apiextensions.NewCustomResource(ctx, logicalName, &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("gateway.networking.k8s.io/v1"),
-		Kind:       pulumi.String("Gateway"),
-		Metadata: &metav1.ObjectMetaArgs{
-			Name:      pulumi.String(gwName),
-			Namespace: pulumi.String(gwNS),
-			Labels:    labels,
-		},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"gatewayClassName": gwClass,
-				"listeners":        listeners,
-			},
-		},
-	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
-}
-
-func buildGatewayListeners(baseDomain, tlsSecretName pulumi.StringOutput) pulumi.Output {
-	return pulumi.All(baseDomain, tlsSecretName).ApplyT(func(vs []any) []map[string]any {
+	listeners := pulumi.All(baseDomain, tlsSecretName).ApplyT(func(vs []any) []map[string]any {
 		domain, _ := vs[0].(string)
 		tlsSecret, _ := vs[1].(string)
-		allowed := map[string]any{
-			"namespaces": map[string]any{"from": "All"},
-		}
-		httpListener := map[string]any{
-			"name":          "http",
-			"protocol":      "HTTP",
-			"port":          80,
-			"allowedRoutes": allowed,
-		}
+		allowed := map[string]any{"namespaces": map[string]any{"from": "All"}}
+		httpListener := map[string]any{"name": "http", "protocol": "HTTP", "port": 80, "allowedRoutes": allowed}
 		if domain != "" {
 			httpListener["hostname"] = "*." + domain
 		}
-		listeners := []map[string]any{httpListener}
+		out := []map[string]any{httpListener}
 		if tlsSecret != "" {
 			httpsListener := map[string]any{
-				"name":          "https",
-				"protocol":      "HTTPS",
-				"port":          443,
-				"allowedRoutes": allowed,
-				"tls": map[string]any{
-					"mode": "Terminate",
-					"certificateRefs": []map[string]any{
-						{"kind": "Secret", "name": tlsSecret},
-					},
-				},
+				"name": "https", "protocol": "HTTPS", "port": 443, "allowedRoutes": allowed,
+				"tls": map[string]any{"mode": "Terminate", "certificateRefs": []map[string]any{{"kind": "Secret", "name": tlsSecret}}},
 			}
 			if domain != "" {
 				httpsListener["hostname"] = "*." + domain
 			}
-			listeners = append(listeners, httpsListener)
+			out = append(out, httpsListener)
 		}
-		return listeners
+		return out
 	})
+	return apiextensions.NewCustomResource(ctx, logicalName, &apiextensions.CustomResourceArgs{
+		ApiVersion:  pulumi.String("gateway.networking.k8s.io/v1"),
+		Kind:        pulumi.String("Gateway"),
+		Metadata:    &metav1.ObjectMetaArgs{Name: pulumi.String(gwName), Namespace: pulumi.String(gwNS), Labels: labels},
+		OtherFields: kubernetes.UntypedArgs{"spec": map[string]any{"gatewayClassName": gwClass, "listeners": listeners}},
+	}, pulumi.Parent(parent), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns}))
 }
 
 func buildClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {
-	attrs := map[string]pulumi.StringOutput{
-		"clusterId":                    res.ClusterID,
-		"kubeconfig":                   res.data.kubeconfig,
-		"context":                      res.data.contextName,
-		"gatewayClassName":             res.data.gatewayClassName,
-		"gatewayNamespace":             res.GatewayNamespace,
-		"publicGatewayName":            res.PublicGatewayName,
-		"internalGatewayName":          res.data.internalGatewayName,
-		"baseDomain":                   res.BaseDomain,
-		"internalBaseDomain":           res.data.internalBaseDomain,
-		"tlsSecretName":                res.data.tlsSecretName,
-		"protectionBypassHeader":       res.ProtectionBypassHeader,
-		"protectionBypassSecret":       res.ProtectionBypassSecret,
-		"defaultCpuRequest":            res.data.defaultCPURequest,
-		"defaultMemoryRequest":         res.data.defaultMemoryRequest,
-		"defaultCpuLimit":              res.data.defaultCPULimit,
-		"defaultMemoryLimit":           res.data.defaultMemoryLimit,
-		"hasInternalAuth":              pulumi.String(boolToStr(res.hasInternalAuth)).ToStringOutput(),
-		"internalAuthOidcIssuerUrl":    res.data.oidcIssuerURL,
-		"internalAuthOidcClientId":     res.data.oidcClientID,
-		"internalAuthOidcClientSecret": res.data.oidcClientSecret,
-		"internalAuthOidcRedirectUrl":  res.data.oidcRedirectURL,
-		"internalAuthOidcCookieDomain": res.data.oidcCookieDomain,
-		"internalAuthJwtIssuerUrl":     res.data.jwtIssuerURL,
-		"internalAuthJwtJwksUri":       res.data.jwtJWKSURI,
-		"internalAuthJwtAudiences":     res.data.jwtAudiences,
-		"internalAuthPublicPaths":      res.data.publicPaths,
-		"allowedProjects":              res.data.allowedProjectsOut,
-	}
 	return core.LinkDescriptor{
-		Name:       info.Name,
-		Kind:       info.Kind,
-		Attributes: attrs,
+		Name: info.Name,
+		Kind: info.Kind,
+		Attributes: map[string]pulumi.StringOutput{
+			"clusterId":                    res.ClusterID,
+			"kubeconfig":                   res.data.kubeconfig,
+			"context":                      res.data.contextName,
+			"gatewayClassName":             res.data.gatewayClassName,
+			"gatewayNamespace":             res.GatewayNamespace,
+			"publicGatewayName":            res.PublicGatewayName,
+			"internalGatewayName":          res.data.internalGatewayName,
+			"baseDomain":                   res.BaseDomain,
+			"internalBaseDomain":           res.data.internalBaseDomain,
+			"tlsSecretName":                res.data.tlsSecretName,
+			"protectionBypassHeader":       res.ProtectionBypassHeader,
+			"protectionBypassSecret":       res.ProtectionBypassSecret,
+			"defaultCpuRequest":            res.data.defaultCPURequest,
+			"defaultMemoryRequest":         res.data.defaultMemoryRequest,
+			"defaultCpuLimit":              res.data.defaultCPULimit,
+			"defaultMemoryLimit":           res.data.defaultMemoryLimit,
+			"hasInternalAuth":              pulumi.String(strconv.FormatBool(res.hasInternalAuth)).ToStringOutput(),
+			"internalAuthOidcIssuerUrl":    res.data.oidcIssuerURL,
+			"internalAuthOidcClientId":     res.data.oidcClientID,
+			"internalAuthOidcClientSecret": res.data.oidcClientSecret,
+			"internalAuthOidcRedirectUrl":  res.data.oidcRedirectURL,
+			"internalAuthOidcCookieDomain": res.data.oidcCookieDomain,
+			"internalAuthJwtIssuerUrl":     res.data.jwtIssuerURL,
+			"internalAuthJwtJwksUri":       res.data.jwtJWKSURI,
+			"internalAuthJwtAudiences":     res.data.jwtAudiences,
+			"internalAuthPublicPaths":      res.data.publicPaths,
+			"allowedProjects":              res.data.allowedProjectsOut,
+		},
 		StackExports: map[string]pulumi.Input{
 			"k8sClusterId":           res.ClusterID,
 			"k8sBaseDomain":          res.BaseDomain,
@@ -1026,71 +880,6 @@ func canonicalK8sLabels(meta core.ResourceMeta, extra map[string]string) pulumi.
 	return labels
 }
 
-func defaultK8sStr(val, fallback string) string {
-	if strings.TrimSpace(val) != "" {
-		return strings.TrimSpace(val)
-	}
-	return fallback
-}
-
-func firstAlias(names []string) string {
-	for _, n := range names {
-		if trimmed := strings.TrimSpace(n); trimmed != "" {
-			return trimmed
-		}
-	}
-	return ""
-}
-
-func boolPtrOrDefault(ptr *bool, fallback bool) bool {
-	if ptr == nil {
-		return fallback
-	}
-	return *ptr
-}
-
-func boolToStr(v bool) string {
-	if v {
-		return "true"
-	}
-	return "false"
-}
-
-func boolAttr(out pulumi.StringOutput, fallback bool) pulumi.BoolOutput {
-	return out.ApplyT(func(v string) bool {
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "true":
-			return true
-		case "false":
-			return false
-		default:
-			return fallback
-		}
-	}).(pulumi.BoolOutput)
-}
-
-func secretAttr(out pulumi.StringOutput) pulumi.StringOutput {
-	return pulumi.ToSecret(out).(pulumi.StringOutput)
-}
-
-func unsecretAttr(out pulumi.StringOutput) pulumi.StringOutput {
-	return pulumi.Unsecret(out).(pulumi.StringOutput)
-}
-
-func optionalStringInput(in pulumi.StringInput) pulumi.StringOutput {
-	if in == nil {
-		return pulumi.String("").ToStringOutput()
-	}
-	return in.ToStringOutput()
-}
-
-func optionalSecretInput(in pulumi.StringInput) pulumi.StringOutput {
-	if in == nil {
-		return pulumi.String("").ToStringOutput()
-	}
-	return pulumi.ToSecret(in.ToStringOutput()).(pulumi.StringOutput)
-}
-
 func normalizedDomainOutput(in pulumi.StringInput) pulumi.StringOutput {
 	if in == nil {
 		return pulumi.String("").ToStringOutput()
@@ -1106,26 +895,9 @@ func resolveJWKSURI(issuer, explicit pulumi.StringInput) pulumi.StringOutput {
 		return pulumi.String("").ToStringOutput()
 	}
 	return issuer.ToStringOutput().ApplyT(func(s string) string {
-		trimmed := strings.TrimRight(strings.TrimSpace(s), "/")
-		if trimmed == "" {
-			return ""
+		if trimmed := strings.TrimRight(strings.TrimSpace(s), "/"); trimmed != "" {
+			return trimmed + "/.well-known/jwks.json"
 		}
-		return trimmed + "/.well-known/jwks.json"
-	}).(pulumi.StringOutput)
-}
-
-func isK8sOutputSet(out pulumi.StringOutput) bool {
-	return !reflect.ValueOf(out).IsZero()
-}
-
-func nonEmptyOutputOr(out pulumi.StringOutput, fallback string) pulumi.StringOutput {
-	if !isK8sOutputSet(out) {
-		return pulumi.String(fallback).ToStringOutput()
-	}
-	return out.ApplyT(func(v string) string {
-		if strings.TrimSpace(v) == "" {
-			return fallback
-		}
-		return v
+		return ""
 	}).(pulumi.StringOutput)
 }

@@ -113,8 +113,7 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `DisableKnative` | `bool` | No | Escape hatch: renders `apps/v1` `Deployment` + `v1` `Service` instead of Knative `ksvc`. |
 | `HealthPath` / `ReadyPath` | `string` | No | Liveness/readiness HTTP paths (default `"/healthz"`, `"/readyz"`; `"-"` disables). |
 | `ServiceAccount` / `ServiceAccountAnnotations` | `pulumi.StringInput` / `map[string]pulumi.StringInput` | No | Existing K8s SA name or cloud-agnostic annotations attached to a dedicated ServiceAccount (such as Workload Identity or IRSA). |
-| `Brokers` | `[]core.IdentityBroker` | No | Optional cloud identity brokers translating the Kubernetes ServiceAccount Subject into target-cloud IAM principals for `Links`. |
-| `AllowedProjects` | `[]string` | No | Peer OpenBase project names granted cross-namespace ingress via label-based `NetworkPolicy`. |
+| `IdentityFederations` | `[]core.IdentityBroker` | No | Optional cross-cloud workload identity federation adapters translating the Kubernetes ServiceAccount Subject into target-cloud IAM principals for `Links`. |
 | `Links` | `[]core.Resource` | No | Linked databases, buckets, OIDC apps, sandbox pools, or peer `k8s.Service` / `k8s.ServiceRef` handles. |
 | `Env` / `Secrets` | `map[string]pulumi.StringInput` | No | Explicit plain and Secret-mounted runtime env vars (override link defaults). |
 
@@ -126,7 +125,7 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `Namespace` | `string` | Auto-provisioned stack-root Namespace name (`<project>-<env>`). |
 | `URL` | `pulumi.StringOutput` | Primary URL (`ExternalURL` when exposed, else `InternalURL`). |
 | `ExternalURL` | `pulumi.StringOutput` | Gateway HTTP/HTTPS URL (empty for `VisibilityPrivate`). |
-| `InternalURL` | `pulumi.StringOutput` | Cluster-local DNS URL (direct ClusterIP service when `AllowedProjects` or `VisibilityPrivate` is active). |
+| `InternalURL` | `pulumi.StringOutput` | Cluster-local DNS URL (`http://<name>.<namespace>.svc.cluster.local`). |
 | `Hostname` | `pulumi.StringOutput` | Resolved Gateway hostname. |
 | `ClusterID` | `pulumi.StringOutput` | Owning cluster ID recorded in `openbaseManifest`. |
 

@@ -31,7 +31,6 @@ func TestServiceIntegration(t *testing.T) {
 	providerPR99 := deployProviderStack(t, h, "preview-pr-99", "pr99-c3d4", false)
 	consumerDev := deployConsumerStack(t, h, "consumer-app", "dev", "")
 	consumerPR42 := deployConsumerStack(t, h, "consumer-app", "preview-pr-42", "")
-	unauthDev := deployConsumerStack(t, h, "unauthorized-app", "dev", "")
 
 	h.WaitKsvcReady(t, "provider-app-dev", "provider-api")
 	h.WaitKsvcReady(t, "provider-app-dev", "ops-internal")
@@ -42,7 +41,6 @@ func TestServiceIntegration(t *testing.T) {
 	h.WaitKsvcReady(t, "provider-app-preview-pr-99", "provider-api")
 	h.WaitKsvcReady(t, "consumer-app-dev", "web")
 	h.WaitKsvcReady(t, "consumer-app-preview-pr-42", "web")
-	h.WaitKsvcReady(t, "unauthorized-app-dev", "web")
 
 	t.Run("given multiple services deployed in one stack (dev)", func(t *testing.T) {
 		t.Run("when provisioning provider-api and ops-internal", func(t *testing.T) {
@@ -161,15 +159,10 @@ func TestServiceIntegration(t *testing.T) {
 				require.Error(t, err, "expected private-api to have no external HTTPRoute")
 			})
 
-			t.Run("then an authorized project reaches it over cluster-local DNS", func(t *testing.T) {
+			t.Run("then a linked same-cluster service reaches it over cluster-local DNS", func(t *testing.T) {
 				resp := h.ProbeGateway(t, testutils.OutputStr(consumerDev.Outputs, "webHost"), "/call-private", nil)
 				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 				require.Contains(t, resp.Body, "private-v1")
-			})
-
-			t.Run("then an unauthorized project is blocked by Calico NetworkPolicy", func(t *testing.T) {
-				resp := h.ProbeGateway(t, testutils.OutputStr(unauthDev.Outputs, "webHost"), "/call-private", nil)
-				require.Equal(t, http.StatusBadGateway, resp.StatusCode, "expected 502 timeout, got %d: %s", resp.StatusCode, resp.Body)
 			})
 		})
 
@@ -241,11 +234,10 @@ func TestServiceIntegration(t *testing.T) {
 		})
 	})
 
-	t.Run("given cross-project LookupEnv + LookupService (provider-app, consumer-app, unauthorized-app)", func(t *testing.T) {
+	t.Run("given cross-project LookupEnv + LookupService (provider-app and consumer-app)", func(t *testing.T) {
 		consumerDevHost := testutils.OutputStr(consumerDev.Outputs, "webHost")
 		consumerPR42Host := testutils.OutputStr(consumerPR42.Outputs, "webHost")
 		providerPR99Host := testutils.OutputStr(providerPR99.Outputs, "providerApiHost")
-		unauthDevHost := testutils.OutputStr(unauthDev.Outputs, "webHost")
 		bypassHdr := map[string]string{k8s.DefaultBypassHeaderName: testutils.KindBypassSecret}
 		var matrix strings.Builder
 
@@ -287,12 +279,6 @@ func TestServiceIntegration(t *testing.T) {
 			require.Contains(t, resp.Body, "pr99-c3d4")
 		})
 
-		t.Run("when unauthorized-app/dev calls provider-app, then Calico NetworkPolicy blocks it (502 timeout)", func(t *testing.T) {
-			resp := h.ProbeGateway(t, unauthDevHost, "/call-upstream", nil)
-			fmt.Fprintf(&matrix, "4. unauthorized-app/dev -> %d %s\n", resp.StatusCode, strings.TrimSpace(resp.Body))
-			require.Equal(t, http.StatusBadGateway, resp.StatusCode, "expected 502 timeout, got %d: %s", resp.StatusCode, resp.Body)
-		})
-
 		t.Run("when preview stacks are destroyed", func(t *testing.T) {
 			h.DestroyStack(t, "consumer-app", "preview-pr-42", consumerProgram("preview-pr-99"))
 			h.DestroyStack(t, "provider-app", "preview-pr-99", providerProgram("pr99-c3d4", false))
@@ -306,14 +292,14 @@ func TestServiceIntegration(t *testing.T) {
 
 			t.Run("then consumer-app/dev still reaches provider-app/dev (200)", func(t *testing.T) {
 				resp := h.ProbeGateway(t, consumerDevHost, "/call-upstream", nil)
-				fmt.Fprintf(&matrix, "5. post-teardown consumer-app/dev -> %d %s\n", resp.StatusCode, strings.TrimSpace(resp.Body))
+				fmt.Fprintf(&matrix, "4. post-teardown consumer-app/dev -> %d %s\n", resp.StatusCode, strings.TrimSpace(resp.Body))
 				require.Equal(t, http.StatusOK, resp.StatusCode)
 				require.Contains(t, resp.Body, "dev-a1b2")
 			})
 		})
 
 		h.WriteArtifact(t, "cross-project-matrix.txt", matrix.String())
-		h.LogEvent(t, "INFO", "k8s.cross_project.verified", map[string]any{"cases": 5})
+		h.LogEvent(t, "INFO", "k8s.cross_project.verified", map[string]any{"cases": 4})
 	})
 
 	t.Run("given two cluster aliases with distinct clusterIds", func(t *testing.T) {
@@ -368,7 +354,7 @@ func TestServiceIntegration(t *testing.T) {
 
 	// Capture consolidated kubectl resource snapshot for human verification.
 	snap := h.Kubectl(t, "get", "ns", "-l", "app.kubernetes.io/managed-by=openbase", "--show-labels") + "\n" +
-		h.Kubectl(t, "get", "limitrange,ksvc,deploy,svc,httproute,securitypolicy,networkpolicy", "-n", "provider-app-dev")
+		h.Kubectl(t, "get", "limitrange,ksvc,deploy,svc,httproute,securitypolicy", "-n", "provider-app-dev")
 	h.WriteArtifact(t, "kubectl-resources.txt", snap)
 }
 
@@ -455,7 +441,7 @@ func TestServiceUnit(t *testing.T) {
 		})
 	})
 
-	t.Run("given a gcp.Bucket linked via cloud-agnostic core.IdentityBroker and ServiceAccountAnnotations", func(t *testing.T) {
+	t.Run("given a gcp.Bucket linked via cloud-agnostic IdentityFederations and ServiceAccountAnnotations", func(t *testing.T) {
 		// Arrange.
 		mocks := testutils.NewPulumiMocks()
 		bktEnvCh := make(chan string, 1)
@@ -490,8 +476,8 @@ func TestServiceUnit(t *testing.T) {
 				ServiceAccountAnnotations: map[string]pulumi.StringInput{
 					"iam.gke.io/gcp-service-account": fid.ServiceAccountEmail,
 				},
-				Brokers: []core.IdentityBroker{fid},
-				Links:   []core.Resource{bkt},
+				IdentityFederations: []core.IdentityBroker{fid},
+				Links:               []core.Resource{bkt},
 			})
 			if err != nil {
 				return err
@@ -591,11 +577,10 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		cluster := k8s.LookupCluster(plat, "k8s")
 
 		api, err := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
-			Cluster:         cluster,
-			Image:           pulumi.String(testutils.KindAppImage),
-			Port:            8080,
-			Visibility:      k8s.VisibilityPublic,
-			AllowedProjects: []string{"consumer-app"},
+			Cluster:    cluster,
+			Image:      pulumi.String(testutils.KindAppImage),
+			Port:       8080,
+			Visibility: k8s.VisibilityPublic,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("provider-api"),
@@ -632,11 +617,10 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		ctx.Export("opsInternalHost", ops.Hostname)
 
 		priv, err := k8s.NewService(ctx, "private-api", &k8s.ServiceArgs{
-			Cluster:         cluster,
-			Image:           pulumi.String(testutils.KindAppImage),
-			Port:            8080,
-			Visibility:      k8s.VisibilityPrivate,
-			AllowedProjects: []string{"consumer-app"},
+			Cluster:    cluster,
+			Image:      pulumi.String(testutils.KindAppImage),
+			Port:       8080,
+			Visibility: k8s.VisibilityPrivate,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("private-api"),

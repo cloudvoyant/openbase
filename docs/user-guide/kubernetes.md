@@ -15,7 +15,7 @@ flowchart LR
 
   subgraph Env["infra/env (dev, stage, prod, preview-*)"]
     AutoNS["Auto Stack-Root Namespace\n<project>-<env> + LimitRange + RBAC"]
-    Svc["k8s.NewService\nKnative ksvc (or Deployment)\npublic | authenticated | internal | private\nAllowedProjects + Links"]
+    Svc["k8s.NewService\nKnative ksvc (or Deployment)\npublic | authenticated | internal | private\nLinks"]
     Pool["k8s.NewSandboxPool\nIsolated Sandbox Namespace\nSandboxTemplate + Quota + Egress NetworkPolicy"]
   end
 
@@ -85,7 +85,7 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 | `k8s.VisibilityPublic` | `PublicGateway` | None on `dev`/`stage`/`prod`; auto-protected on `preview-*` (`ProtectPreviews: true` default) | Available via `Links` |
 | `k8s.VisibilityAuthenticated` | `PublicGateway` | Mandatory explicit `ServiceArgs.Auth` (such as Kinde `JWT` on HTTP/1.1 or gRPC `h2c`; fails closed with `ErrAuthRequired`; never inherits staff `Cluster.InternalAuth`) | Available via `Links` |
 | `k8s.VisibilityInternal` | `InternalGateway` (or shared `PublicGateway`) | Mandatory Envoy `SecurityPolicy` inheriting `Cluster.InternalAuth` (fails closed with `ErrInternalAuthRequired` if unconfigured) | Available via `Links` |
-| `k8s.VisibilityPrivate` | None (zero `HTTPRoute`) | Ingress `NetworkPolicy` only | Primary `URL` and `Links` target |
+| `k8s.VisibilityPrivate` | None (zero `HTTPRoute`) | Cluster-local only (unreachable from external Gateways) | Primary `URL` and `Links` target |
 
 For public gRPC or API services that require end-user or CLI Bearer JWT validation (for example Kinde) at the Gateway, use `VisibilityAuthenticated` with `Auth.JWT`:
 
@@ -118,18 +118,17 @@ When Gateway auth is active, OpenBase emits ordered `HTTPRoute` rules targeting 
 - **Escape hatch (`DisableKnative: true`):** Renders a standard `apps/v1` `Deployment` and `ClusterIP` `v1` `Service` for clusters without Knative Serving.
 - **Direct escape hatches:** Every `*k8s.Service` exports `.Provider` and `.Namespace` so raw `pulumi-kubernetes` resources can live beside it in the same stack.
 
-## 3. Cross-project linking and `AllowedProjects`
+## 3. Cross-project linking
 
 Separate OpenBase repositories sharing a Pulumi backend connect cleanly with `openbase.LookupEnv` and `k8s.LookupService`:
 
 ```go
 // Provider repo (premise-io/infra/env/main.go)
 premiseAPI, err := k8s.NewService(ctx, "premise-api", &k8s.ServiceArgs{
-	Cluster:         cluster,
-	Image:           image,
-	Protocol:        k8s.ProtocolH2C,
-	Visibility:      k8s.VisibilityPublic,
-	AllowedProjects: []string{"difflab-io"},
+	Cluster:    cluster,
+	Image:      image,
+	Protocol:   k8s.ProtocolH2C,
+	Visibility: k8s.VisibilityPublic,
 })
 
 // Consumer repo (difflab-io/infra/env/main.go)
@@ -143,8 +142,8 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 })
 ```
 
-- `AllowedProjects` generates a label-based Kubernetes `NetworkPolicy` matching `openbase-project` and environment tier (`dev` allows both `dev` and `openbase-ephemeral: "true"` for `preview-* -> dev` fallback; `preview-*` allows peer previews for coordinated `WithEnv("preview-pr-99")` testing; `prod`/`stage` allow only their own tier).
-- Unauthorized projects not listed in `AllowedProjects` are dropped at L3/L4 by the cluster CNI (`NetworkPolicy`).
+- `openbase.LookupEnv` maps `prod -> prod`, `stage -> stage`, `dev -> dev`, and `preview-* -> dev` by default (with `openbase.WithEnv("preview-pr-99")` for coordinated cross-repo preview testing).
+- When both services share a cluster, `Links` binds cluster-local DNS (`http://<name>.<namespace>.svc.cluster.local`); across different clusters, `Links` binds the external Gateway URL and rejects `VisibilityPrivate` targets with `ErrCrossClusterPrivateLink`.
 
 ## 4. Isolated agent sandbox pools (`k8s.NewSandboxPool`)
 
