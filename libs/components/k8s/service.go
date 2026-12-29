@@ -108,9 +108,9 @@ type ServiceArgs struct {
 	TerminationGracePeriodSecs int
 	// DisableKnative renders a standard apps/v1 Deployment + ClusterIP v1 Service instead of a Knative ksvc.
 	DisableKnative bool
-	// HealthPath sets the HTTP liveness probe path (defaults to "/healthz"; pass "-" to disable).
+	// HealthPath optionally sets an HTTP liveness probe path (empty by default: no HTTP liveness probe is injected).
 	HealthPath string
-	// ReadyPath sets the HTTP readiness probe path (defaults to "/readyz"; pass "-" to disable).
+	// ReadyPath optionally sets an HTTP readiness probe path (empty by default: uses Knative's built-in TCP readiness probe without injecting an HTTP probe).
 	ReadyPath string
 	// ServiceAccount optionally sets a pre-existing Kubernetes ServiceAccount name.
 	ServiceAccount pulumi.StringInput
@@ -622,9 +622,17 @@ func prepareServiceArgs(args *ServiceArgs) (ServiceArgs, error) {
 	scale.IdleDownSecs = cmp.Or(scale.IdleDownSecs, 300)
 	scale.TimeoutSecs = cmp.Or(scale.TimeoutSecs, 3600)
 	spec.Scale = &scale
-	spec.HealthPath = cmp.Or(spec.HealthPath, "/healthz")
-	spec.ReadyPath = cmp.Or(spec.ReadyPath, "/readyz")
+	spec.HealthPath = normalizeProbePath(spec.HealthPath)
+	spec.ReadyPath = normalizeProbePath(spec.ReadyPath)
 	return spec, nil
+}
+
+func normalizeProbePath(raw string) string {
+	p := strings.TrimSpace(raw)
+	if p == "-" {
+		return ""
+	}
+	return p
 }
 
 func resolveMinScale(meta core.ResourceMeta, spec ServiceArgs) int {
@@ -833,10 +841,10 @@ func buildTypedContainer(name string, spec ServiceArgs, clusterData k8sClusterDa
 	if secretName != "" {
 		c.EnvFrom = corev1.EnvFromSourceArray{&corev1.EnvFromSourceArgs{SecretRef: &corev1.SecretEnvSourceArgs{Name: pulumi.String(secretName)}}}
 	}
-	if spec.ReadyPath != "-" {
+	if spec.ReadyPath != "" {
 		c.ReadinessProbe = &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String(spec.ReadyPath), Port: pulumi.Int(spec.Port)}}
 	}
-	if spec.HealthPath != "-" {
+	if spec.HealthPath != "" {
 		c.LivenessProbe = &corev1.ProbeArgs{HttpGet: &corev1.HTTPGetActionArgs{Path: pulumi.String(spec.HealthPath), Port: pulumi.Int(spec.Port)}}
 	}
 	return c

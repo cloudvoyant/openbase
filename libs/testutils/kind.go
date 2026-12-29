@@ -386,7 +386,7 @@ func (h *KindHarness) installAddons(t *testing.T) {
 func (h *KindHarness) installCalico(t *testing.T) {
 	t.Helper()
 	h.Kubectl(t, "apply", "-f", "https://raw.githubusercontent.com/projectcalico/calico/v3.29.3/manifests/calico.yaml")
-	h.Kubectl(t, "rollout", "status", "daemonset/calico-node", "-n", "kube-system", "--timeout=240s")
+	h.Kubectl(t, "rollout", "status", "daemonset/calico-node", "-n", "kube-system", "--timeout=360s")
 	h.Kubectl(t, "rollout", "status", "deployment/coredns", "-n", "kube-system", "--timeout=180s")
 }
 
@@ -722,12 +722,17 @@ func main() {
 	}
 	port := envOr("PORT", "8080")
 	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": mode, "proto": r.Proto})
-	})
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "mode": mode, "proto": r.Proto})
-	})
+	if os.Getenv("DISABLE_HEALTH_ENDPOINTS") == "1" {
+		mux.HandleFunc("/healthz", http.NotFound)
+		mux.HandleFunc("/readyz", http.NotFound)
+	} else {
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "mode": mode, "proto": r.Proto})
+		})
+		mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ready", "mode": mode, "proto": r.Proto})
+		})
+	}
 	switch mode {
 	case "auth-stub":
 		registerAuthStubRoutes(mux)

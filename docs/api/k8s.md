@@ -112,7 +112,7 @@ Provisions a `core.ServiceResource` (`openbase:k8s:Service`, kind `"k8s-service"
 | `Resources` | `*ResourceLimits` | No | Optional container CPU/memory requests and limits (defaults to Cluster policy). |
 | `TerminationGracePeriodSecs` | `int` | No | Graceful pod drain seconds on plain `Deployment`. |
 | `DisableKnative` | `bool` | No | Escape hatch: renders `apps/v1` `Deployment` + `v1` `Service` instead of Knative `ksvc`. |
-| `HealthPath` / `ReadyPath` | `string` | No | Liveness/readiness HTTP paths (default `"/healthz"`, `"/readyz"`; `"-"` disables). |
+| `HealthPath` / `ReadyPath` | `string` | No | Optional opt-in HTTP liveness/readiness probe paths (empty by default: no HTTP probes injected, letting Knative's built-in TCP readiness probe work out of the box). |
 | `ServiceAccount` / `ServiceAccountAnnotations` | `pulumi.StringInput` / `map[string]pulumi.StringInput` | No | Existing K8s SA name or cloud-agnostic annotations attached to a dedicated ServiceAccount (such as Workload Identity or IRSA). |
 | `IdentityFederations` | `[]core.IdentityBroker` | No | Optional cross-cloud workload identity federation adapters translating the Kubernetes ServiceAccount Subject into target-cloud IAM principals for `Links`. |
 | `Links` | `[]core.Resource` | No | Linked databases, buckets, OIDC apps, sandbox pools, or peer `k8s.Service` / `k8s.ServiceRef` handles. |

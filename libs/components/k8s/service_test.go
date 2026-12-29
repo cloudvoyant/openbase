@@ -75,6 +75,27 @@ func TestServiceIntegration(t *testing.T) {
 				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 				require.Contains(t, resp.Body, "dev-a1b2")
 			})
+
+			t.Run("then omitting HealthPath/ReadyPath injects no HTTP probes and passes readiness even without /healthz or /readyz", func(t *testing.T) {
+				host := testutils.OutputStr(providerDev.Outputs, "providerApiHost")
+				readyProbe := strings.TrimSpace(h.Kubectl(t, "get", "ksvc", "provider-api", "-n", "provider-app-dev",
+					"-o", "jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}"))
+				liveProbe := strings.TrimSpace(h.Kubectl(t, "get", "ksvc", "provider-api", "-n", "provider-app-dev",
+					"-o", "jsonpath={.spec.template.spec.containers[0].livenessProbe.httpGet.path}"))
+				require.Empty(t, readyProbe, "default k8s.Service should not inject an HTTP readinessProbe")
+				require.Empty(t, liveProbe, "default k8s.Service should not inject an HTTP livenessProbe")
+				require.Equal(t, http.StatusNotFound, h.ProbeGateway(t, host, "/healthz", nil).StatusCode)
+				require.Equal(t, http.StatusNotFound, h.ProbeGateway(t, host, "/readyz", nil).StatusCode)
+			})
+
+			t.Run("then opt-in HealthPath and ReadyPath wire explicit HTTP liveness and readiness probes", func(t *testing.T) {
+				readyProbe := strings.TrimSpace(h.Kubectl(t, "get", "ksvc", "ops-internal", "-n", "provider-app-dev",
+					"-o", "jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}"))
+				liveProbe := strings.TrimSpace(h.Kubectl(t, "get", "ksvc", "ops-internal", "-n", "provider-app-dev",
+					"-o", "jsonpath={.spec.template.spec.containers[0].livenessProbe.httpGet.path}"))
+				require.Equal(t, "/readyz", readyProbe)
+				require.Equal(t, "/healthz", liveProbe)
+			})
 		})
 	})
 
@@ -560,6 +581,116 @@ func TestServiceUnit(t *testing.T) {
 			require.False(t, hasCookieDomain)
 		})
 	})
+
+	t.Run("given opt-in HealthPath and ReadyPath probe configuration", func(t *testing.T) {
+		t.Run("when HealthPath and ReadyPath are omitted or set to '-'", func(t *testing.T) {
+			// Arrange.
+			mocks := testutils.NewPulumiMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				if err != nil {
+					return err
+				}
+				if _, err := k8s.NewService(ctx, "default-ksvc", &k8s.ServiceArgs{
+					Cluster: cl,
+					Image:   pulumi.String("nginx:latest"),
+				}); err != nil {
+					return err
+				}
+				if _, err := k8s.NewService(ctx, "dash-ksvc", &k8s.ServiceArgs{
+					Cluster:    cl,
+					Image:      pulumi.String("nginx:latest"),
+					HealthPath: "-",
+					ReadyPath:  "-",
+				}); err != nil {
+					return err
+				}
+				_, err = k8s.NewService(ctx, "default-dep", &k8s.ServiceArgs{
+					Cluster:        cl,
+					Image:          pulumi.String("nginx:latest"),
+					DisableKnative: true,
+				})
+				return err
+			}, pulumi.WithMocks("app", "dev", mocks))
+			require.NoError(t, err)
+
+			// Assert.
+			t.Run("then Knative containers omit HTTP readinessProbe and livenessProbe", func(t *testing.T) {
+				ksvcs := mocks.Find("kubernetes:serving.knative.dev/v1:Service")
+				require.Len(t, ksvcs, 2)
+				for _, ks := range ksvcs {
+					c := findKnativeContainer(t, ks)
+					_, hasReady := c["readinessProbe"]
+					_, hasLive := c["livenessProbe"]
+					require.False(t, hasReady, "expected no readinessProbe on %s", ks.Name)
+					require.False(t, hasLive, "expected no livenessProbe on %s", ks.Name)
+				}
+			})
+
+			t.Run("then DisableKnative Deployment containers omit HTTP readinessProbe and livenessProbe", func(t *testing.T) {
+				deps := mocks.Find("kubernetes:apps/v1:Deployment")
+				require.Len(t, deps, 1)
+				c := deps[0].Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
+				_, hasReady := c["readinessProbe"]
+				_, hasLive := c["livenessProbe"]
+				require.False(t, hasReady)
+				require.False(t, hasLive)
+			})
+		})
+
+		t.Run("when explicit HealthPath and ReadyPath are provided", func(t *testing.T) {
+			// Arrange.
+			mocks := testutils.NewPulumiMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				if err != nil {
+					return err
+				}
+				if _, err := k8s.NewService(ctx, "probed-ksvc", &k8s.ServiceArgs{
+					Cluster:    cl,
+					Image:      pulumi.String("nginx:latest"),
+					Port:       3000,
+					HealthPath: "/api/healthz",
+					ReadyPath:  "/api/readyz",
+				}); err != nil {
+					return err
+				}
+				_, err = k8s.NewService(ctx, "probed-dep", &k8s.ServiceArgs{
+					Cluster:        cl,
+					Image:          pulumi.String("nginx:latest"),
+					Port:           3000,
+					DisableKnative: true,
+					HealthPath:     "/api/healthz",
+					ReadyPath:      "/api/readyz",
+				})
+				return err
+			}, pulumi.WithMocks("app", "dev", mocks))
+			require.NoError(t, err)
+
+			// Assert.
+			t.Run("then Knative containers wire HTTP livenessProbe and readinessProbe on the configured port", func(t *testing.T) {
+				ksvcs := mocks.Find("kubernetes:serving.knative.dev/v1:Service")
+				require.Len(t, ksvcs, 1)
+				c := findKnativeContainer(t, ksvcs[0])
+				require.Equal(t, "/api/readyz", c["readinessProbe"].ObjectValue()["httpGet"].ObjectValue()["path"].StringValue())
+				require.Equal(t, float64(3000), c["readinessProbe"].ObjectValue()["httpGet"].ObjectValue()["port"].NumberValue())
+				require.Equal(t, "/api/healthz", c["livenessProbe"].ObjectValue()["httpGet"].ObjectValue()["path"].StringValue())
+				require.Equal(t, float64(3000), c["livenessProbe"].ObjectValue()["httpGet"].ObjectValue()["port"].NumberValue())
+			})
+
+			t.Run("then DisableKnative Deployment containers wire HTTP livenessProbe and readinessProbe", func(t *testing.T) {
+				deps := mocks.Find("kubernetes:apps/v1:Deployment")
+				require.Len(t, deps, 1)
+				c := deps[0].Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
+				require.Equal(t, "/api/readyz", c["readinessProbe"].ObjectValue()["httpGet"].ObjectValue()["path"].StringValue())
+				require.Equal(t, "/api/healthz", c["livenessProbe"].ObjectValue()["httpGet"].ObjectValue()["path"].StringValue())
+			})
+		})
+	})
 }
 
 // Private helpers ------------------------------------------------------------
@@ -593,10 +724,11 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 			Visibility:     k8s.VisibilityPublic,
 			ExtraHostnames: extraHosts,
 			Env: map[string]pulumi.StringInput{
-				"APP_MODE":    pulumi.String("provider"),
-				"APP_SERVICE": pulumi.String("provider-api"),
-				"APP_ENV":     pulumi.String(ctx.Stack()),
-				"APP_REV":     pulumi.String(rev),
+				"APP_MODE":                 pulumi.String("provider"),
+				"APP_SERVICE":              pulumi.String("provider-api"),
+				"APP_ENV":                  pulumi.String(ctx.Stack()),
+				"APP_REV":                  pulumi.String(rev),
+				"DISABLE_HEALTH_ENDPOINTS": pulumi.String("1"),
 			},
 		})
 		if err != nil {
@@ -614,6 +746,8 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
 			Visibility: k8s.VisibilityInternal,
+			HealthPath: "/healthz",
+			ReadyPath:  "/readyz",
 			Auth:       &k8s.AuthConfig{PublicPaths: []string{"/healthz"}},
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
@@ -743,6 +877,11 @@ func consumerProgram(providerEnvOverride string) pulumi.RunFunc {
 		ctx.Export("linkedProviderUrl", web.ResolvedEnv["PROVIDER_API_URL"])
 		return nil
 	}
+}
+
+func findKnativeContainer(t *testing.T, ks testutils.MockRecord) resource.PropertyMap {
+	t.Helper()
+	return ks.Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
 }
 
 func findBrowserOIDCSpec(t *testing.T, mocks *testutils.PulumiMocks) resource.PropertyMap {

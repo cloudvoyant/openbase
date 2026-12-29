@@ -5,6 +5,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
@@ -42,7 +43,7 @@ type KnativeServiceArgs struct {
 	EnvSecretName string
 	// CPURequest, MemoryRequest, CPULimit, MemoryLimit set container resource requests and limits.
 	CPURequest, MemoryRequest, CPULimit, MemoryLimit pulumi.StringOutput
-	// ReadyPath and HealthPath set HTTP readiness and liveness probe paths ("-" disables).
+	// ReadyPath and HealthPath optionally set HTTP readiness and liveness probe paths (empty omits HTTP probes).
 	ReadyPath, HealthPath string
 	// MinScale, MaxScale, IdleDownSecs, TimeoutSecs, TerminationGracePeriodSecs configure Knative scaling and lifecycle.
 	MinScale, MaxScale, IdleDownSecs, TimeoutSecs, TerminationGracePeriodSecs int
@@ -126,11 +127,11 @@ func buildKnativeContainer(args KnativeServiceArgs) map[string]any {
 	if args.EnvSecretName != "" {
 		container["envFrom"] = []map[string]any{{"secretRef": map[string]any{"name": args.EnvSecretName}}}
 	}
-	if args.ReadyPath != "-" {
-		container["readinessProbe"] = map[string]any{"httpGet": map[string]any{"path": args.ReadyPath, "port": args.Port}}
+	if p := strings.TrimSpace(args.ReadyPath); p != "" && p != "-" {
+		container["readinessProbe"] = map[string]any{"httpGet": map[string]any{"path": p, "port": args.Port}}
 	}
-	if args.HealthPath != "-" {
-		container["livenessProbe"] = map[string]any{"httpGet": map[string]any{"path": args.HealthPath, "port": args.Port}}
+	if p := strings.TrimSpace(args.HealthPath); p != "" && p != "-" {
+		container["livenessProbe"] = map[string]any{"httpGet": map[string]any{"path": p, "port": args.Port}}
 	}
 	return container
 }
