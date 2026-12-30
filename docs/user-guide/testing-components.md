@@ -56,7 +56,7 @@ mise run test --fast   # Fast inner loop (skips kind-labeled tests via OPENBASE_
 mise run e2e:offline
 ```
 
-## 2. Co-located local `kind` Kubernetes integration tests
+## 2. Co-located local `kind` Kubernetes integration tests and `based` CLI probing
 
 `libs/components/k8s/*_test.go` places live local `kind` integration tests at the top of each resource test file (`cluster_test.go`, `service_test.go`, `sandbox_pool_test.go`) above minimal security/robustness unit tests. Running `mise run test` (or `go test -v ./libs/components/k8s`) boots one shared disposable `kind` cluster running Calico CNI, Envoy Gateway, Knative Serving (`net-gateway-api`), and `kubernetes-sigs/agent-sandbox`, and runs inline Pulumi Automation API stacks directly against the public `k8s` API:
 
@@ -65,6 +65,20 @@ mise run e2e:offline
 - `TestSandboxPoolIntegration`: isolated sandbox Namespace + `SandboxTemplate` + `SANDBOX_*` `Links`, live `Sandbox` execution, `169.254.169.254` and internal namespace egress timeouts, `kubectl auth can-i` secret denial, and `ResourceQuota` cap enforcement.
 
 Pass `OPENBASE_KIND_REUSE=1` (paired with `OPENBASE_KIND_KEEP=1`) locally to reuse a warm `kind` cluster across repeated runs (~60–90s), or pass `--fast` to skip `"kind"`-labeled tests (~2s).
+
+You can also inspect platform clusters and probe deployed services directly with the [`based` CLI](./cli.md):
+
+```sh
+# Check platform cluster Gateway and controller readiness
+based k8s status
+
+# Verify Gateway auth blocks unauthenticated requests and permits bypass tokens
+based service curl ops /healthz --project my-app --env preview-pr-42 --unauth
+based service curl ops /healthz --project my-app --env preview-pr-42
+
+# Proxy an internal or private service onto localhost for local E2E runs
+based service proxy worker --project my-app --env dev --port 8081
+```
 
 ## 3. Live cloud sandbox E2E tests
 

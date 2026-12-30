@@ -17,3 +17,4 @@ Task-oriented guides for configuring providers, setting up OpenBase across teams
 - [Testing OpenBase Components](./testing-components.md) — Write fast offline `pulumi.WithMocks` and `synthetic` tests alongside live sandbox E2E suites.
 - [Using Virtual Machines](./virtual-machines.md) — Provision stateless `gcp.NewVMTemplate` runners and stateful `gcp.NewVM` instances with declarative `mise` bootstrap and idle auto-shutdown.
 - [Deploying on Kubernetes](./kubernetes.md) — Run `k8s.Cluster`, `k8s.Service` (Knative Serving + Envoy Gateway auth + cross-project `Links`), `k8s.SandboxPool`, and multi-cluster setups on any CNCF cluster.
+- [Using the `based` CLI](./cli.md) — Discover projects, query `openbaseManifest`, probe and proxy `public`/`authenticated`/`internal`/`private` services, and inspect platform Kubernetes clusters.

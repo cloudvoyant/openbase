@@ -1,0 +1,83 @@
+[env]
+GOWORK = "off"
+
+[tools]
+go = "1.25.14"
+golangci-lint = "2.15.0"
+pulumi = "3.200.0"
+kubectl = "1.37.4"
+
+[tasks.e2e]
+description = "Run based CLI E2E suite(s): mise run //e2e/based:e2e [projects|lookup|service|k8s] [--offline | --keep]"
+usage = '''
+arg "[target]" help="Optional CLI suite target (projects, lookup, service, k8s)"
+flag "-k --keep" help="Keep cloud resources and Pulumi state in e2e/outputs/based/<Test>/"
+flag "--no-cleanup" help="Keep cloud resources and Pulumi state in e2e/outputs/based/<Test>/"
+flag "--offline" help="Run offline file:// + httptest CLI specs without cloud credentials"
+'''
+run = '''
+set -eu
+
+KEEP="${OPENBASE_E2E_KEEP:-0}"
+OFFLINE="${OPENBASE_E2E_OFFLINE:-0}"
+TARGET="${usage_target:-}"
+
+if [ "${usage_keep:-false}" = "true" ] || [ "${usage_no_cleanup:-false}" = "true" ]; then
+  KEEP="1"
+fi
+if [ "${usage_offline:-false}" = "true" ]; then
+  OFFLINE="1"
+fi
+
+RUN_REGEX=""
+if [ -n "$TARGET" ] && [ "$TARGET" != "all" ]; then
+  BASE="$(basename "$TARGET")"
+  BASE="${BASE%_test.go}"
+  BASE="${BASE%.go}"
+  case "$BASE" in
+    projects) RUN_REGEX='^TestBasedProjects$' ;;
+    lookup)   RUN_REGEX='^TestBasedLookup$' ;;
+    service)  RUN_REGEX='^TestBasedService$' ;;
+    k8s)      RUN_REGEX='^TestBasedK8s$' ;;
+    Test*)    RUN_REGEX="^${BASE}$" ;;
+    *)
+      echo "Unknown based E2E target: '$TARGET' (expected projects, lookup, service, or k8s)" >&2
+      exit 1
+      ;;
+  esac
+fi
+
+export OPENBASE_E2E_KEEP="$KEEP"
+export OPENBASE_E2E_OFFLINE="$OFFLINE"
+if [ "$OFFLINE" = "0" ]; then
+  export OPENBASE_TEST_LIVE="${OPENBASE_TEST_LIVE:-1}"
+  export OPENBASE_TEST_GCP="${OPENBASE_TEST_GCP:-1}"
+  export OPENBASE_TEST_GCP_PROJECT="${OPENBASE_TEST_GCP_PROJECT:-cloudvoyant-openbase}"
+fi
+
+if [ -n "$RUN_REGEX" ]; then
+  exec go test -v -count=1 -timeout 25m -run "$RUN_REGEX" .
+fi
+exec go test -v -count=1 -timeout 35m .
+'''
+
+[tasks."e2e:offline"]
+description = "Run offline compiled based/ob CLI E2E suites without cloud credentials"
+run = "mise run //e2e/based:e2e --offline"
+
+[tasks."e2e:live"]
+description = "Run live cloud based/ob CLI E2E suites against cloudvoyant-openbase (GCS state, Cloud Run, GKE)"
+run = "OPENBASE_TEST_LIVE=1 OPENBASE_TEST_GCP=1 mise run //e2e/based:e2e"
+
+[tasks.test]
+description = "Run offline compiled based/ob CLI E2E suites in Premise CI"
+run = "OPENBASE_E2E_OFFLINE=1 go test . -count=1 -v"
+
+[tasks.lint]
+run = "golangci-lint run"
+
+[tasks.format]
+run = "golangci-lint fmt"
+
+[tasks."format:check"]
+run = "golangci-lint fmt --diff"

@@ -1,6 +1,13 @@
 # End-to-end specifications
 
-Top-level `e2e/` organizes OpenBase end-to-end suites by target, and `e2e/components` tests `libs/components` (`package e2e_test`, no build tags). Suites follow `difflab-bdd`: each `Test*` mirrors its behavior flowchart through nested `given <context>` -> `when <action>` -> `then <outcome>` subtests (collapsing single-outcome branches to `when <action>, then <outcome>`), hoists shared Pulumi stack setup to enclosing `given` converged-state scopes, and stores materialized workspaces, Pulumi state, secret-redacted CLI transcripts (`commands.log`), and JSON snapshots under `e2e/outputs/components/<Test>/` (git-ignored).
+Top-level `e2e/` organizes OpenBase end-to-end suites by target: `e2e/components` tests `libs/components` (`package e2e_test`, no build tags), and `e2e/based` tests the compiled `based` / `ob` CLI binaries (`package based_e2e_test`) against real local Pulumi backends and live HTTP Gateways. Suites follow `difflab-bdd`: each `Test*` mirrors its behavior flowchart through nested `given <context>` -> `when <action>` -> `then <outcome>` subtests (collapsing single-outcome branches to `when <action>, then <outcome>`), hoists shared Pulumi stack setup to enclosing `given` converged-state scopes, and stores materialized workspaces, Pulumi state, secret-redacted CLI transcripts (`commands.log` / `commands.pretty.log`), and JSON snapshots under `e2e/outputs/{components,based}/<Test>/` (git-ignored).
+
+| File (`e2e/based`) | Target Name | Behavior |
+| --- | --- | --- |
+| `projects_test.go` | `projects` | Compiled `based --verbose projects ls` and `--json` over real GCS (live) or `file://` (offline) state with structured `osx.exec.*` slog log assertions |
+| `lookup_test.go` | `lookup` | Compiled `ob lookup` secret redaction (`<redacted>`), `--show-secrets`, `--attr`, multi-cluster ambiguity, `ErrInvalidEnvironment` (`--env staging`), and repo `Pulumi.yaml` inference |
+| `service_test.go` | `service` | Multi-provider `ob svc ls`, `--unauth` / bypass / `--jwt` `service curl`, local `service proxy`, plus live `gcp.CloudRunService` deploy, HTTPS `curl`, `proxy`, and destroy in `cloudvoyant-openbase` |
+| `k8s_test.go` | `k8s` | Platform `based k8s kubeconfig` (`--write` `0600`), non-k8s platform error handling, plus live `based k8s status` against a real GKE cluster in `cloudvoyant-openbase` |
 
 | File (`e2e/components`) | Target Name | Behavior |
 | --- | --- | --- |

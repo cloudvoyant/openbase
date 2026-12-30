@@ -59,6 +59,9 @@ flowchart TD
     Tier2 -->|"openbase.LookupShared + <pkg>.LookupProject"| Tier3
 ```
 
+- `libs/openbase` (`package openbase`) is the CLI-independent OpenBase SDK layer owning repository config discovery (`config.go`), org-scoped clients (`client.go`), canonical environment enforcement (`env.go`), `openbaseManifest` parsing and secret redaction (`manifest.go`), project handles and grouping (`projects.go`), service probing/proxying (`services.go`), and platform Kubernetes inspection (`k8s.go`).
+- `apps/based` (`based` / `ob` CLI) provides thin Cobra CLI wiring (`BasedContext`) over `libs/openbase` for `projects ls`, `lookup`, `service ls/curl/proxy`, and read-only `k8s status/kubeconfig`.
+- `libs/goutils` (`osx`, `pulumix`, and general Go helpers) provides shared OS process execution with optional `slog` tracing and single-file generic Pulumi SDK/remote-backend extensions.
 - `libs/components` (`package components`) implements `LookupPlatform`, `LookupShared`, `LookupEnv` (`WithEnv`, `WithStackRef`), and `SupportedEnvironments`.
 - `libs/components/core` owns tier contracts (`AccountResource`, `StatelessResource`, `StatefulResource`, `ServiceResource`), `Visibility`, `BranchConfig` / `SeedLimits`, naming bounds, `openbase.io/*` tags, domain formatting, `ScopeRef` manifests (`ManifestAttr`, `ResolveParentAttr`), `RecordStackExports`, `IdentityBroker`, and `Links` (`LinkBindings`, `ResolveLinks`, `MergeLinkBindings`).
 - `libs/components/gcp`, `vercel`, `neon`, and `kinde` implement `NewAccount`, `LookupAccount`, `NewProject`, `LookupProject`, and environment product constructors over upstream or bridged Pulumi providers.
@@ -106,6 +109,8 @@ Every non-account component satisfies `core.Resource` (`StatelessResource` or `S
 ## References
 
 - [User Guide](../user-guide/index.md)
+- [OpenBase SDK (`libs/openbase`)](./openbase/index.md)
+- [`based` CLI (`apps/based`)](./based/index.md)
 - [Cross-Stack Lookups and Manifests](./scopes.md)
 - [Core Resources and Account Contracts](./resources.md)
 - [Resource Links and Identity Federation](./links.md)
