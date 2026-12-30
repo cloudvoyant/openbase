@@ -253,6 +253,64 @@ Embeds `VMTemplateArgs` plus:
 
 ---
 
+---
+
+## `NewGKECluster` / `LookupGKECluster`
+
+```go
+func NewGKECluster(ctx *pulumi.Context, name string, args *GKEClusterArgs, opts ...pulumi.ResourceOption) (*GKECluster, error)
+func LookupGKECluster(plat *core.ScopeRef, name ...string) *GKEClusterRef
+```
+
+Provisions an account-level zonal GKE Standard cluster (`core.AccountResource`) in `infra/platform` using OpenBase conventions: a dedicated `$0/mo` custom VPC and subnet (Private Google Access and isolated Pod/Service CIDRs), GKE Dataplane v2 (`ADVANCED_DATAPATH`), GKE Cost Allocation, lean telemetry (Managed Prometheus disabled), `50 GB pd-standard` default node boot disks, an autoscaling general app node pool, an optional tainted scale-to-zero Spot gVisor sandbox pool (`minNodeCount: 0`), Workload Identity Federation, and an optional isolated Cloud DNS ACME challenge zone bound keylessly to `cert-manager/cert-manager`.
+
+### `GKEClusterArgs`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Org` | `string` | No | Organization slug used in canonical naming and labels. |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)` supplying project ID, project number, and base domain defaults. |
+| `GCPProject` / `GCPProjectNumber` | `pulumi.StringPtrInput` / `string` | No | Explicit GCP project ID and numeric project number overrides. |
+| `Zone` | `string` | No | GCP zone for the zonal GKE Standard cluster (defaults to `"us-east1-b"`). |
+| `Network` | `*GKENetworkConfig` | No | Optionally reuses an existing VPC (`NetworkName`, `SubnetworkName`) or enables `PrivateNodes`; omit to provision a dedicated `$0/mo` custom VPC + subnet with Private Google Access. |
+| `ACMEDNSZoneName` | `string` | No | Optional isolated Cloud DNS challenge zone (e.g. `"acme.gcp.cloudvoyant.io"`) bound keylessly to `cert-manager/cert-manager` via Workload Identity (exports `ACMEClusterIssuer: "letsencrypt-dns"`). |
+| `AppPool` | `*GKENodePoolConfig` | No | General app node pool sizing and Spot override (defaults: `"e2-standard-2"`, `MinNodes: 1`, `MaxNodes: max(min, 3)`, `DiskSizeGB: 50`, on-demand). |
+| `SandboxPool` | `*GKENodePoolConfig` | No | Enables the tainted scale-to-zero gVisor sandbox node pool when non-nil (`minNodeCount: 0`; pass `&GKENodePoolConfig{}` for defaults: `"e2-standard-4"`, `MaxNodes: 4`, `DiskSizeGB: 50`, Spot `true`). |
+| `ExtraLabels` | `map[string]string` | No | Additional GCP labels (such as `openbase-e2e` and `openbase-expires-at` TTL tags). |
+
+### `GKENetworkConfig`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `NetworkName` | `string` | No | Existing VPC network name to attach instead of provisioning a dedicated custom VPC. |
+| `SubnetworkName` | `string` | No | Existing subnetwork name inside `NetworkName`. |
+| `PrivateNodes` | `bool` | No | Enables private node addressing (`privateClusterConfig`) using OpenBase's `/28` master CIDR (`172.16.0.0/28`). |
+
+### `GKENodePoolConfig`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `MachineType` | `string` | No | Compute Engine machine type (`"e2-standard-2"` for `AppPool`, `"e2-standard-4"` for `SandboxPool`). |
+| `MinNodes` | `int` | No | Minimum nodes for `AppPool` (defaults to `1`; ignored on `SandboxPool`, which is always scale-to-zero). |
+| `MaxNodes` | `int` | No | Maximum autoscaling nodes (`max(MinNodes, 3)` for `AppPool`, `4` for `SandboxPool`). |
+| `DiskSizeGB` | `int` | No | `pd-standard` boot disk size in GiB (defaults to `50`; use `30` in compact E2E sandboxes). |
+| `Spot` | `*bool` | No | Enables GCE Spot VMs (defaults to `false` for `AppPool` and `true` for `SandboxPool`). |
+
+### `GKECluster` Outputs & Helpers
+
+| Member | Type | Description |
+| --- | --- | --- |
+| `ClusterName` / `Zone` / `Region` | `pulumi.StringOutput` | Provisioned GKE cluster name, zone, and derived region. |
+| `NetworkName` / `SubnetworkName` | `pulumi.StringOutput` | Dedicated custom or reused VPC network and subnetwork names. |
+| `Endpoint` / `ClusterCACertificate` | `pulumi.StringOutput` | GKE API server endpoint and base64 CA certificate. |
+| `Kubeconfig` | `pulumi.StringOutput` (secret) | Exec-plugin kubeconfig YAML (`gke-gcloud-auth-plugin`) ready for `k8s.NewCluster`. |
+| `WorkloadIdentityPool` / `GCPProjectNumber` | `pulumi.StringOutput` | `<gcp-project>.svc.id.goog` pool and numeric project number for keyless GCP `Links`. |
+| `ACMEClusterIssuer` / `ACMEDNSZoneName` / `ACMEDNSNameServers` / `ACMEServiceAccountEmail` | `pulumi.StringOutput` / `pulumi.StringArrayOutput` | Keyless ACME DNS-01 issuer metadata and NS delegation targets. |
+| `K8sClusterArgs(overrides *k8s.ClusterArgs) *k8s.ClusterArgs` | method | Pre-populates `Kubeconfig` on a cloud-agnostic `k8s.ClusterArgs` for `k8s.NewCluster`. |
+| `IdentityBroker() GKEWorkloadIdentityBroker` | method | Returns a `core.IdentityBroker` (also available on `*GKEClusterRef`) for `k8s.ServiceArgs.IdentityFederations`, translating Kubernetes ServiceAccounts into keyless GKE Workload Identity IAM principals for GCP `Links`. |
+
+---
+
 ## `WIFBroker` & `NewFederatedIdentity`
 
 ```go

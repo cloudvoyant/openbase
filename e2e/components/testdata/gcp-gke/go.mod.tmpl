@@ -1,0 +1,12 @@
+module gcp-gke-e2e
+
+go 1.25.6
+
+require (
+	cloud.google.com/go/storage v1.43.0
+	github.com/cloudvoyant/openbase v0.0.0
+	github.com/pulumi/pulumi-gcp/sdk/v9 v9.0.0
+	github.com/pulumi/pulumi/sdk/v3 v3.225.0
+)
+
+replace github.com/cloudvoyant/openbase => {{REPO_ROOT}}

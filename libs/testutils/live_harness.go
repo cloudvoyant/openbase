@@ -21,22 +21,53 @@ import (
 
 // Public API -----------------------------------------------------------------
 
+const (
+	// DefaultDestroyTimeout is the default timeout for destroying a live E2E Pulumi stack during cleanup.
+	DefaultDestroyTimeout = 8 * time.Minute
+	// GKEDestroyTimeout is the extended timeout for destroying GKE cluster stacks during live E2E cleanup.
+	GKEDestroyTimeout = 20 * time.Minute
+	// DefaultE2ETTL is the default expiration duration stamped in openbase-expires-at TTL labels for E2E resources.
+	DefaultE2ETTL = 90 * time.Minute
+)
+
 // RunManifest records non-secret stack and workspace metadata under e2e/outputs/components/<Test>/run-manifest.json.
 type RunManifest struct {
-	TestName        string            `json:"testName"`
-	Fixture         string            `json:"fixture"`
-	Project         string            `json:"project"`
-	WorkspaceDir    string            `json:"workspaceDir"`
-	PulumiHome      string            `json:"pulumiHome"`
-	BackendURL      string            `json:"backendUrl"`
-	Stacks          []string          `json:"stacks"`
-	Env             map[string]string `json:"env,omitempty"`
-	LiveURLs        map[string]string `json:"liveUrls,omitempty"`
-	VercelProjectID string            `json:"vercelProjectId,omitempty"`
-	VercelTeamID    string            `json:"vercelTeamId,omitempty"`
-	BlobBaseURL     string            `json:"blobBaseUrl,omitempty"`
-	CleanedUp       bool              `json:"cleanedUp"`
-	UpdatedAt       string            `json:"updatedAt"`
+	TestName              string            `json:"testName"`
+	Fixture               string            `json:"fixture"`
+	Project               string            `json:"project"`
+	WorkspaceDir          string            `json:"workspaceDir"`
+	PulumiHome            string            `json:"pulumiHome"`
+	BackendURL            string            `json:"backendUrl"`
+	Stacks                []string          `json:"stacks"`
+	Env                   map[string]string `json:"env,omitempty"`
+	LiveURLs              map[string]string `json:"liveUrls,omitempty"`
+	VercelProjectID       string            `json:"vercelProjectId,omitempty"`
+	VercelTeamID          string            `json:"vercelTeamId,omitempty"`
+	BlobBaseURL           string            `json:"blobBaseUrl,omitempty"`
+	E2ERunID              string            `json:"e2eRunId,omitempty"`
+	ExpiresAt             int64             `json:"expiresAt,omitempty"`
+	DestroyTimeoutSeconds int               `json:"destroyTimeoutSeconds,omitempty"`
+	CleanedUp             bool              `json:"cleanedUp"`
+	UpdatedAt             string            `json:"updatedAt"`
+}
+
+// E2ETTLLabels builds canonical GCP resource labels stamping E2E ownership and Unix-epoch expiration for e2e:clean-orphaned-sandboxes.
+func E2ETTLLabels(runID string, ttl time.Duration, now ...time.Time) map[string]string {
+	base := time.Now().UTC()
+	if len(now) > 0 && !now[0].IsZero() {
+		base = now[0].UTC()
+	}
+	if ttl <= 0 {
+		ttl = DefaultE2ETTL
+	}
+	labels := map[string]string{
+		"openbase-e2e":        "true",
+		"openbase-expires-at": fmt.Sprintf("%d", base.Add(ttl).Unix()),
+	}
+	if clean := strings.TrimSpace(runID); clean != "" {
+		labels["openbase-e2e-run"] = clean
+	}
+	return labels
 }
 
 // LiveStackHarness manages an isolated Pulumi consumer checkout, output-dir state, artifact capture, and cleanup.
@@ -49,6 +80,9 @@ type LiveStackHarness struct {
 	PulumiHome      string
 	OutputDir       string
 	Keep            bool
+	DestroyTimeout  time.Duration
+	E2ERunID        string
+	ExpiresAt       int64
 	extraEnv        []string
 	order           []string
 	touched         map[string]bool
@@ -56,6 +90,7 @@ type LiveStackHarness struct {
 	vercelProjectID string
 	vercelTeamID    string
 	blobBaseURL     string
+	beforeDestroy   map[string][]func(t *testing.T)
 	verifiers       []func(t *testing.T)
 	mu              sync.Mutex
 	secrets         []string
@@ -73,17 +108,19 @@ func NewLiveHarness(t *testing.T, fixtureName, pulumiProject, baseBackend string
 	}
 	runBackend := prepareBackendPath(t, outDir, baseBackend)
 	h := &LiveStackHarness{
-		TestName:   suiteTest,
-		Fixture:    fixtureName,
-		Dir:        dir,
-		Project:    pulumiProject,
-		BackendURL: runBackend,
-		PulumiHome: pulumiHome,
-		OutputDir:  outDir,
-		Keep:       isKeepEnabled(),
-		extraEnv:   extraEnv,
-		touched:    map[string]bool{},
-		liveURLs:   map[string]string{},
+		TestName:       suiteTest,
+		Fixture:        fixtureName,
+		Dir:            dir,
+		Project:        pulumiProject,
+		BackendURL:     runBackend,
+		PulumiHome:     pulumiHome,
+		OutputDir:      outDir,
+		Keep:           isKeepEnabled(),
+		DestroyTimeout: DefaultDestroyTimeout,
+		extraEnv:       extraEnv,
+		touched:        map[string]bool{},
+		liveURLs:       map[string]string{},
+		beforeDestroy:  map[string][]func(t *testing.T){},
 	}
 	h.seedAmbientSecrets(extraEnv)
 	h.writeWorkspaceMiseFile(t)
@@ -194,6 +231,34 @@ func (h *LiveStackHarness) Output(t *testing.T, stack, key string) string {
 	t.Helper()
 	out := h.Pulumi(t, nil, "stack", "output", key, "--stack", stack, "--show-secrets")
 	return strings.TrimSpace(out)
+}
+
+// SetDestroyTimeout overrides the per-stack destroy timeout (use GKEDestroyTimeout for GKE cluster stacks).
+func (h *LiveStackHarness) SetDestroyTimeout(d time.Duration) {
+	if d > 0 {
+		h.DestroyTimeout = d
+		h.saveManifest(false)
+	}
+}
+
+// RecordE2ETTL records the E2E run ID and Unix-epoch expiration in run-manifest.json for e2e:clean-orphaned-sandboxes.
+func (h *LiveStackHarness) RecordE2ETTL(runID string, expiresAt time.Time) {
+	h.E2ERunID = strings.TrimSpace(runID)
+	if !expiresAt.IsZero() {
+		h.ExpiresAt = expiresAt.UTC().Unix()
+	}
+	h.saveManifest(false)
+}
+
+// BeforeDestroyStack registers a hook executed immediately before stack is destroyed during cleanup (for example waiting for GCP Load Balancers and Persistent Disks to drain before destroying a GKE cluster).
+func (h *LiveStackHarness) BeforeDestroyStack(stack string, fn func(t *testing.T)) {
+	if fn == nil {
+		return
+	}
+	if h.beforeDestroy == nil {
+		h.beforeDestroy = map[string][]func(t *testing.T){}
+	}
+	h.beforeDestroy[stack] = append(h.beforeDestroy[stack], fn)
 }
 
 // OnCleanupVerify appends a post-destroy verification hook run during t.Cleanup.
@@ -361,20 +426,23 @@ func stackFromArgs(args []string) string {
 
 func (h *LiveStackHarness) saveManifest(cleanedUp bool) {
 	m := RunManifest{
-		TestName:        h.TestName,
-		Fixture:         h.Fixture,
-		Project:         h.Project,
-		WorkspaceDir:    h.Dir,
-		PulumiHome:      h.PulumiHome,
-		BackendURL:      h.BackendURL,
-		Stacks:          append([]string{}, h.order...),
-		Env:             nonSecretEnvMap(h.extraEnv),
-		LiveURLs:        h.liveURLs,
-		VercelProjectID: h.vercelProjectID,
-		VercelTeamID:    h.vercelTeamID,
-		BlobBaseURL:     h.blobBaseURL,
-		CleanedUp:       cleanedUp,
-		UpdatedAt:       time.Now().UTC().Format(time.RFC3339),
+		TestName:              h.TestName,
+		Fixture:               h.Fixture,
+		Project:               h.Project,
+		WorkspaceDir:          h.Dir,
+		PulumiHome:            h.PulumiHome,
+		BackendURL:            h.BackendURL,
+		Stacks:                append([]string{}, h.order...),
+		Env:                   nonSecretEnvMap(h.extraEnv),
+		LiveURLs:              h.liveURLs,
+		VercelProjectID:       h.vercelProjectID,
+		VercelTeamID:          h.vercelTeamID,
+		BlobBaseURL:           h.blobBaseURL,
+		E2ERunID:              h.E2ERunID,
+		ExpiresAt:             h.ExpiresAt,
+		DestroyTimeoutSeconds: int(h.effectiveDestroyTimeout().Seconds()),
+		CleanedUp:             cleanedUp,
+		UpdatedAt:             time.Now().UTC().Format(time.RFC3339),
 	}
 	raw, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
@@ -531,9 +599,19 @@ func (h *LiveStackHarness) logRetainedSummary(t *testing.T) {
 	t.Logf("Cleanup   : mise run e2e:cleanup")
 }
 
+func (h *LiveStackHarness) effectiveDestroyTimeout() time.Duration {
+	if h.DestroyTimeout > 0 {
+		return h.DestroyTimeout
+	}
+	return DefaultDestroyTimeout
+}
+
 func (h *LiveStackHarness) destroyStackForCleanup(t *testing.T, stack string) bool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	for _, fn := range h.beforeDestroy[stack] {
+		fn(t)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), h.effectiveDestroyTimeout())
 	defer cancel()
 	workDir := h.dirForStack(stack)
 	baseEnv := append(os.Environ(), h.env(nil)...)

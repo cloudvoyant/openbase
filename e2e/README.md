@@ -14,6 +14,8 @@ Top-level `e2e/` organizes OpenBase end-to-end suites by target: `e2e/components
 | `core_test.go` | `core` | Offline standalone consumer preview and apply (`infra/env/main.go`) for `core.NewCustomStateful` and `core.NewCustomStateless` across branch and persistent main stacks, fail-fast invalid-environment and `InvalidBranchSource` rejection, and artifact capture |
 | `gcp_bucket_test.go` | `gcp`, `gcp_bucket` | Per-resource `gcp.Bucket` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `gcp_cloud_run_test.go` | `gcp`, `gcp_cloud_run` | Per-resource `gcp.CloudRunService` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
+| `gcp_vm_test.go` | `gcp`, `gcp_vm` | Live GCE `gcp.VMTemplate` and `gcp.VM` lifecycle, bootstrap, and cleanup assertions |
+| `gcp_gke_test.go` | `gcp`, `gcp_gke` | Live zonal Spot `gcp.NewGKECluster` + `libs/components/k8s` (`public`/`internal`/`private`, Knative `0 -> 1`, keyless Workload Identity GCS, 5-case cross-project linking matrix, live gVisor `SandboxPool`, and zero-orphan `gcloud` teardown) strictly on `cloudvoyant-openbase` |
 | `neon_database_test.go` | `neon`, `neon_database` | Per-resource `neon.Database` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `kinde_oidc_app_test.go` | `kinde`, `kinde_oidc_app` | Per-resource `kinde.OidcApp` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
 | `vercel_webapp_test.go` | `vercel`, `vercel_webapp` | Per-resource `vercel.WebApp` lifecycle matrix (`given no infra exists` and `given prior infra exists` across `plan`, `apply`, and `destroy`) |
@@ -46,6 +48,10 @@ cd infra/env && pulumi stack ls && pulumi stack output --stack preview-pr-11
 # Tear down all retained or interrupted E2E stacks (or pass a specific target)
 mise run e2e:cleanup
 mise run e2e:cleanup -- vercel_neon_kinde_app
+
+# Sweep any expired openbase-e2e=true sandbox resources in cloudvoyant-openbase (dry-run or apply)
+mise run e2e:clean-orphaned-sandboxes --dry-run
+mise run e2e:clean-orphaned-sandboxes
 ```
 
 ## Sandbox credentials
