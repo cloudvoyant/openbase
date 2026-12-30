@@ -57,6 +57,19 @@ type Client struct {
 	backends map[string]*Backend
 }
 
+// Platform represents the organization-wide platform scope (<org>/platform/platform) on a Backend.
+type Platform struct {
+	backend *Backend
+}
+
+// Stack represents an explicit stack reference (such as shared or a raw --stack override) on a Backend.
+type Stack struct {
+	backend *Backend
+	rawRef  string
+	project string
+	env     string
+}
+
 // ClientOption configures NewClient.
 type ClientOption func(*Client)
 
@@ -151,6 +164,34 @@ func (c *Client) DefaultBackend() *Backend {
 	return NewBackend(BackendConfig{}, "", nil, nil)
 }
 
+// Platform returns a handle to the backend's organization platform stack (<org>/platform/platform).
+func (b *Backend) Platform() *Platform {
+	return &Platform{backend: b}
+}
+
+// Stack returns a handle targeting an explicit Pulumi stack reference (<org>/<project>/<stack>).
+func (b *Backend) Stack(rawRef string) *Stack {
+	return &Stack{backend: b, rawRef: strings.TrimSpace(rawRef)}
+}
+
+// Outputs reads the platform stack's outputs and openbaseManifest.
+func (p *Platform) Outputs(ctx context.Context) (*StackOutputs, error) {
+	org := p.backend.ResolveOrg(ctx, "platform", "platform")
+	return p.backend.ReadStackOutputs(ctx, FormatStackRef(org, "platform", "platform"))
+}
+
+// Outputs reads stack outputs and openbaseManifest for this Stack handle.
+func (s *Stack) Outputs(ctx context.Context) (*StackOutputs, error) {
+	if s.rawRef != "" {
+		return s.backend.ReadStackOutputs(ctx, s.rawRef)
+	}
+	if strings.TrimSpace(s.project) == "" {
+		return nil, ErrProjectNotFound
+	}
+	org := s.backend.ResolveOrg(ctx, s.project, s.env)
+	return s.backend.ReadStackOutputs(ctx, FormatStackRef(org, s.project, s.env))
+}
+
 // ResolvedURL resolves the effective Pulumi backend URL from Backend.URL, PULUMI_BACKEND_URL, or repo Pulumi.yaml.
 func (b *Backend) ResolvedURL() string {
 	if b != nil && strings.TrimSpace(b.URL) != "" {
@@ -173,8 +214,11 @@ func (b *Backend) ReadStackOutputs(ctx context.Context, stackRef string) (*Stack
 	if err != nil {
 		return nil, err
 	}
+	parsed := pulumix.ParseStackName(stackRef)
 	return &StackOutputs{
 		StackRef: stackRef,
+		Project:  CanonicalProject(parsed.Project),
+		Env:      parsed.Stack,
 		Manifest: ParseManifest(raw[ManifestOutputKey]),
 		Raw:      raw,
 	}, nil
@@ -196,27 +240,6 @@ func (b *Backend) ResolveOrg(ctx context.Context, project, env string) string {
 		}
 	}
 	return pulumix.ParseStackName(stacks[0].Name).Org
-}
-
-// ResolveStackCoordinate resolves explicit selectors or repo defaults into (stackRef, project, env).
-func (b *Backend) ResolveStackCoordinate(ctx context.Context, flagProject, flagEnv, flagStack string) (string, string, string, error) {
-	if s := strings.TrimSpace(flagStack); s != "" {
-		parsed := pulumix.ParseStackName(s)
-		return s, CanonicalProject(parsed.Project), parsed.Stack, nil
-	}
-	project := strings.TrimSpace(flagProject)
-	if project == "" {
-		project = DiscoverRepoConfig(b.workDir()).Project
-	}
-	env := b.resolveDefaultEnv(ctx, project, flagEnv)
-	if env == "platform" && project == "" {
-		project = "platform"
-	}
-	if project == "" {
-		return "", "", "", ErrProjectNotFound
-	}
-	org := b.ResolveOrg(ctx, project, env)
-	return FormatStackRef(org, project, env), project, env, nil
 }
 
 // Env reads an environment variable via Backend.EnvLookup (falling back to os.Getenv).
@@ -259,22 +282,6 @@ func (b *Backend) workDir() string {
 	return wd
 }
 
-func (b *Backend) resolveDefaultEnv(ctx context.Context, project, flagEnv string) string {
-	if e := strings.TrimSpace(flagEnv); e != "" {
-		return e
-	}
-	if e := strings.TrimSpace(b.Env("OPENBASE_ENV")); e != "" {
-		return e
-	}
-	if project == "platform" {
-		return "platform"
-	}
-	if branch := b.detectPreviewBranch(ctx); branch != "" {
-		return branch
-	}
-	return "dev"
-}
-
 func (b *Backend) detectPreviewBranch(ctx context.Context) string {
 	out, err := osx.Run(ctx, osx.ExecSpec{
 		Name:   "git",
@@ -286,7 +293,7 @@ func (b *Backend) detectPreviewBranch(ctx context.Context) string {
 		return ""
 	}
 	branch := strings.TrimSpace(out)
-	if strings.HasPrefix(branch, "preview-") {
+	if strings.HasPrefix(branch, PreviewPrefix) {
 		return branch
 	}
 	return ""

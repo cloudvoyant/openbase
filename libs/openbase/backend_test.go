@@ -114,14 +114,18 @@ outputs:
 			require.ErrorIs(t, err3, ErrBackendNotFound)
 		})
 
-		t.Run("when querying projects, stack coordinates, and platform cluster against the real local Pulumi backend", func(t *testing.T) {
+		t.Run("when querying Platform, Project Shared, Project Env, and CurrentProject against the real local Pulumi backend", func(t *testing.T) {
 			// Act
 			b := client.DefaultBackend()
 			groups, listErr := client.ListProjects(context.Background())
-			ref, proj, env, coordErr := b.ResolveStackCoordinate(context.Background(), "difflab-io", "preview-pr-42", "")
-			outs, outErr := b.ReadStackOutputs(context.Background(), ref)
-			kc, target, kcErr := b.FetchPlatformKubeconfig(context.Background(), "")
-			_, _, _, missingProjErr := b.ResolveStackCoordinate(context.Background(), "", "", "")
+			projEnvs, envsErr := b.Project("difflab-io").ListEnvironments(context.Background())
+			sharedOuts, sharedErr := b.Project("difflab-io").Shared().Outputs(context.Background())
+			env, envParseErr := PreviewEnv("pr-42")
+			require.NoError(t, envParseErr)
+			svcs, envOuts, envErr := b.Project("difflab-io").Env(env).Services(context.Background())
+			kc, target, kcErr := b.Platform().Kubeconfig(context.Background(), "")
+			_, missingProjErr := b.CurrentProject()
+			_, badEnvErr := b.Project("difflab-io").ResolveEnv(context.Background(), "staging")
 
 			// Assert
 			t.Run("then projects are grouped in canonical tier order", func(t *testing.T) {
@@ -130,19 +134,27 @@ outputs:
 				require.Equal(t, "platform", groups[0].Project)
 				require.Equal(t, "difflab-io", groups[1].Project)
 				require.Equal(t, []string{"shared", "preview-pr-42"}, groups[1].Stacks)
+				require.NoError(t, envsErr)
+				require.Equal(t, []Environment{Environment("preview-pr-42")}, projEnvs)
 			})
 
-			t.Run("then stack coordinates, outputs, kubeconfig, and slog exec traces succeed", func(t *testing.T) {
-				require.NoError(t, coordErr)
-				require.Equal(t, "organization/difflab-io/preview-pr-42", ref)
-				require.Equal(t, "difflab-io", proj)
-				require.Equal(t, "preview-pr-42", env)
-				require.NoError(t, outErr)
-				require.Contains(t, outs.Manifest.Resources, "web")
+			t.Run("then Platform, Shared, Env, kubeconfig, and slog exec traces succeed while invalid env fails", func(t *testing.T) {
+				require.NoError(t, sharedErr)
+				require.Equal(t, "organization/difflab-io-shared/shared", sharedOuts.StackRef)
+				require.Contains(t, sharedOuts.Manifest.Resources, "db")
+
+				require.NoError(t, envErr)
+				require.Equal(t, "organization/difflab-io/preview-pr-42", envOuts.StackRef)
+				require.Equal(t, "difflab-io", envOuts.Project)
+				require.Equal(t, "preview-pr-42", envOuts.Env)
+				require.Len(t, svcs, 1)
+				require.Equal(t, "web", svcs[0].Name)
+
 				require.NoError(t, kcErr)
 				require.Equal(t, "platform:k8s", target)
 				require.Contains(t, kc, "apiVersion: v1")
 				require.ErrorIs(t, missingProjErr, ErrProjectNotFound)
+				require.ErrorIs(t, badEnvErr, ErrInvalidEnvironment)
 				require.Contains(t, logBuf.String(), `"msg":"osx.exec.done"`)
 			})
 		})

@@ -163,19 +163,18 @@ func ParseGatewaysStatus(rawJSON string) []GatewaySummary {
 	return gws
 }
 
-// ResolvePlatformCluster reads the platform stack's openbaseManifest and resolves a k8s-cluster entry.
-func (b *Backend) ResolvePlatformCluster(ctx context.Context, alias, clusterID string) (*ClusterManifest, error) {
-	org := b.ResolveOrg(ctx, "platform", "platform")
-	outputs, err := b.ReadStackOutputs(ctx, FormatStackRef(org, "platform", "platform"))
+// Cluster resolves a k8s-cluster entry from the platform stack's openbaseManifest.
+func (p *Platform) Cluster(ctx context.Context, alias, clusterID string) (*ClusterManifest, error) {
+	outputs, err := p.Outputs(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return SelectClusterFromManifest(outputs.Manifest, alias, clusterID)
 }
 
-// FetchPlatformKubeconfig fetches the raw kubeconfig YAML and target label for a platform k8s.Cluster.
-func (b *Backend) FetchPlatformKubeconfig(ctx context.Context, clusterAlias string) (string, string, error) {
-	cluster, err := b.ResolvePlatformCluster(ctx, clusterAlias, "")
+// Kubeconfig fetches the raw kubeconfig YAML and target label for a platform k8s.Cluster.
+func (p *Platform) Kubeconfig(ctx context.Context, clusterAlias string) (string, string, error) {
+	cluster, err := p.Cluster(ctx, clusterAlias, "")
 	if err != nil {
 		return "", "", err
 	}
@@ -186,9 +185,9 @@ func (b *Backend) FetchPlatformKubeconfig(ctx context.Context, clusterAlias stri
 	return raw + "\n", "platform:" + cluster.Name, nil
 }
 
-// InspectClusterStatus fetches the platform kubeconfig and inspects nodes, Gateways, and OpenBase controllers via kubectl.
-func (b *Backend) InspectClusterStatus(ctx context.Context, clusterAlias string) (*ClusterStatus, error) {
-	rawKC, targetLabel, err := b.FetchPlatformKubeconfig(ctx, clusterAlias)
+// ClusterStatus fetches the platform kubeconfig and inspects nodes, Gateways, and OpenBase controllers via kubectl.
+func (p *Platform) ClusterStatus(ctx context.Context, clusterAlias string) (*ClusterStatus, error) {
+	rawKC, targetLabel, err := p.Kubeconfig(ctx, clusterAlias)
 	if err != nil {
 		return nil, err
 	}
@@ -198,6 +197,7 @@ func (b *Backend) InspectClusterStatus(ctx context.Context, clusterAlias string)
 	}
 	defer cleanup()
 
+	b := p.backend
 	status := &ClusterStatus{
 		Target:         targetLabel,
 		GatewayClass:   "eg",
@@ -226,7 +226,7 @@ func (b *Backend) ResolveKubeconfigFile(ctx context.Context, explicitPath, clust
 	if p := strings.TrimSpace(b.Env("KUBECONFIG")); p != "" {
 		return p, noop, nil
 	}
-	cluster, err := b.ResolvePlatformCluster(ctx, "", clusterID)
+	cluster, err := b.Platform().Cluster(ctx, "", clusterID)
 	if err == nil && cluster != nil && strings.TrimSpace(cluster.Attributes["kubeconfig"]) != "" {
 		return osx.WriteTempFile("openbase-kubeconfig-*.yaml", cluster.Attributes["kubeconfig"], 0o600)
 	}

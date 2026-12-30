@@ -78,16 +78,11 @@ func newServiceListCommand(bctx *BasedContext) *cobra.Command {
 		Aliases: []string{"list"},
 		Short:   "List deployed services with visibility, namespace, Gateway auth status, and URL",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			b := bctx.backend()
-			stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), scope.project, scope.env, scope.stack)
+			outputs, err := resolveServiceOutputs(cmd.Context(), bctx.backend(), scope)
 			if err != nil {
 				return err
 			}
-			outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
-			if err != nil {
-				return err
-			}
-			services := openbase.ExtractServices(outputs.Manifest, env)
+			services := openbase.ExtractServices(outputs.Manifest, outputs.Env)
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), services)
 			}
@@ -163,17 +158,28 @@ func renderServicesTable(w io.Writer, services []openbase.ServiceEntry) error {
 	return tw.Flush()
 }
 
+func resolveServiceOutputs(ctx context.Context, b *openbase.Backend, scope serviceScopeFlags) (*openbase.StackOutputs, error) {
+	if s := strings.TrimSpace(scope.stack); s != "" {
+		return b.Stack(s).Outputs(ctx)
+	}
+	proj, err := resolveProjectHandle(b, scope.project)
+	if err != nil {
+		return nil, err
+	}
+	envHandle, err := proj.ResolveEnv(ctx, scope.env)
+	if err != nil {
+		return nil, err
+	}
+	return envHandle.Outputs(ctx)
+}
+
 func runServiceCurl(cmd *cobra.Command, bctx *BasedContext, svcName, reqPath string, f serviceCurlFlags) error {
 	b := bctx.backend()
-	stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+	outputs, err := resolveServiceOutputs(cmd.Context(), b, f.serviceScopeFlags)
 	if err != nil {
 		return err
 	}
-	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
-	if err != nil {
-		return err
-	}
-	svc, err := openbase.FindService(outputs, env, svcName)
+	svc, err := openbase.FindService(outputs, outputs.Env, svcName)
 	if err != nil {
 		return err
 	}
@@ -255,15 +261,11 @@ func writeSortedHeaders(w io.Writer, hdr http.Header) error {
 
 func runServiceProxy(cmd *cobra.Command, bctx *BasedContext, svcName string, f serviceProxyFlags) error {
 	b := bctx.backend()
-	stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+	outputs, err := resolveServiceOutputs(cmd.Context(), b, f.serviceScopeFlags)
 	if err != nil {
 		return err
 	}
-	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
-	if err != nil {
-		return err
-	}
-	svc, err := openbase.FindService(outputs, env, svcName)
+	svc, err := openbase.FindService(outputs, outputs.Env, svcName)
 	if err != nil {
 		return err
 	}

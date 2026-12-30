@@ -32,7 +32,7 @@ func newK8sStatusCommand(bctx *BasedContext) *cobra.Command {
 		Use:   "status",
 		Short: "Inspect platform Kubernetes node, Gateway API, and OpenBase controller readiness",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			status, err := bctx.backend().InspectClusterStatus(cmd.Context(), clusterAlias)
+			status, err := bctx.backend().Platform().ClusterStatus(cmd.Context(), clusterAlias)
 			if err != nil {
 				return err
 			}
@@ -53,7 +53,7 @@ func newK8sKubeconfigCommand(bctx *BasedContext) *cobra.Command {
 		Use:   "kubeconfig",
 		Short: "Print or write the platform cluster kubeconfig from openbaseManifest",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			raw, _, err := bctx.backend().FetchPlatformKubeconfig(cmd.Context(), clusterAlias)
+			raw, _, err := bctx.backend().Platform().Kubeconfig(cmd.Context(), clusterAlias)
 			if err != nil {
 				return err
 			}

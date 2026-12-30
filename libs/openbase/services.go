@@ -153,7 +153,7 @@ func (b *Backend) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs,
 			return ServiceAuth{HeaderName: header, HeaderValue: topSecret, Description: header}
 		}
 	}
-	cluster, err := b.ResolvePlatformCluster(ctx, "", svc.ClusterID)
+	cluster, err := b.Platform().Cluster(ctx, "", svc.ClusterID)
 	if err != nil || cluster == nil {
 		return ServiceAuth{}
 	}

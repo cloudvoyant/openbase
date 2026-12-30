@@ -59,28 +59,23 @@ func newLookupCommand(bctx *BasedContext) *cobra.Command {
 }
 
 func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name string) error {
-	b := bctx.backend()
-	stackRef, project, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
-	if err != nil {
-		return err
-	}
-	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
+	outputs, err := resolveLookupOutputs(cmd, bctx.backend(), f)
 	if err != nil {
 		return err
 	}
 	matches := openbase.FilterManifestResources(outputs.Manifest, f.kind, name)
 	if f.attr != "" {
-		return writeLookupAttr(cmd.OutOrStdout(), stackRef, matches, f.attr, f.asJSON)
+		return writeLookupAttr(cmd.OutOrStdout(), outputs.StackRef, matches, f.attr, f.asJSON)
 	}
 	if name != "" && len(matches) == 0 {
-		return fmt.Errorf("%w: %q in stack %q", openbase.ErrResourceNotFound, name, stackRef)
+		return fmt.Errorf("%w: %q in stack %q", openbase.ErrResourceNotFound, name, outputs.StackRef)
 	}
 	redacted := redactLookupMatches(matches, f.showSecrets)
 	if f.asJSON {
 		return writeJSON(cmd.OutOrStdout(), LookupResult{
-			Stack:     stackRef,
-			Project:   project,
-			Env:       env,
+			Stack:     outputs.StackRef,
+			Project:   outputs.Project,
+			Env:       outputs.Env,
 			Resources: redacted,
 		})
 	}
@@ -88,6 +83,37 @@ func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name strin
 		return renderSingleResourceTable(cmd.OutOrStdout(), redacted[0])
 	}
 	return renderResourceListTable(cmd.OutOrStdout(), redacted)
+}
+
+func resolveLookupOutputs(cmd *cobra.Command, b *openbase.Backend, f lookupFlags) (*openbase.StackOutputs, error) {
+	ctx := cmd.Context()
+	if s := strings.TrimSpace(f.stack); s != "" {
+		return b.Stack(s).Outputs(ctx)
+	}
+	projName := strings.TrimSpace(f.project)
+	envName := strings.TrimSpace(f.env)
+	if projName == "platform" || envName == "platform" {
+		return b.Platform().Outputs(ctx)
+	}
+	proj, err := resolveProjectHandle(b, projName)
+	if err != nil {
+		return nil, err
+	}
+	if envName == "shared" {
+		return proj.Shared().Outputs(ctx)
+	}
+	envHandle, err := proj.ResolveEnv(ctx, envName)
+	if err != nil {
+		return nil, err
+	}
+	return envHandle.Outputs(ctx)
+}
+
+func resolveProjectHandle(b *openbase.Backend, flagProject string) (*openbase.Project, error) {
+	if p := strings.TrimSpace(flagProject); p != "" {
+		return b.Project(p), nil
+	}
+	return b.CurrentProject()
 }
 
 func writeLookupAttr(w io.Writer, stackRef string, matches []openbase.LookupMatch, attr string, asJSON bool) error {

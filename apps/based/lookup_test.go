@@ -108,5 +108,20 @@ outputs:
 			require.Contains(t, err.Error(), "k8s-nonprod")
 			require.Contains(t, err.Error(), "k8s-prod")
 		})
+
+		t.Run("when passing an unsupported environment name, then ErrInvalidEnvironment is returned", func(t *testing.T) {
+			// Arrange
+			cmd := NewRootCommand(bctx)
+			var out bytes.Buffer
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs([]string{"lookup", "--project", "difflab-io", "--env", "staging"})
+
+			// Act
+			err := cmd.Execute()
+
+			// Assert
+			require.ErrorIs(t, err, openbase.ErrInvalidEnvironment)
+		})
 	})
 }

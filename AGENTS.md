@@ -16,12 +16,12 @@
 
 ### Repository layout
 
-- Place CLI-independent OpenBase SDK primitives in `libs/openbase` split by domain entity (`config.go`, `backend.go`, `manifest.go`, `projects.go`, `services.go`, `k8s.go`), supporting multiple backends/tenants and injectable `*slog.Logger` and `*http.Client`; keep `apps/based` thin with `BasedContext` CLI wiring only.
+- Place CLI-independent OpenBase SDK primitives in `libs/openbase` split by domain entity (`config.go`, `backend.go`, `env.go`, `manifest.go`, `projects.go`, `services.go`, `k8s.go`), enforcing `Platform > Project > Shared/Env` scopes, supporting multiple backends/tenants and injectable `*slog.Logger` and `*http.Client`; keep `apps/based` thin with `BasedContext` CLI wiring only.
 - Place cross-stack lookup helpers (`LookupPlatform`, `LookupShared`, and `LookupEnv`) in the root `libs/components` package, shared lifecycle contracts in `libs/components/core` ([Proposed] consolidate `libs/components/core` into `libs/openbase` in a dedicated follow-up), provider packages in `libs/components/{gcp,vercel,neon,kinde,synthetic}`, flat general Go helpers in `libs/goutils`, OS/process extensions with optional `*slog.Logger` tracing in `libs/goutils/osx`, single-file generic Pulumi SDK/remote-backend extensions (`ListRemoteStacks`, `ReadRemoteStackOutputs`, etc.) in `libs/goutils/pulumix`, and flat test-only helpers in `libs/testutils`. See [docs/architecture/index.md](./docs/architecture/index.md).
 - Keep OpenBase libraries and `apps/based` decoupled from Premise: never read `premise.yaml` or depend on Premise-specific config inside OpenBase code.
 - Keep `libs/goutils/pulumix` as a single file (`pulumix.go`) with pure generic Pulumi extensions only (never couple `pulumix` to CLI abstractions or command-runner mocks, and name remote-backend operations `ListRemote*` / `ReadRemote*`).
 - Do not mock `libs/goutils/osx` in integration tests; run real processes against temporary local backends and use injectable `*slog.Logger` for E2E verifiability.
-- Maintain architecture docs under `docs/architecture/openbase/` and `docs/architecture/based/` alongside `docs/architecture/index.md`.
+- Maintain architecture docs under `docs/architecture/openbase/` and `docs/architecture/based/` alongside `docs/architecture/index.md` using the Difflab `software-architecture-design.md` template structure.
 - Keep top-level `e2e/` organized by target suite, with component end-to-end suites and consumer fixtures under [e2e/components](./e2e/README.md).
 
 ### File layout

@@ -45,6 +45,10 @@ type ManifestResource struct {
 type StackOutputs struct {
 	// StackRef is the resolved Pulumi stack coordinate ("<org>/<project>/<stack>").
 	StackRef string
+	// Project is the canonical OpenBase project slug for this stack ("platform" for platform stacks).
+	Project string
+	// Env is the stack tier ("platform", "shared", "dev", "stage", "prod", or "preview-<slug>").
+	Env string
 	// Manifest is the decoded openbaseManifest output, when present.
 	Manifest Manifest
 	// Raw holds all decoded top-level stack outputs.
