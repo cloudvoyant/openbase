@@ -27,13 +27,12 @@ func main() {
 		}
 
 		acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-			Org:              runID,
-			GCPProject:       pulumi.String(gcpProject),
-			GCPProjectNumber: gcpProjectNumber,
-			Location:         region,
-			BaseDomain:       "localtest.me",
-			SkipKeyRing:      true,
-			ExtraLabels:      ttlLabels,
+			Org:         runID,
+			GCPProject:  pulumi.String(gcpProject),
+			Location:    region,
+			BaseDomain:  "localtest.me",
+			SkipKeyRing: true,
+			ExtraLabels: ttlLabels,
 		})
 		if err != nil {
 			return err

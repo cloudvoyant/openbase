@@ -27,11 +27,10 @@ func TestGKEClusterContracts(t *testing.T) {
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:              "cloudvoyant",
-					GCPProject:       pulumi.String("cloudvoyant-openbase"),
-					GCPProjectNumber: "785485436615",
-					BaseDomain:       "gcp.cloudvoyant.io",
-					SkipKeyRing:      true,
+					Org:         "cloudvoyant",
+					GCPProject:  pulumi.String("cloudvoyant-openbase"),
+					BaseDomain:  "gcp.cloudvoyant.io",
+					SkipKeyRing: true,
 				})
 				if err != nil {
 					return err
@@ -231,11 +230,10 @@ func TestGKEClusterContracts(t *testing.T) {
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:              "cloudvoyant",
-					GCPProject:       pulumi.String("cloudvoyant-openbase"),
-					GCPProjectNumber: "785485436615",
-					BaseDomain:       "based.cloudvoyant.io",
-					SkipKeyRing:      true,
+					Org:         "cloudvoyant",
+					GCPProject:  pulumi.String("cloudvoyant-openbase"),
+					BaseDomain:  "based.cloudvoyant.io",
+					SkipKeyRing: true,
 				})
 				if err != nil {
 					return err
@@ -363,7 +361,11 @@ func (m *gkeTestMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.
 }
 
 func (*gkeTestMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
-	return a.Args, nil
+	outs := a.Args.Copy()
+	if a.Token == "gcp:organizations/getProject:getProject" {
+		outs["number"] = resource.NewStringProperty("785485436615")
+	}
+	return outs, nil
 }
 
 func (m *gkeTestMocks) findFirst(typeToken string) (gkeMockRecord, bool) {
