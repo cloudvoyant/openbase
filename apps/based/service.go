@@ -78,11 +78,10 @@ func newServiceListCommand(bctx *BasedContext) *cobra.Command {
 		Aliases: []string{"list"},
 		Short:   "List deployed services with visibility, namespace, Gateway auth status, and URL",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			outputs, err := resolveServiceOutputs(cmd.Context(), bctx.client(), scope)
+			services, err := resolveServices(cmd.Context(), bctx.client(), scope)
 			if err != nil {
 				return err
 			}
-			services := openbase.ExtractServices(outputs.Manifest, outputs.Env)
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), services)
 			}
@@ -140,7 +139,7 @@ func newServiceProxyCommand(bctx *BasedContext) *cobra.Command {
 	return cmd
 }
 
-func renderServicesTable(w io.Writer, services []openbase.ServiceEntry) error {
+func renderServicesTable(w io.Writer, services []*openbase.Service) error {
 	if len(services) == 0 {
 		_, err := fmt.Fprintln(w, "No OpenBase services found in stack.")
 		return err
@@ -158,9 +157,9 @@ func renderServicesTable(w io.Writer, services []openbase.ServiceEntry) error {
 	return tw.Flush()
 }
 
-func resolveServiceOutputs(ctx context.Context, c *openbase.Client, scope serviceScopeFlags) (*openbase.StackOutputs, error) {
+func resolveServices(ctx context.Context, c *openbase.Client, scope serviceScopeFlags) ([]*openbase.Service, error) {
 	if s := strings.TrimSpace(scope.stack); s != "" {
-		return c.Stack(s).Outputs(ctx)
+		return c.Stack(s).Services(ctx)
 	}
 	proj, err := resolveProjectHandle(c, scope.project)
 	if err != nil {
@@ -170,29 +169,38 @@ func resolveServiceOutputs(ctx context.Context, c *openbase.Client, scope servic
 	if err != nil {
 		return nil, err
 	}
-	return envHandle.Outputs(ctx)
+	return envHandle.Services(ctx)
+}
+
+func resolveService(ctx context.Context, c *openbase.Client, scope serviceScopeFlags, svcName string) (*openbase.Service, error) {
+	if s := strings.TrimSpace(scope.stack); s != "" {
+		return c.Stack(s).Service(ctx, svcName)
+	}
+	proj, err := resolveProjectHandle(c, scope.project)
+	if err != nil {
+		return nil, err
+	}
+	envHandle, err := proj.ResolveEnv(ctx, scope.env)
+	if err != nil {
+		return nil, err
+	}
+	return envHandle.Service(ctx, svcName)
 }
 
 func runServiceCurl(cmd *cobra.Command, bctx *BasedContext, svcName, reqPath string, f serviceCurlFlags) error {
-	c := bctx.client()
-	outputs, err := resolveServiceOutputs(cmd.Context(), c, f.serviceScopeFlags)
+	svc, err := resolveService(cmd.Context(), bctx.client(), f.serviceScopeFlags, svcName)
 	if err != nil {
 		return err
 	}
-	svc, err := openbase.FindService(outputs, outputs.Env, svcName)
-	if err != nil {
-		return err
-	}
-	resp, err := c.DoServiceRequest(cmd.Context(), outputs, svc, openbase.ServiceRequestOptions{
+	resp, err := svc.NewRequest(reqPath, openbase.RequestOptions{
 		Method:      f.method,
-		Path:        reqPath,
 		Headers:     f.headers,
 		Body:        f.data,
 		Unauth:      f.unauth,
 		JWT:         f.jwt,
 		GatewayAddr: f.gatewayAddr,
 		Timeout:     f.timeout,
-	})
+	}).Run(cmd.Context())
 	if err != nil {
 		if errors.Is(err, openbase.ErrPrivateServiceNoExternalURL) {
 			return fmt.Errorf("%w: %q is cluster-local; run 'based service proxy %s' instead", openbase.ErrPrivateServiceNoExternalURL, svc.Name, svc.Name)
@@ -260,12 +268,7 @@ func writeSortedHeaders(w io.Writer, hdr http.Header) error {
 }
 
 func runServiceProxy(cmd *cobra.Command, bctx *BasedContext, svcName string, f serviceProxyFlags) error {
-	c := bctx.client()
-	outputs, err := resolveServiceOutputs(cmd.Context(), c, f.serviceScopeFlags)
-	if err != nil {
-		return err
-	}
-	svc, err := openbase.FindService(outputs, outputs.Env, svcName)
+	svc, err := resolveService(cmd.Context(), bctx.client(), f.serviceScopeFlags, svcName)
 	if err != nil {
 		return err
 	}
@@ -274,14 +277,14 @@ func runServiceProxy(cmd *cobra.Command, bctx *BasedContext, svcName string, f s
 	if svc.Visibility == "private" {
 		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Forwarding private service %s (ns=%s) -> http://%s:%d\n",
 			svc.Name, svc.Namespace, f.bind, f.port)
-		_, err := c.PortForwardPrivateService(ctx, svc, f.kubeconfig, f.bind, f.port, f.targetPort, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		_, err := svc.PortForward(ctx, f.kubeconfig, f.bind, f.port, f.targetPort, cmd.OutOrStdout(), cmd.ErrOrStderr())
 		return err
 	}
-	return runBypassReverseProxy(ctx, cmd, c, outputs, svc, f)
+	return runBypassReverseProxy(ctx, cmd, svc, f)
 }
 
-func runBypassReverseProxy(ctx context.Context, cmd *cobra.Command, c *openbase.Client, outputs *openbase.StackOutputs, svc openbase.ServiceEntry, f serviceProxyFlags) error {
-	proxy, upstream, auth, err := c.NewServiceReverseProxy(ctx, outputs, svc, f.gatewayAddr, f.jwt)
+func runBypassReverseProxy(ctx context.Context, cmd *cobra.Command, svc *openbase.Service, f serviceProxyFlags) error {
+	proxy, upstream, auth, err := svc.NewReverseProxy(ctx, f.gatewayAddr, f.jwt)
 	if err != nil {
 		return err
 	}

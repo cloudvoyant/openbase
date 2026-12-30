@@ -35,7 +35,7 @@ flowchart TD
     Platform -->|"Clusters(ctx) / Cluster(ctx, alias)"| Cluster["*openbase.K8sCluster (optional)"]
     Cluster -->|"Kubeconfig()"| KC["Raw kubeconfig YAML"]
     Cluster -->|"Status(ctx)"| Status["*openbase.ClusterStatus (nodes, Gateways, controllers)"]
-    Client -->|"PortForwardPrivateService"| PF["kubectl port-forward (private k8s-service)"]
+    Service["*openbase.Service (private k8s-service)"] -->|"PortForward(ctx, ...)"| PF["kubectl port-forward"]
     Status --> OSX["libs/goutils/osx (Run + WriteTempFile 0600 + slog)"]
     PF --> OSX
 ```
@@ -43,7 +43,7 @@ flowchart TD
 - `Platform.Clusters(ctx)` and `Platform.Cluster(ctx, alias...)` / `Platform.ClusterByID(ctx, id)` discover and resolve `*K8sCluster` handles from `openbaseManifest` entries with `kind == "k8s-cluster"`.
 - `K8sCluster` exposes `Target()`, `Kubeconfig()`, and `Status(ctx)` so Kubernetes operations stay scoped to resolved cluster handles rather than assuming Kubernetes exists on every platform.
 - `SelectClusterFromManifest`, `ParseNodesStatus`, and `ParseGatewaysStatus` provide pure, offline-testable manifest selection and `kubectl` JSON parsing.
-- `Client.ResolveKubeconfigFile` and `Client.PortForwardPrivateService` handle ephemeral kubeconfig resolution and streaming `kubectl port-forward` for `private` services.
+- `Client.ResolveKubeconfigFile` and `(*Service).PortForward` handle ephemeral kubeconfig resolution and streaming `kubectl port-forward` for `private` services.
 
 ### Interfaces and Contracts
 
@@ -69,8 +69,8 @@ status, err := cluster.Status(ctx)
 #### Forwarding a private Kubernetes service
 
 ```go
-svc, _, err := client.Project("difflab-io").Env(openbase.EnvDev).Service(ctx, "worker")
-_, err = client.PortForwardPrivateService(ctx, svc, "", "127.0.0.1", 8080, 80, os.Stdout, os.Stderr)
+svc, err := client.Project("difflab-io").Env(openbase.EnvDev).Service(ctx, "worker")
+_, err = svc.PortForward(ctx, "", "127.0.0.1", 8080, 80, os.Stdout, os.Stderr)
 ```
 
 ## Implementation

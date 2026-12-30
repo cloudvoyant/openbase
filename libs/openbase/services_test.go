@@ -76,18 +76,18 @@ func TestServices(t *testing.T) {
 			require.Equal(t, "cluster-only", svcs[3].GatewayAuth)
 		})
 
-		t.Run("when calling DoServiceRequest with unauth, bypass, jwt, and private services", func(t *testing.T) {
+		t.Run("when running Service.NewRequest().Run() with unauth, bypass, jwt, and private services", func(t *testing.T) {
 			// Arrange
-			ops, err := FindService(outputs, "preview-pr-42", "ops")
+			ops, err := findBoundService(client, outputs, "preview-pr-42", "ops")
 			require.NoError(t, err)
-			worker, err := FindService(outputs, "preview-pr-42", "worker")
+			worker, err := findBoundService(client, outputs, "preview-pr-42", "worker")
 			require.NoError(t, err)
 
 			// Act
-			unauthResp, unauthErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", Unauth: true, GatewayAddr: gwAddr})
-			bypassResp, bypassErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", GatewayAddr: gwAddr})
-			jwtResp, jwtErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", JWT: "jwt-tok", GatewayAddr: gwAddr})
-			privResp, privErr := client.DoServiceRequest(context.Background(), outputs, worker, ServiceRequestOptions{Path: "/healthz"})
+			unauthResp, unauthErr := ops.NewRequest("/healthz", RequestOptions{Unauth: true, GatewayAddr: gwAddr}).Run(context.Background())
+			bypassResp, bypassErr := ops.NewRequest("/healthz", RequestOptions{GatewayAddr: gwAddr}).Run(context.Background())
+			jwtResp, jwtErr := ops.NewRequest("/healthz", RequestOptions{JWT: "jwt-tok", GatewayAddr: gwAddr}).Run(context.Background())
+			privResp, privErr := worker.NewRequest("/healthz", RequestOptions{}).Run(context.Background())
 			if privResp != nil {
 				_ = privResp.Body.Close()
 			}

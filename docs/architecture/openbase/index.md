@@ -58,7 +58,7 @@ flowchart TD
         Client --> Projects["projects.go (Project & ProjectGroup)"]
         Projects --> Env["env.go (Environment & Env)"]
         Client --> Manifest["manifest.go (Manifest & Redaction)"]
-        Env --> Services["services.go (ServiceEntry & Auth)"]
+        Env --> Services["services.go (Service & ServiceRequest)"]
         Client --> K8s["k8s.go (ClusterManifest & Status)"]
     end
 
@@ -72,8 +72,8 @@ flowchart TD
 - `env.go` enforces canonical deployable environment tiers (`dev`, `stage`, `prod`, `preview-<slug>`) via `Environment`, `ParseEnvironment`, `PreviewEnv`, and the `*Env` scope handle (`Outputs`, `Services`, `Service`).
 - `manifest.go` decodes `openbaseManifest` outputs, filters resources by kind and alias, and applies secret-key redaction.
 - `projects.go` models `Project` handles (`Shared()`, `Env(env)`, `ResolveEnv(ctx, raw)`, `ListEnvironments(ctx)`) and groups remote stacks into `ProjectGroup` records sorted by tier (`platform`, `shared`, `dev`, `stage`, `prod`, `preview-*`).
-- `services.go` extracts `ServiceEntry` records across all providers (`k8s`, `gcp`, `vercel`, `synthetic`, custom), resolves Gateway auth credentials, executes HTTP probes, and builds bypass-injecting local reverse proxies.
-- `k8s.go` models optional `*K8sCluster` handles (`Kubeconfig()`, `Status(ctx)`) resolved via `Platform().Clusters(ctx)` / `Platform().Cluster(ctx, alias)` and runs `kubectl port-forward` for private Kubernetes services.
+- `services.go` models first-class `*Service` handles across all providers (`k8s`, `gcp`, `vercel`, `synthetic`, custom), exposing `ResolveAuth`, `NewRequest(path, opts).Run(ctx)`, and `NewReverseProxy`.
+- `k8s.go` models optional `*K8sCluster` handles (`Kubeconfig()`, `Status(ctx)`) resolved via `Platform().Clusters(ctx)` / `Platform().Cluster(ctx, alias)` and attaches `PortForward` onto `*Service` for private Kubernetes services.
 - `libs/goutils/pulumix` supplies single-file generic Pulumi remote-backend helpers (`ListRemoteStacks`, `ReadRemoteStackOutputs`), and `libs/goutils/osx` executes external binaries with structured `slog` tracing.
 
 ### Interfaces and Contracts
@@ -124,11 +124,10 @@ for _, match := range matches {
 providers, err := client.Platform().Providers(ctx)
 
 // Probe any deployed service (k8s, Cloud Run, Vercel, custom).
-svc, outputs, err := client.Project("difflab-io").Env(env).Service(ctx, "ops")
-resp, err := client.DoServiceRequest(ctx, outputs, svc, openbase.ServiceRequestOptions{
+svc, err := client.Project("difflab-io").Env(env).Service(ctx, "ops")
+resp, err := svc.NewRequest("/healthz", openbase.RequestOptions{
 	Method: http.MethodGet,
-	Path:   "/healthz",
-})
+}).Run(ctx)
 
 // Inspect Kubernetes only when a k8s-cluster is configured on the platform.
 cluster, err := client.Platform().Cluster(ctx, "")

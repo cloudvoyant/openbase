@@ -33,7 +33,7 @@ flowchart TD
     Project["openbase.Project"] -->|"Env(env) / ResolveEnv(ctx, raw)"| Env["openbase.Env"]
     Env -->|"StackRef(ctx)"| Ref["{org}/{project}/{env}"]
     Env -->|"Outputs(ctx)"| Outputs["*openbase.StackOutputs"]
-    Env -->|"Services(ctx) / Service(ctx, name)"| Services["[]openbase.ServiceEntry"]
+    Env -->|"Services(ctx) / Service(ctx, name)"| Services["[]*openbase.Service"]
 ```
 
 - `Environment` is the typed string representing one deployable tier (`EnvDev`, `EnvStage`, `EnvProd`, or `preview-<slug>`), with classification helpers (`IsPreview`, `PreviewID`, `IsProtected`, `IsEphemeral`, `IsPersistent`).
@@ -63,8 +63,8 @@ envHandle := client.Project("difflab-io").Env(openbase.EnvProd)
 
 ref, err := envHandle.StackRef(ctx)
 outputs, err := envHandle.Outputs(ctx)
-services, outputs, err := envHandle.Services(ctx)
-svc, outputs, err := envHandle.Service(ctx, "api")
+services, err := envHandle.Services(ctx)
+svc, err := envHandle.Service(ctx, "api")
 ```
 
 ## Implementation

@@ -110,7 +110,8 @@ outputs:
 			sharedOuts, sharedErr := client.Project("difflab-io").Shared().Outputs(context.Background())
 			env, envParseErr := PreviewEnv("pr-42")
 			require.NoError(t, envParseErr)
-			svcs, envOuts, envErr := client.Project("difflab-io").Env(env).Services(context.Background())
+			svcs, envErr := client.Project("difflab-io").Env(env).Services(context.Background())
+			envOuts, envOutsErr := client.Project("difflab-io").Env(env).Outputs(context.Background())
 			accounts, accErr := client.Platform().Accounts(context.Background())
 			providers, provErr := client.Platform().Providers(context.Background())
 			clusters, clustersErr := client.Platform().Clusters(context.Background())
@@ -141,6 +142,7 @@ outputs:
 				require.Contains(t, sharedOuts.Manifest.Resources, "db")
 
 				require.NoError(t, envErr)
+				require.NoError(t, envOutsErr)
 				require.Equal(t, "organization/difflab-io/preview-pr-42", envOuts.StackRef)
 				require.Equal(t, "difflab-io", envOuts.Project)
 				require.Equal(t, "preview-pr-42", envOuts.Env)

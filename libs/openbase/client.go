@@ -159,6 +159,24 @@ func (s *Stack) Outputs(ctx context.Context) (*StackOutputs, error) {
 	return s.client.ReadStackOutputs(ctx, FormatStackRef(org, s.project, s.env))
 }
 
+// Services reads this stack's outputs and returns all deployed OpenBase Services.
+func (s *Stack) Services(ctx context.Context) ([]*Service, error) {
+	outputs, err := s.Outputs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return bindServices(s.client, outputs, outputs.Env), nil
+}
+
+// Service locates one deployed Service by logical name in this stack.
+func (s *Stack) Service(ctx context.Context, name string) (*Service, error) {
+	outputs, err := s.Outputs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return findBoundService(s.client, outputs, outputs.Env, name)
+}
+
 // ResolvedBackendURL resolves the effective Pulumi backend URL from Client.BackendURL, PULUMI_BACKEND_URL, or repo Pulumi.yaml.
 func (c *Client) ResolvedBackendURL() string {
 	if c != nil && strings.TrimSpace(c.BackendURL) != "" {

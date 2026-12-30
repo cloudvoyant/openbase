@@ -262,27 +262,27 @@ func (c *Client) ResolveKubeconfigFile(ctx context.Context, explicitPath, cluste
 	return "", noop, nil
 }
 
-// PortForwardPrivateService forwards a private cluster-local Kubernetes Service onto bind:port using kubectl port-forward.
-func (c *Client) PortForwardPrivateService(
+// PortForward forwards this private cluster-local Kubernetes Service onto bind:localPort using kubectl port-forward.
+func (s *Service) PortForward(
 	ctx context.Context,
-	svc ServiceEntry,
 	kubeconfigPath, bind string,
 	localPort, targetPort int,
 	stdout, stderr io.Writer,
 ) (string, error) {
-	if svc.Namespace == "" {
-		return "", fmt.Errorf("private service %q has no namespace attribute in openbaseManifest", svc.Name)
+	if s.Namespace == "" {
+		return "", fmt.Errorf("private service %q has no namespace attribute in openbaseManifest", s.Name)
 	}
-	kcPath, cleanup, err := c.ResolveKubeconfigFile(ctx, kubeconfigPath, svc.ClusterID)
+	c := s.effectiveClient()
+	kcPath, cleanup, err := c.ResolveKubeconfigFile(ctx, kubeconfigPath, s.ClusterID)
 	if err != nil {
 		return "", err
 	}
 	defer cleanup()
-	k8sSvc := svc.Name
-	if _, err := c.runKubectl(ctx, kcPath, "get", "svc", svc.Name+"-direct", "-n", svc.Namespace, "-o", "name"); err == nil {
-		k8sSvc = svc.Name + "-direct"
+	k8sSvc := s.Name
+	if _, err := c.runKubectl(ctx, kcPath, "get", "svc", s.Name+"-direct", "-n", s.Namespace, "-o", "name"); err == nil {
+		k8sSvc = s.Name + "-direct"
 	}
-	args := buildKubectlArgs(kcPath, "port-forward", "--address", bind, "-n", svc.Namespace,
+	args := buildKubectlArgs(kcPath, "port-forward", "--address", bind, "-n", s.Namespace,
 		"svc/"+k8sSvc, fmt.Sprintf("%d:%d", localPort, targetPort))
 	err = osx.RunStreaming(ctx, osx.ExecSpec{
 		Name:   "kubectl",

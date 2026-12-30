@@ -124,26 +124,22 @@ func (e *Env) Outputs(ctx context.Context) (*StackOutputs, error) {
 	return e.project.client.ReadStackOutputs(ctx, ref)
 }
 
-// Services reads this environment's stack outputs and extracts all deployed OpenBase services.
-func (e *Env) Services(ctx context.Context) ([]ServiceEntry, *StackOutputs, error) {
+// Services reads this environment's stack outputs and returns all deployed OpenBase Services.
+func (e *Env) Services(ctx context.Context) ([]*Service, error) {
 	outputs, err := e.Outputs(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return ExtractServices(outputs.Manifest, e.env.String()), outputs, nil
+	return bindServices(e.project.client, outputs, e.env.String()), nil
 }
 
-// Service locates one deployed service by logical name in this environment.
-func (e *Env) Service(ctx context.Context, name string) (ServiceEntry, *StackOutputs, error) {
+// Service locates one deployed Service by logical name in this environment.
+func (e *Env) Service(ctx context.Context, name string) (*Service, error) {
 	outputs, err := e.Outputs(ctx)
 	if err != nil {
-		return ServiceEntry{}, nil, err
+		return nil, err
 	}
-	svc, err := FindService(outputs, e.env.String(), name)
-	if err != nil {
-		return ServiceEntry{}, nil, err
-	}
-	return svc, outputs, nil
+	return findBoundService(e.project.client, outputs, e.env.String(), name)
 }
 
 // Private helpers ------------------------------------------------------------

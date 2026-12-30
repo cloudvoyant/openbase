@@ -31,16 +31,16 @@ order: 4
 ```mermaid
 flowchart TD
     Client["openbase.Client"] --> Env["openbase.Env (Services / Service)"]
-    Env --> Services["services.go (ExtractServices, FindService)"]
-    Services -->|"all providers"| Entries["[]ServiceEntry (k8s, gcp, vercel, synthetic, custom)"]
-    Client -->|"DoServiceRequest / NewServiceReverseProxy"| Auth["ResolveServiceAuth (JWT -> env -> stack -> optional platform k8s-cluster)"]
+    Env --> Service["*openbase.Service (k8s, gcp, vercel, synthetic, custom)"]
+    Service -->|"NewRequest(path, opts).Run(ctx)"| Auth["ResolveAuth (JWT -> env -> stack -> optional platform k8s-cluster)"]
+    Service -->|"NewReverseProxy(ctx, ...)"| Auth
     Auth --> HTTP["Client.BuildHTTPClient (Host override + optional GatewayAddr dialer)"]
 ```
 
-- `ExtractServices` scans `openbaseManifest` across all providers (`k8s-service`, `gcp-cloud-run`, `vercel-webapp`, `synthetic-service`, and generic `visibility` + `url` entries), normalizing `Provider` (`ProviderFromKind`) and computing Gateway auth labels (`none`, `preview-protected`, `gateway-auth`, `internal-protected`, `cluster-only`).
-- `FindService` locates a single named service within stack outputs.
-- `(*Client).ResolveServiceAuth` resolves Bearer JWT or protection bypass headers without requiring a platform Kubernetes cluster when JWT, env bypass, or stack-level secrets are used.
-- `(*Client).DoServiceRequest` and `(*Client).NewServiceReverseProxy` execute HTTP probes and build local bypass-injecting reverse proxies using `Client.BuildHTTPClient`.
+- `Service` is the first-class handle returned by `Env.Services(ctx)` / `Env.Service(ctx, name)` (and `Stack.Services` / `Stack.Service`), carrying its owning `*Client`, `*StackOutputs`, normalized `Provider` (`ProviderFromKind`), visibility tier, and Gateway auth label (`none`, `preview-protected`, `gateway-auth`, `internal-protected`, `cluster-only`).
+- `(*Service).ResolveAuth` resolves Bearer JWT or protection bypass headers without requiring a platform Kubernetes cluster when JWT, env bypass, or stack-level secrets are used.
+- `(*Service).NewRequest(path, opts)` returns an inspectable `*ServiceRequest` executed via `.Run(ctx)`.
+- `(*Service).NewReverseProxy` constructs a local bypass-injecting reverse proxy using `Client.BuildHTTPClient`.
 
 ### Interfaces and Contracts
 
@@ -48,7 +48,7 @@ flowchart TD
 
 ```go
 env, err := openbase.PreviewEnv("pr-42")
-services, outputs, err := client.Project("difflab-io").Env(env).Services(ctx)
+services, err := client.Project("difflab-io").Env(env).Services(ctx)
 for _, svc := range services {
 	// svc.Provider: "k8s", "gcp", "vercel", "synthetic", ...
 	// svc.Visibility: "public" | "authenticated" | "internal" | "private"
@@ -59,26 +59,24 @@ for _, svc := range services {
 #### Authenticated and unauthenticated HTTP probing
 
 ```go
-svc, outputs, err := client.Project("difflab-io").Env(env).Service(ctx, "ops")
+svc, err := client.Project("difflab-io").Env(env).Service(ctx, "ops")
 
 // Authenticated probe (auto-resolves bypass secret or JWT).
-resp, err := client.DoServiceRequest(ctx, outputs, svc, openbase.ServiceRequestOptions{
+resp, err := svc.NewRequest("/healthz", openbase.RequestOptions{
 	Method: http.MethodGet,
-	Path:   "/healthz",
-})
+}).Run(ctx)
 
 // Unauthenticated probe (disables redirects to surface 401 / 302 Gateway blocks).
-unauthResp, err := client.DoServiceRequest(ctx, outputs, svc, openbase.ServiceRequestOptions{
+unauthResp, err := svc.NewRequest("/healthz", openbase.RequestOptions{
 	Method: http.MethodGet,
-	Path:   "/healthz",
 	Unauth: true,
-})
+}).Run(ctx)
 ```
 
 #### Local bypass-injecting reverse proxy
 
 ```go
-proxy, upstream, auth, err := client.NewServiceReverseProxy(ctx, outputs, svc, "", "")
+proxy, upstream, auth, err := svc.NewReverseProxy(ctx, "", "")
 server := &http.Server{Addr: "127.0.0.1:8080", Handler: proxy}
 ```
 
@@ -86,7 +84,7 @@ server := &http.Server{Addr: "127.0.0.1:8080", Handler: proxy}
 
 ### Auth resolution precedence
 
-`(*Client).ResolveServiceAuth` checks sources in deterministic order: explicit JWT argument or `OPENBASE_JWT_TOKEN`, explicit `OPENBASE_PROTECTION_BYPASS`, stack-level `protectionBypassSecret` output, and finally (when a platform Kubernetes cluster exists) the matching `k8s-cluster`'s `protectionBypassHeader` / `protectionBypassSecret`.
+`(*Service).ResolveAuth` checks sources in deterministic order: explicit JWT argument or `OPENBASE_JWT_TOKEN`, explicit `OPENBASE_PROTECTION_BYPASS`, stack-level `protectionBypassSecret` output, and finally (when a platform Kubernetes cluster exists) the matching `k8s-cluster`'s `protectionBypassHeader` / `protectionBypassSecret`.
 
 ### Gateway dial override
 

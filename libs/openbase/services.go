@@ -21,8 +21,9 @@ const DefaultBypassHeader = "x-openbase-protection-bypass"
 // ErrPrivateServiceNoExternalURL reports attempting external HTTP access against a private cluster-local service.
 var ErrPrivateServiceNoExternalURL = errors.New("openbase: private service has no external URL")
 
-// ServiceEntry describes one deployed OpenBase service across any provider (k8s, gcp, vercel, synthetic, custom).
-type ServiceEntry struct {
+// Service represents one deployed OpenBase service across any provider (k8s, gcp, vercel, synthetic, custom).
+// When resolved via Env or Stack, it carries its owning Client and StackOutputs to execute requests, proxies, and port-forwards directly.
+type Service struct {
 	// Name is the logical service name.
 	Name string `json:"name"`
 	// Kind is the OpenBase service kind (k8s-service, gcp-cloud-run, vercel-webapp, synthetic-service, etc.).
@@ -43,6 +44,9 @@ type ServiceEntry struct {
 	InternalURL string `json:"internalUrl,omitempty"`
 	// ClusterID is the owning Kubernetes cluster identifier, when running on k8s.
 	ClusterID string `json:"clusterId,omitempty"`
+
+	client  *Client
+	outputs *StackOutputs
 }
 
 // ServiceAuth represents a resolved HTTP authentication header for calling or proxying an OpenBase service.
@@ -55,12 +59,10 @@ type ServiceAuth struct {
 	Description string
 }
 
-// ServiceRequestOptions configures an HTTP request sent via Backend.DoServiceRequest.
-type ServiceRequestOptions struct {
+// RequestOptions configures an HTTP request created via (*Service).NewRequest.
+type RequestOptions struct {
 	// Method is the HTTP verb (defaults to GET).
 	Method string
-	// Path is the request path appended to the service URL (defaults to "/").
-	Path string
 	// Headers lists optional extra HTTP headers formatted as "Key: Value".
 	Headers []string
 	// Body optionally supplies a request body string.
@@ -75,9 +77,19 @@ type ServiceRequestOptions struct {
 	Timeout time.Duration
 }
 
+// ServiceRequest represents a configured HTTP request against a Service ready to execute via Run.
+type ServiceRequest struct {
+	// Service is the target OpenBase Service.
+	Service *Service
+	// Path is the request path appended to the service URL (defaults to "/").
+	Path string
+	// Options holds the request configuration.
+	Options RequestOptions
+}
+
 // ExtractServices extracts all deployed OpenBase services from m for env, sorted by name.
-func ExtractServices(m Manifest, env string) []ServiceEntry {
-	var out []ServiceEntry
+func ExtractServices(m Manifest, env string) []*Service {
+	var out []*Service
 	for name, res := range m.Resources {
 		if !isServiceResource(res) {
 			continue
@@ -87,7 +99,7 @@ func ExtractServices(m Manifest, env string) []ServiceEntry {
 			vis = "public"
 		}
 		primaryURL := firstNonEmpty(res.Attributes["url"], res.Attributes["externalUrl"], res.Attributes["internalUrl"])
-		out = append(out, ServiceEntry{
+		out = append(out, &Service{
 			Name:        name,
 			Kind:        res.Kind,
 			Provider:    ProviderFromKind(res.Kind),
@@ -100,22 +112,23 @@ func ExtractServices(m Manifest, env string) []ServiceEntry {
 			ClusterID:   res.Attributes["clusterId"],
 		})
 	}
-	slices.SortFunc(out, func(a, b ServiceEntry) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b *Service) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
 // FindService locates a named service inside outputs.Manifest for env.
-func FindService(outputs *StackOutputs, env, svcName string) (ServiceEntry, error) {
+func FindService(outputs *StackOutputs, env, svcName string) (*Service, error) {
 	for _, s := range ExtractServices(outputs.Manifest, env) {
 		if s.Name == svcName {
+			s.outputs = outputs
 			return s, nil
 		}
 	}
-	return ServiceEntry{}, fmt.Errorf("%w: service %q in stack %q", ErrResourceNotFound, svcName, outputs.StackRef)
+	return nil, fmt.Errorf("%w: service %q in stack %q", ErrResourceNotFound, svcName, outputs.StackRef)
 }
 
 // ResolveServiceTargetURL resolves the full target URL and Host header for svc + reqPath + optional gatewayAddr.
-func ResolveServiceTargetURL(svc ServiceEntry, reqPath, gatewayAddr string) (*url.URL, string, error) {
+func ResolveServiceTargetURL(svc *Service, reqPath, gatewayAddr string) (*url.URL, string, error) {
 	base := firstNonEmpty(svc.ExternalURL, svc.URL)
 	parsed, err := url.Parse(base)
 	if err != nil || parsed.Host == "" {
@@ -138,8 +151,9 @@ func ResolveServiceTargetURL(svc ServiceEntry, reqPath, gatewayAddr string) (*ur
 	return parsed, hostHeader, nil
 }
 
-// ResolveServiceAuth resolves Bearer JWT or protection bypass headers for calling or proxying svc.
-func (c *Client) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, flagJWT string) ServiceAuth {
+// ResolveAuth resolves Bearer JWT or protection bypass headers for calling or proxying this Service.
+func (s *Service) ResolveAuth(ctx context.Context, flagJWT string) ServiceAuth {
+	c := s.effectiveClient()
 	if jwt := firstNonEmpty(flagJWT, c.Env("OPENBASE_JWT_TOKEN")); jwt != "" {
 		return ServiceAuth{
 			HeaderName:  "Authorization",
@@ -151,12 +165,12 @@ func (c *Client) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs, 
 	if envBypass := c.Env("OPENBASE_PROTECTION_BYPASS"); envBypass != "" {
 		return ServiceAuth{HeaderName: header, HeaderValue: envBypass, Description: header}
 	}
-	if outputs != nil {
-		if topSecret, ok := outputs.Raw["protectionBypassSecret"].(string); ok && topSecret != "" {
+	if s.outputs != nil {
+		if topSecret, ok := s.outputs.Raw["protectionBypassSecret"].(string); ok && topSecret != "" {
 			return ServiceAuth{HeaderName: header, HeaderValue: topSecret, Description: header}
 		}
 	}
-	cluster, err := c.Platform().ClusterByID(ctx, svc.ClusterID)
+	cluster, err := c.Platform().ClusterByID(ctx, s.ClusterID)
 	if err != nil || cluster == nil {
 		return ServiceAuth{}
 	}
@@ -169,53 +183,65 @@ func (c *Client) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs, 
 	return ServiceAuth{}
 }
 
-// DoServiceRequest executes an HTTP request against svc using Client's injected HTTPClient and Logger.
-func (c *Client) DoServiceRequest(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, opts ServiceRequestOptions) (*http.Response, error) {
-	if svc.Visibility == "private" {
-		return nil, fmt.Errorf("%w: %q is cluster-local; use proxy/port-forward instead", ErrPrivateServiceNoExternalURL, svc.Name)
+// NewRequest constructs an HTTP ServiceRequest targeting path on this Service.
+func (s *Service) NewRequest(path string, opts RequestOptions) *ServiceRequest {
+	return &ServiceRequest{
+		Service: s,
+		Path:    firstNonEmpty(path, "/"),
+		Options: opts,
 	}
-	gwAddr := firstNonEmpty(opts.GatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
-	targetURL, hostHeader, err := ResolveServiceTargetURL(svc, firstNonEmpty(opts.Path, "/"), gwAddr)
+}
+
+// Run executes the configured ServiceRequest using the owning Client's HTTPClient and Logger.
+func (r *ServiceRequest) Run(ctx context.Context) (*http.Response, error) {
+	s := r.Service
+	if s.Visibility == "private" {
+		return nil, fmt.Errorf("%w: %q is cluster-local; use proxy/port-forward instead", ErrPrivateServiceNoExternalURL, s.Name)
+	}
+	c := s.effectiveClient()
+	gwAddr := firstNonEmpty(r.Options.GatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
+	targetURL, hostHeader, err := ResolveServiceTargetURL(s, firstNonEmpty(r.Path, "/"), gwAddr)
 	if err != nil {
 		return nil, err
 	}
-	method := strings.ToUpper(firstNonEmpty(opts.Method, http.MethodGet))
+	method := strings.ToUpper(firstNonEmpty(r.Options.Method, http.MethodGet))
 	var body io.Reader
-	if opts.Body != "" {
-		body = strings.NewReader(opts.Body)
+	if r.Options.Body != "" {
+		body = strings.NewReader(r.Options.Body)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, targetURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
 	req.Host = hostHeader
-	if !opts.Unauth {
-		auth := c.ResolveServiceAuth(ctx, outputs, svc, opts.JWT)
+	if !r.Options.Unauth {
+		auth := s.ResolveAuth(ctx, r.Options.JWT)
 		if auth.HeaderName != "" && auth.HeaderValue != "" {
 			req.Header.Set(auth.HeaderName, auth.HeaderValue)
 		}
 	}
-	if err := applyCustomHeaders(req.Header, opts.Headers); err != nil {
+	if err := applyCustomHeaders(req.Header, r.Options.Headers); err != nil {
 		return nil, err
 	}
 	if c.Logger != nil {
-		c.Logger.Debug("openbase.service.request", "service", svc.Name, "method", method, "url", targetURL.String(), "host", hostHeader, "unauth", opts.Unauth)
+		c.Logger.Debug("openbase.service.request", "service", s.Name, "method", method, "url", targetURL.String(), "host", hostHeader, "unauth", r.Options.Unauth)
 	}
-	client := c.BuildHTTPClient(gwAddr, !opts.Unauth, opts.Timeout)
-	return client.Do(req)
+	httpClient := c.BuildHTTPClient(gwAddr, !r.Options.Unauth, r.Options.Timeout)
+	return httpClient.Do(req)
 }
 
-// NewServiceReverseProxy builds a ReverseProxy injecting Gateway auth headers and Host rewriting for svc.
-func (c *Client) NewServiceReverseProxy(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, gatewayAddr, flagJWT string) (*httputil.ReverseProxy, string, ServiceAuth, error) {
+// NewReverseProxy builds a ReverseProxy injecting Gateway auth headers and Host rewriting for this Service.
+func (s *Service) NewReverseProxy(ctx context.Context, gatewayAddr, flagJWT string) (*httputil.ReverseProxy, string, ServiceAuth, error) {
+	c := s.effectiveClient()
 	gwAddr := firstNonEmpty(gatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
-	targetURL, hostHeader, err := ResolveServiceTargetURL(svc, "/", gwAddr)
+	targetURL, hostHeader, err := ResolveServiceTargetURL(s, "/", gwAddr)
 	if err != nil {
 		return nil, "", ServiceAuth{}, err
 	}
-	auth := c.ResolveServiceAuth(ctx, outputs, svc, flagJWT)
-	client := c.BuildHTTPClient(gwAddr, false, 0)
+	auth := s.ResolveAuth(ctx, flagJWT)
+	httpClient := c.BuildHTTPClient(gwAddr, false, 0)
 	proxy := &httputil.ReverseProxy{
-		Transport: client.Transport,
+		Transport: httpClient.Transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(targetURL)
 			pr.Out.Host = hostHeader
@@ -228,6 +254,31 @@ func (c *Client) NewServiceReverseProxy(ctx context.Context, outputs *StackOutpu
 }
 
 // Private helpers ------------------------------------------------------------
+
+func (s *Service) effectiveClient() *Client {
+	if s != nil && s.client != nil {
+		return s.client
+	}
+	return NewClient(ClientConfig{})
+}
+
+func bindServices(c *Client, outputs *StackOutputs, env string) []*Service {
+	svcs := ExtractServices(outputs.Manifest, env)
+	for _, s := range svcs {
+		s.client = c
+		s.outputs = outputs
+	}
+	return svcs
+}
+
+func findBoundService(c *Client, outputs *StackOutputs, env, svcName string) (*Service, error) {
+	for _, s := range bindServices(c, outputs, env) {
+		if s.Name == svcName {
+			return s, nil
+		}
+	}
+	return nil, fmt.Errorf("%w: service %q in stack %q", ErrResourceNotFound, svcName, outputs.StackRef)
+}
 
 func isServiceResource(res ManifestResource) bool {
 	switch res.Kind {
