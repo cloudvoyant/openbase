@@ -91,7 +91,7 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 func NewCloudRunService(ctx *pulumi.Context, name string, args *CloudRunServiceArgs, opts ...pulumi.ResourceOption) (*CloudRunService, error)
 ```
 
-Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResource` with a dedicated service account, Secret Manager secret mounts, Artifact Registry pull IAM, 3-tier `core.Visibility` controls, automatic `Links` IAM + runtime env/secret bindings, and optional custom domain mappings.
+Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResource` with a dedicated service account, Secret Manager secret mounts, Artifact Registry pull IAM, 4-tier `core.Visibility` controls, automatic `Links` IAM + runtime env/secret bindings, and optional custom domain mappings.
 
 ### `CloudRunServiceArgs`
 

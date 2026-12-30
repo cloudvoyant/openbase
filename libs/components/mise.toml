@@ -4,6 +4,9 @@ GOWORK = "off"
 [tools]
 go = "1.25.14"
 golangci-lint = "2.15.0"
+pulumi = "3.200.0"
+kind = "0.33.0"
+kubectl = "1.37.4"
 
 [tasks."install"]
 run = "go mod download all"
@@ -18,7 +21,17 @@ go build ./...
 run = "rm -rf dist"
 
 [tasks."test"]
-run = "go test ./..."
+description = "Run component unit and local integration tests (pass --fast to skip kind-labeled tests)"
+usage = '''
+flag "--fast" help="Skip kind-labeled integration tests (sets OPENBASE_SKIP_LABELS=kind)"
+'''
+run = '''
+set -eu
+if [ "${usage_fast:-false}" = "true" ]; then
+  export OPENBASE_SKIP_LABELS="${OPENBASE_SKIP_LABELS:+${OPENBASE_SKIP_LABELS},}kind"
+fi
+go test -timeout 20m ./...
+'''
 
 [tasks."lint"]
 run = "golangci-lint run"
@@ -36,7 +49,7 @@ run = "golangci-lint fmt --diff"
 run = "echo \"env-pull: nothing to pull\""
 
 [tasks."publish"]
-run = "go test ./..."
+run = "echo \"publish: Go module is published via Git tag\""
 
 [tasks."publish:rc"]
-run = "go test ./..."
+run = "echo \"publish:rc: Go module prerelease is published via Git tag\""

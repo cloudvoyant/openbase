@@ -153,12 +153,12 @@ func TestLinksAndTags(t *testing.T) {
 	})
 
 	t.Run("given core.Visibility parsing", func(t *testing.T) {
-		t.Run("when empty, public, internal, or private is passed, then ParseVisibility returns the normalized Visibility", func(t *testing.T) {
+		t.Run("when empty, public, authenticated, internal, or private is passed, then ParseVisibility returns the normalized Visibility", func(t *testing.T) {
 			// Arrange / Act / Assert.
 			v, err := core.ParseVisibility("")
 			require.NoError(t, err)
 			require.Equal(t, core.VisibilityPublic, v)
-			for _, want := range []core.Visibility{core.VisibilityPublic, core.VisibilityInternal, core.VisibilityPrivate} {
+			for _, want := range []core.Visibility{core.VisibilityPublic, core.VisibilityAuthenticated, core.VisibilityInternal, core.VisibilityPrivate} {
 				got, parseErr := core.ParseVisibility(want)
 				require.NoError(t, parseErr)
 				require.Equal(t, want, got)

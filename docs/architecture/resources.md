@@ -13,7 +13,7 @@ order: 1
 
 ### Functional
 
-- Validate resource identifiers, deployment environments (`shared`, `dev`, `stage`, `prod`, `preview-<slug>`), 3-tier `Visibility` (`public` | `internal` | `private`), and unified `BranchConfig` data lineage.
+- Validate resource identifiers, deployment environments (`shared`, `dev`, `stage`, `prod`, `preview-<slug>`), 4-tier `Visibility` (`public` | `authenticated` | `internal` | `private`), and unified `BranchConfig` data lineage.
 - Generate bounded, deterministic cloud resource names and hostnames that omit the environment token when a resource is `shared`.
 - Resolve external workload OIDC `Subject` identities into cloud IAM `Principals` once per consumer through `IdentityBroker`, execute `GrantAccess` hooks, and collect collision-safe default runtime `LinkBindings` (`Env`/`Secrets`) with caller overrides winning.
 - Allow callers to wrap custom Pulumi resources with the same lifecycle, branching, tagging, manifest export, and linking contract as built-in components.

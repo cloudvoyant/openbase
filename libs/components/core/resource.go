@@ -11,20 +11,22 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-// Visibility defines the 3-tier network and edge-auth exposure contract across OpenBase compute services.
+// Visibility defines the 4-tier network and gateway-auth exposure contract across OpenBase compute services.
 type Visibility string
 
 const (
-	// VisibilityPublic exposes the service to the public internet (with optional or default preview edge protection).
+	// VisibilityPublic exposes the service to the public internet (with optional or default preview protection).
 	VisibilityPublic Visibility = "public"
-	// VisibilityInternal exposes the service only behind platform edge auth (GCP IAM or Envoy Gateway SecurityPolicy).
+	// VisibilityAuthenticated exposes the service at a public URL behind required service-level gateway authentication (such as Kinde JWT or OIDC).
+	VisibilityAuthenticated Visibility = "authenticated"
+	// VisibilityInternal exposes the service only behind org/staff platform auth (GCP IAM or Envoy Gateway Cluster.InternalAuth).
 	VisibilityInternal Visibility = "internal"
 	// VisibilityPrivate restricts the service to internal network or cluster-local traffic only.
 	VisibilityPrivate Visibility = "private"
 )
 
 // ErrInvalidVisibility reports an unsupported service visibility mode.
-var ErrInvalidVisibility = errors.New("core: invalid visibility (expected public, internal, or private)")
+var ErrInvalidVisibility = errors.New("core: invalid visibility (expected public, authenticated, internal, or private)")
 
 // ParseVisibility validates a Visibility value, defaulting an empty value to VisibilityPublic.
 func ParseVisibility(raw Visibility) (Visibility, error) {
@@ -32,7 +34,7 @@ func ParseVisibility(raw Visibility) (Visibility, error) {
 		return VisibilityPublic, nil
 	}
 	switch raw {
-	case VisibilityPublic, VisibilityInternal, VisibilityPrivate:
+	case VisibilityPublic, VisibilityAuthenticated, VisibilityInternal, VisibilityPrivate:
 		return raw, nil
 	default:
 		return "", fmt.Errorf("%w: %q", ErrInvalidVisibility, raw)

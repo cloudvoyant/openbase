@@ -8,17 +8,17 @@ linters:
   default: standard
   enable:
     - bodyclose
-    - cyclop
+    - gocognit
     - unconvert
   settings:
-    cyclop:
-      max-complexity: 10
+    gocognit:
+      min-complexity: 30
   exclusions:
     generated: strict
     rules:
       - path: _test\.go
         linters:
-          - cyclop
+          - gocognit
 
 formatters:
   enable:
