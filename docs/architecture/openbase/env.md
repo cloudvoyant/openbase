@@ -59,7 +59,7 @@ _, err = openbase.ParseEnvironment("shared")
 #### Reading outputs and services through an `*Env` handle
 
 ```go
-envHandle := backend.Project("difflab-io").Env(openbase.EnvProd)
+envHandle := client.Project("difflab-io").Env(openbase.EnvProd)
 
 ref, err := envHandle.StackRef(ctx)
 outputs, err := envHandle.Outputs(ctx)
@@ -80,7 +80,8 @@ Because Go allows casting any string to `openbase.Environment("staging")`, `(*En
 ## References
 
 - [OpenBase SDK Architecture](./index.md)
-- [Backends, Multi-Tenancy, and Manifests](./backend.md)
+- [Client, Configuration, and Manifests](./client.md)
 - [Projects](./projects.md)
-- [Services, Gateway Auth, and Proxying](./services.md)
+- [Services and Gateway Auth](./services.md)
+- [Kubernetes Clusters](./k8s.md)
 - [`based` CLI Architecture](../based/index.md)

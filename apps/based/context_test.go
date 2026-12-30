@@ -40,7 +40,11 @@ func setupRealBackendContext(t *testing.T, stacks map[[2]string]string) *BasedCo
 		_, err = osx.Run(context.Background(), osx.ExecSpec{Name: "pulumi", Args: []string{"up", "--stack", key[1], "--yes", "--non-interactive", "--skip-preview"}, Dir: dir, Env: env})
 		require.NoError(t, err)
 	}
-	client := openbase.NewClient(openbase.BackendConfig{URL: backendURL, Org: "organization"}, root)
-	client.DefaultBackend().EnvLookup = func(string) string { return "" }
+	client := openbase.NewClient(openbase.ClientConfig{
+		BackendURL: backendURL,
+		Org:        "organization",
+		WorkDir:    root,
+		EnvLookup:  func(string) string { return "" },
+	})
 	return &BasedContext{Client: client}
 }

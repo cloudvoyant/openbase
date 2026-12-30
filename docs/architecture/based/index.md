@@ -46,7 +46,7 @@ flowchart LR
 
 - `main.go` constructs the root Cobra command, binds global flags (`--backend`, `--org`, `--verbose`), attaches verbose `slog` output in `PersistentPreRun`, and registers each subcommand group.
 - `context.go` defines `BasedContext`, holding `*openbase.Client` and `Verbose`, plus shared JSON formatting helpers.
-- `projects.go` renders `(*openbase.Backend).ListProjects` as an aligned `PROJECT / STACKS` table.
+- `projects.go` renders `(*openbase.Client).ListProjects` as an aligned `PROJECT / STACKS` table.
 - `lookup.go` resolves stack coordinates and renders `openbase.FilterManifestResources` / `openbase.RedactAttributes` as JSON, raw attribute values, or tables.
 - `service.go` implements `ls`, `curl`, and `proxy` (`svc` alias) over `libs/openbase` service probing, local reverse proxying, and private port-forwarding, handling `SIGINT`/`SIGTERM` cleanly.
 - `k8s.go` implements read-only `status` and `kubeconfig` subcommands over `libs/openbase` platform cluster helpers.
@@ -91,7 +91,7 @@ based k8s kubeconfig > /tmp/platform-kubeconfig.yaml
 
 ### Single dependency injection point
 
-`BasedContext` holds only `*openbase.Client` and `Verbose`. Both `*slog.Logger` and `*http.Client` live inside `openbase.Client` / `openbase.Backend` (`WithLogger`, `WithHTTPClient`), avoiding duplicated dependency fields in the CLI layer.
+`BasedContext` holds only `*openbase.Client` and `Verbose`. Both `*slog.Logger` and `*http.Client` live directly on `openbase.Client` (`ClientConfig`), avoiding duplicated dependency fields in the CLI layer.
 
 ### Command composition and binary alias
 
@@ -100,9 +100,10 @@ Each command group exports one `new<Group>Command(*BasedContext)` constructor re
 ## References
 
 - [OpenBase SDK Architecture](../openbase/index.md)
-- [Backends, Multi-Tenancy, and Manifests](../openbase/backend.md)
+- [Client, Configuration, and Manifests](../openbase/client.md)
 - [Projects](../openbase/projects.md)
 - [Environments](../openbase/env.md)
-- [Services, Gateway Auth, and Proxying](../openbase/services.md)
+- [Services and Gateway Auth](../openbase/services.md)
+- [Kubernetes Clusters](../openbase/k8s.md)
 - [Using the `based` CLI](../../user-guide/cli.md)
 - [OpenBase Architecture Overview](../index.md)

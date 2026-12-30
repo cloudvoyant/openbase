@@ -43,8 +43,8 @@ func setupTestBackend(t *testing.T) (string, string) {
 
 // Tests ----------------------------------------------------------------------
 
-func TestBackendAndClient(t *testing.T) {
-	t.Run("given a Client with multiple named backends and an injected slog.Logger", func(t *testing.T) {
+func TestClient(t *testing.T) {
+	t.Run("given an org-scoped Client with an injected slog.Logger against a real local Pulumi backend", func(t *testing.T) {
 		backendURL, emptyRoot := setupTestBackend(t)
 		require.NoError(t, os.MkdirAll(filepath.Join(emptyRoot, ".git"), 0o755))
 		deployTestYAMLStack(t, backendURL, "platform", "platform", `name: platform
@@ -54,6 +54,10 @@ outputs:
     org: organization
     project: ""
     resources:
+      gcp:
+        kind: gcp-account
+        attributes:
+          gcpProject: cloudvoyant-openbase
       k8s:
         kind: k8s-cluster
         attributes:
@@ -93,42 +97,35 @@ outputs:
 
 		var logBuf bytes.Buffer
 		logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
-		client := NewClient(
-			BackendConfig{Name: "primary", Tenant: "cloudvoyant", URL: backendURL},
-			emptyRoot,
-			WithLogger(logger),
-			WithBackend(BackendConfig{Name: "secondary", Tenant: "acme", URL: "file:///unused"}),
-		)
-
-		t.Run("when resolving named and unknown backends, then registered backends resolve and unknown names fail", func(t *testing.T) {
-			// Act
-			primary, err1 := client.Backend("primary")
-			secondary, err2 := client.Backend("secondary")
-			_, err3 := client.Backend("missing")
-
-			// Assert
-			require.NoError(t, err1)
-			require.Equal(t, "cloudvoyant", primary.Tenant)
-			require.NoError(t, err2)
-			require.Equal(t, "acme", secondary.Tenant)
-			require.ErrorIs(t, err3, ErrBackendNotFound)
+		client := NewClient(ClientConfig{
+			BackendURL: backendURL,
+			WorkDir:    emptyRoot,
+			Logger:     logger,
 		})
 
-		t.Run("when querying Platform, Project Shared, Project Env, and CurrentProject against the real local Pulumi backend", func(t *testing.T) {
+		t.Run("when querying Platform, Project Shared, Project Env, ListEnvironments, and CurrentProject directly on Client", func(t *testing.T) {
 			// Act
-			b := client.DefaultBackend()
 			groups, listErr := client.ListProjects(context.Background())
-			projEnvs, envsErr := b.Project("difflab-io").ListEnvironments(context.Background())
-			sharedOuts, sharedErr := b.Project("difflab-io").Shared().Outputs(context.Background())
+			projEnvs, envsErr := client.Project("difflab-io").ListEnvironments(context.Background())
+			sharedOuts, sharedErr := client.Project("difflab-io").Shared().Outputs(context.Background())
 			env, envParseErr := PreviewEnv("pr-42")
 			require.NoError(t, envParseErr)
-			svcs, envOuts, envErr := b.Project("difflab-io").Env(env).Services(context.Background())
-			kc, target, kcErr := b.Platform().Kubeconfig(context.Background(), "")
-			_, missingProjErr := b.CurrentProject()
-			_, badEnvErr := b.Project("difflab-io").ResolveEnv(context.Background(), "staging")
+			svcs, envOuts, envErr := client.Project("difflab-io").Env(env).Services(context.Background())
+			accounts, accErr := client.Platform().Accounts(context.Background())
+			providers, provErr := client.Platform().Providers(context.Background())
+			clusters, clustersErr := client.Platform().Clusters(context.Background())
+			cluster, clusterErr := client.Platform().Cluster(context.Background())
+			var kc, target string
+			var kcErr error
+			if cluster != nil {
+				target = cluster.Target()
+				kc, kcErr = cluster.Kubeconfig()
+			}
+			_, missingProjErr := client.CurrentProject()
+			_, badEnvErr := client.Project("difflab-io").ResolveEnv(context.Background(), "staging")
 
 			// Assert
-			t.Run("then projects are grouped in canonical tier order", func(t *testing.T) {
+			t.Run("then projects and deployable environments are listed in canonical tier order", func(t *testing.T) {
 				require.NoError(t, listErr)
 				require.Len(t, groups, 2)
 				require.Equal(t, "platform", groups[0].Project)
@@ -150,6 +147,15 @@ outputs:
 				require.Len(t, svcs, 1)
 				require.Equal(t, "web", svcs[0].Name)
 
+				require.NoError(t, accErr)
+				require.Len(t, accounts, 2)
+				require.Equal(t, "gcp", accounts[0].Name)
+				require.Equal(t, "k8s", accounts[1].Name)
+				require.NoError(t, provErr)
+				require.Equal(t, []string{"gcp", "k8s"}, providers)
+				require.NoError(t, clustersErr)
+				require.Len(t, clusters, 1)
+				require.NoError(t, clusterErr)
 				require.NoError(t, kcErr)
 				require.Equal(t, "platform:k8s", target)
 				require.Contains(t, kc, "apiVersion: v1")

@@ -45,18 +45,34 @@ func TestServices(t *testing.T) {
 				},
 			},
 		}
-		backend := NewBackend(BackendConfig{}, "", nil, gateway.Client())
-		backend.EnvLookup = func(string) string { return "" }
+		client := NewClient(ClientConfig{
+			HTTPClient: gateway.Client(),
+			EnvLookup:  func(string) string { return "" },
+		})
 
-		t.Run("when extracting services on preview-pr-42, then 4-tier Gateway auth labels are assigned", func(t *testing.T) {
+		t.Run("when extracting services across k8s, Cloud Run, and Vercel on preview-pr-42, then all providers and 4-tier Gateway auth labels are returned", func(t *testing.T) {
+			// Arrange
+			multiProvider := Manifest{
+				Resources: map[string]ManifestResource{
+					"api":      {Kind: "gcp-cloud-run", Attributes: map[string]string{"url": "https://api-pr-42.gcp.based.cloudvoyant.io", "visibility": "authenticated"}},
+					"frontend": {Kind: "vercel-webapp", Attributes: map[string]string{"url": "https://web-pr-42.vercel.app", "visibility": "public"}},
+					"ops":      {Kind: "k8s-service", Attributes: map[string]string{"url": "https://ops-pr-42.based.cloudvoyant.io", "visibility": "internal", "namespace": "difflab-io-preview-pr-42"}},
+					"worker":   {Kind: "k8s-service", Attributes: map[string]string{"url": "http://worker.difflab-io-preview-pr-42.svc.cluster.local", "visibility": "private", "namespace": "difflab-io-preview-pr-42"}},
+				},
+			}
+
 			// Act
-			svcs := ExtractServices(outputs.Manifest, "preview-pr-42")
+			svcs := ExtractServices(multiProvider, "preview-pr-42")
 
 			// Assert
 			require.Len(t, svcs, 4)
+			require.Equal(t, "gcp", svcs[0].Provider)
 			require.Equal(t, "gateway-auth", svcs[0].GatewayAuth)
-			require.Equal(t, "internal-protected", svcs[1].GatewayAuth)
-			require.Equal(t, "preview-protected", svcs[2].GatewayAuth)
+			require.Equal(t, "vercel", svcs[1].Provider)
+			require.Equal(t, "preview-protected", svcs[1].GatewayAuth)
+			require.Equal(t, "k8s", svcs[2].Provider)
+			require.Equal(t, "internal-protected", svcs[2].GatewayAuth)
+			require.Equal(t, "k8s", svcs[3].Provider)
 			require.Equal(t, "cluster-only", svcs[3].GatewayAuth)
 		})
 
@@ -68,10 +84,10 @@ func TestServices(t *testing.T) {
 			require.NoError(t, err)
 
 			// Act
-			unauthResp, unauthErr := backend.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", Unauth: true, GatewayAddr: gwAddr})
-			bypassResp, bypassErr := backend.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", GatewayAddr: gwAddr})
-			jwtResp, jwtErr := backend.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", JWT: "jwt-tok", GatewayAddr: gwAddr})
-			privResp, privErr := backend.DoServiceRequest(context.Background(), outputs, worker, ServiceRequestOptions{Path: "/healthz"})
+			unauthResp, unauthErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", Unauth: true, GatewayAddr: gwAddr})
+			bypassResp, bypassErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", GatewayAddr: gwAddr})
+			jwtResp, jwtErr := client.DoServiceRequest(context.Background(), outputs, ops, ServiceRequestOptions{Path: "/healthz", JWT: "jwt-tok", GatewayAddr: gwAddr})
+			privResp, privErr := client.DoServiceRequest(context.Background(), outputs, worker, ServiceRequestOptions{Path: "/healthz"})
 			if privResp != nil {
 				_ = privResp.Body.Close()
 			}

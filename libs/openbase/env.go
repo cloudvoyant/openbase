@@ -101,7 +101,7 @@ func (e *Env) Environment() Environment {
 
 // StackRef validates the environment and resolves its canonical Pulumi stack reference (<org>/<project>/<env>).
 func (e *Env) StackRef(ctx context.Context) (string, error) {
-	if e == nil || e.project == nil || e.project.backend == nil {
+	if e == nil || e.project == nil || e.project.client == nil {
 		return "", ErrProjectNotFound
 	}
 	if strings.TrimSpace(e.project.name) == "" {
@@ -111,7 +111,7 @@ func (e *Env) StackRef(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	org := e.project.backend.ResolveOrg(ctx, e.project.name, validated.String())
+	org := e.project.client.ResolveOrg(ctx, e.project.name, validated.String())
 	return FormatStackRef(org, e.project.name, validated.String()), nil
 }
 
@@ -121,7 +121,7 @@ func (e *Env) Outputs(ctx context.Context) (*StackOutputs, error) {
 	if err != nil {
 		return nil, err
 	}
-	return e.project.backend.ReadStackOutputs(ctx, ref)
+	return e.project.client.ReadStackOutputs(ctx, ref)
 }
 
 // Services reads this environment's stack outputs and extracts all deployed OpenBase services.

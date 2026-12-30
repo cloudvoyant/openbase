@@ -30,23 +30,23 @@ order: 2
 
 ```mermaid
 flowchart TD
-    Backend["openbase.Backend"] -->|"ListProjects(ctx)"| Groups["[]ProjectGroup (platform, shared, dev, stage, prod, preview-*)"]
-    Backend -->|"Project(name) / CurrentProject()"| Project["openbase.Project"]
+    Client["openbase.Client"] -->|"ListProjects(ctx)"| Groups["[]ProjectGroup (platform, shared, dev, stage, prod, preview-*)"]
+    Client -->|"Project(name) / CurrentProject()"| Project["openbase.Project"]
     Project -->|"Shared()"| SharedStack["openbase.Stack ({org}/{project}-shared/shared)"]
     Project -->|"Env(env) / ResolveEnv(ctx, raw)"| Env["openbase.Env ({org}/{project}/{env})"]
     Project -->|"ListEnvironments(ctx)"| Envs["[]openbase.Environment (deployable tiers only)"]
 ```
 
-- `Project` binds a canonical project slug to a `*Backend` and serves as the entry point for `Shared()`, `Env(env)`, `ResolveEnv(ctx, raw)`, and `ListEnvironments(ctx)`.
+- `Project` binds a canonical project slug to a `*Client` and serves as the entry point for `Shared()`, `Env(env)`, `ResolveEnv(ctx, raw)`, and `ListEnvironments(ctx)`.
 - `ProjectGroup` summarizes a project's Pulumi organization and active stack list across the backend.
 - `GroupStacksByProject` normalizes raw `pulumix.RemoteStackSummary` slices into deterministic tier-ordered `ProjectGroup` slices.
 
 ### Interfaces and Contracts
 
-#### Discovering all projects in a backend
+#### Discovering all projects in a state backend
 
 ```go
-groups, err := backend.ListProjects(ctx)
+groups, err := client.ListProjects(ctx)
 for _, g := range groups {
 	// g.Project: "platform", "difflab-io", ...
 	// g.Stacks:  ["shared", "dev", "stage", "prod", "preview-pr-42"]
@@ -57,8 +57,8 @@ for _, g := range groups {
 
 ```go
 // Explicit project or inferred from repo Pulumi.yaml
-proj := backend.Project("difflab-io")
-current, err := backend.CurrentProject()
+proj := client.Project("difflab-io")
+current, err := client.CurrentProject()
 
 // Read repo-wide shared stack (<org>/difflab-io-shared/shared)
 sharedOuts, err := proj.Shared().Outputs(ctx)
@@ -74,7 +74,7 @@ envHandle, err := proj.ResolveEnv(ctx, flagEnv)
 
 ### Canonical slug and tier ordering
 
-`Backend.Project(name)` normalizes inputs with `CanonicalProject`, stripping any trailing `-shared` suffix so callers passing either `difflab-io` or `difflab-io-shared` target the same project. `compareStackTier` assigns deterministic ranks (`platform=0`, `shared=1`, `dev=2`, `stage=3`, `prod=4`, `preview-*=5`, unknown=6) with lexicographic tie-breaking within each rank.
+`Client.Project(name)` normalizes inputs with `CanonicalProject`, stripping any trailing `-shared` suffix so callers passing either `difflab-io` or `difflab-io-shared` target the same project. `compareStackTier` assigns deterministic ranks (`platform=0`, `shared=1`, `dev=2`, `stage=3`, `prod=4`, `preview-*=5`, unknown=6) with lexicographic tie-breaking within each rank.
 
 ### Environment filtering in `ListEnvironments`
 
@@ -83,7 +83,8 @@ envHandle, err := proj.ResolveEnv(ctx, flagEnv)
 ## References
 
 - [OpenBase SDK Architecture](./index.md)
-- [Backends, Multi-Tenancy, and Manifests](./backend.md)
+- [Client, Configuration, and Manifests](./client.md)
 - [Environments and Tier Enforcement](./env.md)
-- [Services, Gateway Auth, and Proxying](./services.md)
+- [Services and Gateway Auth](./services.md)
+- [Kubernetes Clusters](./k8s.md)
 - [`based` CLI Architecture](../based/index.md)

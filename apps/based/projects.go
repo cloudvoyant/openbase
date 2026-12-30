@@ -29,7 +29,7 @@ func newProjectsListCommand(bctx *BasedContext) *cobra.Command {
 		Aliases: []string{"list"},
 		Short:   "List all OpenBase projects and active environment stacks",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			groups, err := bctx.backend().ListProjects(cmd.Context())
+			groups, err := bctx.client().ListProjects(cmd.Context())
 			if err != nil {
 				return err
 			}

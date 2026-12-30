@@ -13,12 +13,16 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-// ClusterManifest identifies a k8s-cluster entry resolved from the platform stack.
-type ClusterManifest struct {
+// K8sCluster represents one Kubernetes cluster (kind "k8s-cluster") registered in the platform stack.
+type K8sCluster struct {
 	// Name is the cluster alias in the platform stack's openbaseManifest.
 	Name string
+	// ClusterID is the clusterId attribute exported by k8s.Cluster.
+	ClusterID string
 	// Attributes holds the cluster's exported manifest attributes.
 	Attributes map[string]string
+
+	client *Client
 }
 
 // ClusterStatus summarizes platform Kubernetes cluster health and controller readiness.
@@ -58,15 +62,15 @@ type GatewaySummary struct {
 }
 
 // SelectClusterFromManifest selects a k8s-cluster entry by alias or clusterId, failing on ambiguity.
-func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*ClusterManifest, error) {
+func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*K8sCluster, error) {
 	if alias != "" {
 		res, ok := m.Resources[alias]
-		if !ok {
+		if !ok || res.Kind != "k8s-cluster" {
 			return nil, fmt.Errorf("%w: cluster %q in platform stack", ErrResourceNotFound, alias)
 		}
-		return &ClusterManifest{Name: alias, Attributes: res.Attributes}, nil
+		return newK8sCluster(nil, alias, res.Attributes), nil
 	}
-	var matches []ClusterManifest
+	var matches []*K8sCluster
 	for name, res := range m.Resources {
 		if res.Kind != "k8s-cluster" {
 			continue
@@ -74,9 +78,9 @@ func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*ClusterMan
 		if clusterID != "" && res.Attributes["clusterId"] != clusterID {
 			continue
 		}
-		matches = append(matches, ClusterManifest{Name: name, Attributes: res.Attributes})
+		matches = append(matches, newK8sCluster(nil, name, res.Attributes))
 	}
-	slices.SortFunc(matches, func(a, b ClusterManifest) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(matches, func(a, b *K8sCluster) int { return strings.Compare(a.Name, b.Name) })
 	if len(matches) == 0 {
 		return nil, fmt.Errorf("%w: no k8s-cluster entry in platform stack", ErrResourceNotFound)
 	}
@@ -87,7 +91,7 @@ func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*ClusterMan
 		}
 		return nil, fmt.Errorf("%w: multiple k8s-cluster entries (%s); pass --cluster <alias>", ErrAmbiguousResource, strings.Join(names, ", "))
 	}
-	return &matches[0], nil
+	return matches[0], nil
 }
 
 // ParseNodesStatus parses `kubectl get nodes -o json` output into (readyCount, totalCount).
@@ -163,31 +167,54 @@ func ParseGatewaysStatus(rawJSON string) []GatewaySummary {
 	return gws
 }
 
-// Cluster resolves a k8s-cluster entry from the platform stack's openbaseManifest.
-func (p *Platform) Cluster(ctx context.Context, alias, clusterID string) (*ClusterManifest, error) {
+// Clusters lists all Kubernetes clusters provisioned in the platform stack (empty when no k8s-cluster exists).
+func (p *Platform) Clusters(ctx context.Context) ([]*K8sCluster, error) {
 	outputs, err := p.Outputs(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return SelectClusterFromManifest(outputs.Manifest, alias, clusterID)
+	var clusters []*K8sCluster
+	for name, res := range outputs.Manifest.Resources {
+		if res.Kind != "k8s-cluster" {
+			continue
+		}
+		clusters = append(clusters, newK8sCluster(p.client, name, res.Attributes))
+	}
+	slices.SortFunc(clusters, func(a, b *K8sCluster) int { return strings.Compare(a.Name, b.Name) })
+	return clusters, nil
 }
 
-// Kubeconfig fetches the raw kubeconfig YAML and target label for a platform k8s.Cluster.
-func (p *Platform) Kubeconfig(ctx context.Context, clusterAlias string) (string, string, error) {
-	cluster, err := p.Cluster(ctx, clusterAlias, "")
-	if err != nil {
-		return "", "", err
+// Cluster resolves one Kubernetes cluster from the platform stack by optional alias (failing if none exist or ambiguous).
+func (p *Platform) Cluster(ctx context.Context, alias ...string) (*K8sCluster, error) {
+	var targetAlias string
+	if len(alias) > 0 {
+		targetAlias = strings.TrimSpace(alias[0])
 	}
-	raw := strings.TrimSpace(cluster.Attributes["kubeconfig"])
+	return p.resolveCluster(ctx, targetAlias, "")
+}
+
+// ClusterByID resolves a Kubernetes cluster from the platform stack by its exported clusterId attribute.
+func (p *Platform) ClusterByID(ctx context.Context, clusterID string) (*K8sCluster, error) {
+	return p.resolveCluster(ctx, "", strings.TrimSpace(clusterID))
+}
+
+// Target returns the human-readable cluster target label (e.g. "platform:k8s").
+func (k *K8sCluster) Target() string {
+	return "platform:" + k.Name
+}
+
+// Kubeconfig returns the cluster's kubeconfig YAML exported in openbaseManifest.
+func (k *K8sCluster) Kubeconfig() (string, error) {
+	raw := strings.TrimSpace(k.Attributes["kubeconfig"])
 	if raw == "" {
-		return "", "", fmt.Errorf("%w: kubeconfig attribute is empty on platform cluster %q", ErrAttributeNotFound, cluster.Name)
+		return "", fmt.Errorf("%w: kubeconfig attribute is empty on platform cluster %q", ErrAttributeNotFound, k.Name)
 	}
-	return raw + "\n", "platform:" + cluster.Name, nil
+	return raw + "\n", nil
 }
 
-// ClusterStatus fetches the platform kubeconfig and inspects nodes, Gateways, and OpenBase controllers via kubectl.
-func (p *Platform) ClusterStatus(ctx context.Context, clusterAlias string) (*ClusterStatus, error) {
-	rawKC, targetLabel, err := p.Kubeconfig(ctx, clusterAlias)
+// Status inspects node readiness, Envoy Gateway, Knative Serving, and Agent Sandbox readiness on this cluster via kubectl.
+func (k *K8sCluster) Status(ctx context.Context) (*ClusterStatus, error) {
+	rawKC, err := k.Kubeconfig()
 	if err != nil {
 		return nil, err
 	}
@@ -197,44 +224,46 @@ func (p *Platform) ClusterStatus(ctx context.Context, clusterAlias string) (*Clu
 	}
 	defer cleanup()
 
-	b := p.backend
+	c := k.client
 	status := &ClusterStatus{
-		Target:         targetLabel,
+		Target:         k.Target(),
 		GatewayClass:   "eg",
-		EnvoyGateway:   b.checkDeploymentReady(ctx, kcPath, "envoy-gateway-system", "envoy-gateway"),
-		KnativeServing: b.checkDeploymentReady(ctx, kcPath, "knative-serving", "controller"),
-		AgentSandbox:   b.checkDeploymentReady(ctx, kcPath, "agent-sandbox-system", "agent-sandbox-controller"),
+		EnvoyGateway:   c.checkDeploymentReady(ctx, kcPath, "envoy-gateway-system", "envoy-gateway"),
+		KnativeServing: c.checkDeploymentReady(ctx, kcPath, "knative-serving", "controller"),
+		AgentSandbox:   c.checkDeploymentReady(ctx, kcPath, "agent-sandbox-system", "agent-sandbox-controller"),
 	}
-	if out, err := b.runKubectl(ctx, kcPath, "get", "nodes", "-o", "json"); err == nil {
+	if out, err := c.runKubectl(ctx, kcPath, "get", "nodes", "-o", "json"); err == nil {
 		status.NodesReady, status.NodesTotal = ParseNodesStatus(out)
 	}
-	if out, err := b.runKubectl(ctx, kcPath, "get", "gatewayclass", "eg", "-o", "jsonpath={.status.conditions[?(@.type=='Accepted')].status}"); err == nil {
+	if out, err := c.runKubectl(ctx, kcPath, "get", "gatewayclass", "eg", "-o", "jsonpath={.status.conditions[?(@.type=='Accepted')].status}"); err == nil {
 		status.GatewayAccepted = strings.TrimSpace(out) == "True"
 	}
-	if out, err := b.runKubectl(ctx, kcPath, "get", "gateway", "-A", "-o", "json"); err == nil {
+	if out, err := c.runKubectl(ctx, kcPath, "get", "gateway", "-A", "-o", "json"); err == nil {
 		status.Gateways = ParseGatewaysStatus(out)
 	}
 	return status, nil
 }
 
-// ResolveKubeconfigFile resolves an explicit path, KUBECONFIG env var, or temp file from platform openbaseManifest.
-func (b *Backend) ResolveKubeconfigFile(ctx context.Context, explicitPath, clusterID string) (string, func(), error) {
+// ResolveKubeconfigFile resolves an explicit path, KUBECONFIG env var, or temp file from the matching platform k8s-cluster.
+func (c *Client) ResolveKubeconfigFile(ctx context.Context, explicitPath, clusterID string) (string, func(), error) {
 	noop := func() {}
 	if p := strings.TrimSpace(explicitPath); p != "" {
 		return p, noop, nil
 	}
-	if p := strings.TrimSpace(b.Env("KUBECONFIG")); p != "" {
+	if p := strings.TrimSpace(c.Env("KUBECONFIG")); p != "" {
 		return p, noop, nil
 	}
-	cluster, err := b.Platform().Cluster(ctx, "", clusterID)
-	if err == nil && cluster != nil && strings.TrimSpace(cluster.Attributes["kubeconfig"]) != "" {
-		return osx.WriteTempFile("openbase-kubeconfig-*.yaml", cluster.Attributes["kubeconfig"], 0o600)
+	cluster, err := c.Platform().ClusterByID(ctx, clusterID)
+	if err == nil && cluster != nil {
+		if rawKC, kcErr := cluster.Kubeconfig(); kcErr == nil {
+			return osx.WriteTempFile("openbase-kubeconfig-*.yaml", rawKC, 0o600)
+		}
 	}
 	return "", noop, nil
 }
 
 // PortForwardPrivateService forwards a private cluster-local Kubernetes Service onto bind:port using kubectl port-forward.
-func (b *Backend) PortForwardPrivateService(
+func (c *Client) PortForwardPrivateService(
 	ctx context.Context,
 	svc ServiceEntry,
 	kubeconfigPath, bind string,
@@ -244,13 +273,13 @@ func (b *Backend) PortForwardPrivateService(
 	if svc.Namespace == "" {
 		return "", fmt.Errorf("private service %q has no namespace attribute in openbaseManifest", svc.Name)
 	}
-	kcPath, cleanup, err := b.ResolveKubeconfigFile(ctx, kubeconfigPath, svc.ClusterID)
+	kcPath, cleanup, err := c.ResolveKubeconfigFile(ctx, kubeconfigPath, svc.ClusterID)
 	if err != nil {
 		return "", err
 	}
 	defer cleanup()
 	k8sSvc := svc.Name
-	if _, err := b.runKubectl(ctx, kcPath, "get", "svc", svc.Name+"-direct", "-n", svc.Namespace, "-o", "name"); err == nil {
+	if _, err := c.runKubectl(ctx, kcPath, "get", "svc", svc.Name+"-direct", "-n", svc.Namespace, "-o", "name"); err == nil {
 		k8sSvc = svc.Name + "-direct"
 	}
 	args := buildKubectlArgs(kcPath, "port-forward", "--address", bind, "-n", svc.Namespace,
@@ -260,7 +289,7 @@ func (b *Backend) PortForwardPrivateService(
 		Args:   args,
 		Stdout: stdout,
 		Stderr: stderr,
-		Logger: b.Logger,
+		Logger: c.Logger,
 	})
 	if err != nil && ctx.Err() != nil {
 		return k8sSvc, nil
@@ -270,16 +299,38 @@ func (b *Backend) PortForwardPrivateService(
 
 // Private helpers ------------------------------------------------------------
 
-func (b *Backend) runKubectl(ctx context.Context, kcPath string, args ...string) (string, error) {
+func newK8sCluster(c *Client, name string, attrs map[string]string) *K8sCluster {
+	return &K8sCluster{
+		Name:       name,
+		ClusterID:  attrs["clusterId"],
+		Attributes: attrs,
+		client:     c,
+	}
+}
+
+func (p *Platform) resolveCluster(ctx context.Context, alias, clusterID string) (*K8sCluster, error) {
+	outputs, err := p.Outputs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cluster, err := SelectClusterFromManifest(outputs.Manifest, alias, clusterID)
+	if err != nil {
+		return nil, err
+	}
+	cluster.client = p.client
+	return cluster, nil
+}
+
+func (c *Client) runKubectl(ctx context.Context, kcPath string, args ...string) (string, error) {
 	return osx.Run(ctx, osx.ExecSpec{
 		Name:   "kubectl",
 		Args:   buildKubectlArgs(kcPath, args...),
-		Logger: b.Logger,
+		Logger: c.Logger,
 	})
 }
 
-func (b *Backend) checkDeploymentReady(ctx context.Context, kcPath, namespace, name string) string {
-	out, err := b.runKubectl(ctx, kcPath, "get", "deployment", name, "-n", namespace, "-o", "jsonpath={.status.readyReplicas}/{.spec.replicas}")
+func (c *Client) checkDeploymentReady(ctx context.Context, kcPath, namespace, name string) string {
+	out, err := c.runKubectl(ctx, kcPath, "get", "deployment", name, "-n", namespace, "-o", "jsonpath={.status.readyReplicas}/{.spec.replicas}")
 	if err != nil {
 		return "not-installed"
 	}

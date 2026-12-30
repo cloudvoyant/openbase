@@ -54,10 +54,10 @@ func TestEnvironment(t *testing.T) {
 
 		t.Run("when resolving StackRef on an Env constructed with an invalid tier, then StackRef fails fast", func(t *testing.T) {
 			// Arrange
-			b := NewBackend(BackendConfig{Org: "cloudvoyant"}, "", nil, nil)
+			c := NewClient(ClientConfig{Org: "cloudvoyant"})
 
 			// Act
-			_, err := b.Project("difflab-io").Env(Environment("staging")).StackRef(context.Background())
+			_, err := c.Project("difflab-io").Env(Environment("staging")).StackRef(context.Background())
 
 			// Assert
 			require.ErrorIs(t, err, ErrInvalidEnvironment)

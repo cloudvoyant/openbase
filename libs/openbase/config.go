@@ -1,10 +1,12 @@
-// Package openbase is the OpenBase SDK layer modeling configuration, multi-backend/multi-tenant Pulumi state backends,
-// openbaseManifest discovery, projects, services, and platform Kubernetes clusters independently of CLI plumbing.
+// Package openbase is the OpenBase SDK layer modeling org-scoped clients, configuration, openbaseManifest discovery,
+// projects, environments, services, and platform Kubernetes clusters independently of CLI plumbing.
 package openbase
 
 import (
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,16 +29,20 @@ type RepoConfig struct {
 	Source string
 }
 
-// BackendConfig configures one named Pulumi state backend managed by OpenBase (enabling multi-backend and multi-tenant setups).
-type BackendConfig struct {
-	// Name is the logical backend alias (defaults to "default").
-	Name string
-	// Tenant optionally scopes this backend to a tenant or organization identifier.
-	Tenant string
-	// URL is the Pulumi backend URL (e.g. "gs://org-pulumi-state" or "file:///...").
-	URL string
-	// Org optionally pins the Pulumi organization slug for this backend.
+// ClientConfig configures an org-scoped OpenBase SDK Client.
+type ClientConfig struct {
+	// BackendURL optionally overrides PULUMI_BACKEND_URL and Pulumi.yaml backend.url.
+	BackendURL string
+	// Org optionally pins the Pulumi organization slug for this Client.
 	Org string
+	// WorkDir sets the starting directory for repo config and preview-branch discovery (defaults to os.Getwd).
+	WorkDir string
+	// Logger optionally emits structured slog events across backend, HTTP, and OS operations.
+	Logger *slog.Logger
+	// HTTPClient optionally supplies a custom base *http.Client for service probes and proxies.
+	HTTPClient *http.Client
+	// EnvLookup reads environment variables (defaults to os.Getenv).
+	EnvLookup func(string) string
 }
 
 // CanonicalProject normalizes a Pulumi project name to its OpenBase project slug by trimming "-shared".

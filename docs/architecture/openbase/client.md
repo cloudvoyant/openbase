@@ -1,27 +1,28 @@
 ---
-title: Backends and Manifests
+title: Client and Manifests
 order: 1
 ---
 
-# Backends, Multi-Tenancy, and Manifests: software architecture
+# Client, Configuration, and Manifests: software architecture
 
 ## Overview
 
-The configuration, backend, and manifest modules inside `libs/openbase` (`config.go`, `backend.go`, `manifest.go`) model how OpenBase discovers repository defaults, addresses one or more Pulumi state backends across tenants, exposes top-level `Platform` and explicit `Stack` handles, and decodes `openbaseManifest` stack outputs with safe secret redaction. Project grouping and environment tier enforcement live in dedicated sibling modules ([Projects](./projects.md) and [Environments](./env.md)).
+The client, configuration, and manifest modules inside `libs/openbase` (`client.go`, `config.go`, `manifest.go`) model an org-scoped OpenBase SDK `Client` connected to one Pulumi state backend. Multi-org or multi-backend callers simply instantiate one `*openbase.Client` per organization/backend, giving each tenant isolated configuration, credentials, structured logging, and HTTP transport. Project grouping and environment tier enforcement live in dedicated sibling modules ([Projects](./projects.md) and [Environments](./env.md)).
 
 ## Requirement
 
 ### Functional
 
 - Infer default project names and optional backend URLs from repository Pulumi project metadata without requiring separate OpenBase config files.
-- Support addressing multiple named Pulumi state backends and tenants from one SDK client while keeping single-backend usage minimal.
+- Scope each SDK client cleanly to one organization and state backend so callers invoke domain operations directly without managing nested backend handles.
 - Resolve organization slugs automatically from remote stacks when not explicitly configured, and provide direct handles for the organization `Platform` stack and explicit raw `--stack` references.
 - Decode `openbaseManifest` outputs, filter resources by kind and alias, and mask secret-like attributes unless callers explicitly opt into revealing secrets.
 
 ### Non-Functional
 
 - Never modify global developer Pulumi CLI login state when querying a backend URL.
-- Propagate caller-provided `*slog.Logger` and `*http.Client` uniformly across registered backends so remote queries and probes are auditable in CI and E2E runs.
+- Propagate caller-provided `*slog.Logger` and `*http.Client` uniformly across remote backend calls, OS commands, and HTTP probes so operations are auditable in CI and E2E runs.
+- Keep multi-org and multi-tenant consumers isolated by construction (one `*Client` per org/backend) with zero shared mutable backend state.
 - Never read or couple to Premise configuration files (`premise.yaml`).
 
 ## Design
@@ -30,19 +31,17 @@ The configuration, backend, and manifest modules inside `libs/openbase` (`config
 
 ```mermaid
 flowchart TD
-    Client["openbase.Client (Logger + HTTPClient)"] -->|"named / default"| Backend["openbase.Backend"]
-    Backend --> Config["config.go (RepoConfig, BackendConfig)"]
-    Backend --> Platform["Platform ({org}/platform/platform)"]
-    Backend --> Stack["Stack (explicit / shared ref)"]
-    Backend --> Manifest["manifest.go (Manifest, RedactAttributes)"]
-    Backend --> Pulumix["libs/goutils/pulumix"]
+    Client["openbase.Client (1 Client = 1 Org/Backend, Logger + HTTPClient)"] --> Config["config.go (ClientConfig, RepoConfig)"]
+    Client --> Platform["Platform ({org}/platform/platform)"]
+    Client --> Stack["Stack (explicit / shared ref)"]
+    Client --> Manifest["manifest.go (Manifest, RedactAttributes)"]
+    Client --> Pulumix["libs/goutils/pulumix"]
     Pulumix --> OSX["libs/goutils/osx"]
 ```
 
-- `Client` stores the map of named `*Backend` handles, default backend name, shared `*slog.Logger`, and shared `*http.Client`.
-- `Backend` carries `Name`, `Tenant`, `URL`, `Org`, `WorkDir`, `Logger`, and `HTTPClient`, and coordinates remote stack listing, stack output reading, org inference, and HTTP transport construction.
+- `Client` (`client.go`) carries `BackendURL`, `Org`, `WorkDir`, `Logger`, `HTTPClient`, and `EnvLookup`, and exposes `Platform()`, `Project(name)`, `CurrentProject()`, `ListProjects(ctx)`, `Stack(rawRef)`, stack queries, and HTTP transport construction directly.
 - `Platform` and `Stack` provide typed read handles over `<org>/platform/platform` and explicit stack references.
-- `config.go` discovers `RepoConfig` from `infra/env/Pulumi.yaml`, `infra/shared/Pulumi.yaml`, and `./Pulumi.yaml` up to the Git root and formats canonical stack references.
+- `config.go` defines `ClientConfig`, discovers `RepoConfig` from `infra/env/Pulumi.yaml`, `infra/shared/Pulumi.yaml`, and `./Pulumi.yaml` up to the Git root, and formats canonical stack references.
 - `manifest.go` decodes `openbaseManifest` into `Manifest` / `ManifestResource`, filters via `FilterManifestResources`, and masks sensitive keys via `RedactAttributes`.
 
 ### Interfaces and Contracts
@@ -63,20 +62,28 @@ sharedRef := openbase.FormatStackRef("cloudvoyant", project, "shared")
 envRef := openbase.FormatStackRef("cloudvoyant", project, "preview-pr-42")
 ```
 
-#### Multi-backend Client, Platform, and Stack reads (`backend.go`)
+#### Org-scoped Client, Platform, and Stack reads (`client.go`)
 
 ```go
-client := openbase.NewClient(
-	openbase.BackendConfig{Name: "primary", Tenant: "cloudvoyant", URL: backendURL},
-	repoRoot,
-	openbase.WithLogger(logger),
-	openbase.WithHTTPClient(httpClient),
-	openbase.WithBackend(openbase.BackendConfig{Name: "sandbox", Tenant: "e2e", URL: sandboxURL}),
-)
+client := openbase.NewClient(openbase.ClientConfig{
+	BackendURL: os.Getenv("PULUMI_BACKEND_URL"),
+	Org:        "cloudvoyant",
+	WorkDir:    repoRoot,
+	Logger:     logger,
+	HTTPClient: httpClient,
+})
 
-b := client.DefaultBackend()
-platOuts, err := b.Platform().Outputs(ctx)
-rawOuts, err := b.Stack("cloudvoyant/difflab-io/dev").Outputs(ctx)
+// Need a second org or sandbox backend? Construct a separate Client.
+sandbox := openbase.NewClient(openbase.ClientConfig{
+	BackendURL: "gs://cloudvoyant-openbase-e2e-state",
+	Org:        "cloudvoyant-e2e",
+	Logger:     logger.With("org", "cloudvoyant-e2e"),
+})
+
+platOuts, err := client.Platform().Outputs(ctx)
+accounts, err := client.Platform().Accounts(ctx)
+providers, err := client.Platform().Providers(ctx)
+rawOuts, err := client.Stack("cloudvoyant/difflab-io/dev").Outputs(ctx)
 ```
 
 #### Manifest decoding and redaction (`manifest.go`)
@@ -104,6 +111,7 @@ redacted := openbase.RedactAttributes(matches[0].Attributes, false)
 - [OpenBase SDK Architecture](./index.md)
 - [Projects](./projects.md)
 - [Environments](./env.md)
-- [Services, Gateway Auth, and Proxying](./services.md)
+- [Services and Gateway Auth](./services.md)
+- [Kubernetes Clusters](./k8s.md)
 - [`based` CLI Architecture](../based/index.md)
 - [Cross-Stack Lookups and Manifests](../scopes.md)

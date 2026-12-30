@@ -59,7 +59,7 @@ func newLookupCommand(bctx *BasedContext) *cobra.Command {
 }
 
 func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name string) error {
-	outputs, err := resolveLookupOutputs(cmd, bctx.backend(), f)
+	outputs, err := resolveLookupOutputs(cmd, bctx.client(), f)
 	if err != nil {
 		return err
 	}
@@ -85,17 +85,17 @@ func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name strin
 	return renderResourceListTable(cmd.OutOrStdout(), redacted)
 }
 
-func resolveLookupOutputs(cmd *cobra.Command, b *openbase.Backend, f lookupFlags) (*openbase.StackOutputs, error) {
+func resolveLookupOutputs(cmd *cobra.Command, c *openbase.Client, f lookupFlags) (*openbase.StackOutputs, error) {
 	ctx := cmd.Context()
 	if s := strings.TrimSpace(f.stack); s != "" {
-		return b.Stack(s).Outputs(ctx)
+		return c.Stack(s).Outputs(ctx)
 	}
 	projName := strings.TrimSpace(f.project)
 	envName := strings.TrimSpace(f.env)
 	if projName == "platform" || envName == "platform" {
-		return b.Platform().Outputs(ctx)
+		return c.Platform().Outputs(ctx)
 	}
-	proj, err := resolveProjectHandle(b, projName)
+	proj, err := resolveProjectHandle(c, projName)
 	if err != nil {
 		return nil, err
 	}
@@ -109,11 +109,11 @@ func resolveLookupOutputs(cmd *cobra.Command, b *openbase.Backend, f lookupFlags
 	return envHandle.Outputs(ctx)
 }
 
-func resolveProjectHandle(b *openbase.Backend, flagProject string) (*openbase.Project, error) {
+func resolveProjectHandle(c *openbase.Client, flagProject string) (*openbase.Project, error) {
 	if p := strings.TrimSpace(flagProject); p != "" {
-		return b.Project(p), nil
+		return c.Project(p), nil
 	}
-	return b.CurrentProject()
+	return c.CurrentProject()
 }
 
 func writeLookupAttr(w io.Writer, stackRef string, matches []openbase.LookupMatch, attr string, asJSON bool) error {

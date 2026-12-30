@@ -38,6 +38,27 @@ func TestK8sHelpers(t *testing.T) {
 		})
 	})
 
+	t.Run("given a non-Kubernetes platform manifest with only GCP and Vercel accounts", func(t *testing.T) {
+		manifest := Manifest{
+			Resources: map[string]ManifestResource{
+				"gcp":    {Kind: "gcp-account", Attributes: map[string]string{"gcpProject": "org-gcp"}},
+				"vercel": {Kind: "vercel-account", Attributes: map[string]string{"teamId": "team_123"}},
+			},
+		}
+
+		t.Run("when inspecting platform accounts and selecting a cluster, then accounts resolve and cluster selection returns ErrResourceNotFound", func(t *testing.T) {
+			// Act
+			accounts := ExtractPlatformAccounts(manifest)
+			_, err := SelectClusterFromManifest(manifest, "", "")
+
+			// Assert
+			require.Len(t, accounts, 2)
+			require.Equal(t, "gcp", accounts[0].Provider)
+			require.Equal(t, "vercel", accounts[1].Provider)
+			require.ErrorIs(t, err, ErrResourceNotFound)
+		})
+	})
+
 	t.Run("given kubectl JSON outputs for nodes and Gateways", func(t *testing.T) {
 		t.Run("when parsing nodes and gateways, then ready counts and programmed flags are extracted", func(t *testing.T) {
 			// Arrange

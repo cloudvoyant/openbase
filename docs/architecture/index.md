@@ -59,7 +59,7 @@ flowchart TD
     Tier2 -->|"openbase.LookupShared + <pkg>.LookupProject"| Tier3
 ```
 
-- `libs/openbase` (`package openbase`) is the CLI-independent OpenBase SDK layer owning repository config discovery (`config.go`), multi-backend/multi-tenant Pulumi state backends (`backend.go`), canonical environment enforcement (`env.go`), `openbaseManifest` parsing and secret redaction (`manifest.go`), project handles and grouping (`projects.go`), service probing/proxying (`services.go`), and platform Kubernetes inspection (`k8s.go`).
+- `libs/openbase` (`package openbase`) is the CLI-independent OpenBase SDK layer owning repository config discovery (`config.go`), org-scoped clients (`client.go`), canonical environment enforcement (`env.go`), `openbaseManifest` parsing and secret redaction (`manifest.go`), project handles and grouping (`projects.go`), service probing/proxying (`services.go`), and platform Kubernetes inspection (`k8s.go`).
 - `apps/based` (`based` / `ob` CLI) provides thin Cobra CLI wiring (`BasedContext`) over `libs/openbase` for `projects ls`, `lookup`, `service ls/curl/proxy`, and read-only `k8s status/kubeconfig`.
 - `libs/goutils` (`osx`, `pulumix`, and general Go helpers) provides shared OS process execution with optional `slog` tracing and single-file generic Pulumi SDK/remote-backend extensions.
 - `libs/components` (`package components`) implements `LookupPlatform`, `LookupShared`, `LookupEnv` (`WithEnv`, `WithStackRef`), and `SupportedEnvironments`.

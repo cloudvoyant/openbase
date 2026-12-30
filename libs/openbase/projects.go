@@ -10,13 +10,13 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-// Project represents one OpenBase project scoped to a Backend, exposing Shared and enforced Env handles.
+// Project represents one OpenBase project scoped to a Client, exposing Shared and enforced Env handles.
 type Project struct {
-	backend *Backend
-	name    string
+	client *Client
+	name   string
 }
 
-// ProjectGroup summarizes one OpenBase project and its active stacks in a backend.
+// ProjectGroup summarizes one OpenBase project and its active stacks in a state backend.
 type ProjectGroup struct {
 	// Project is the canonical OpenBase project slug.
 	Project string `json:"project"`
@@ -26,18 +26,18 @@ type ProjectGroup struct {
 	Stacks []string `json:"stacks"`
 }
 
-// Project returns a handle to the named OpenBase project on this Backend (normalizing any "-shared" suffix).
-func (b *Backend) Project(name string) *Project {
-	return &Project{backend: b, name: CanonicalProject(strings.TrimSpace(name))}
+// Project returns a handle to the named OpenBase project on this Client (normalizing any "-shared" suffix).
+func (c *Client) Project(name string) *Project {
+	return &Project{client: c, name: CanonicalProject(strings.TrimSpace(name))}
 }
 
-// CurrentProject infers the active OpenBase project from Pulumi.yaml in Backend.WorkDir.
-func (b *Backend) CurrentProject() (*Project, error) {
-	name := DiscoverRepoConfig(b.workDir()).Project
+// CurrentProject infers the active OpenBase project from Pulumi.yaml in Client.WorkDir.
+func (c *Client) CurrentProject() (*Project, error) {
+	name := DiscoverRepoConfig(c.workDir()).Project
 	if name == "" {
 		return nil, ErrProjectNotFound
 	}
-	return b.Project(name), nil
+	return c.Project(name), nil
 }
 
 // Name returns the canonical OpenBase project slug.
@@ -50,7 +50,7 @@ func (p *Project) Name() string {
 
 // Shared returns a Stack handle targeting this project's shared stack (<org>/<project>-shared/shared).
 func (p *Project) Shared() *Stack {
-	return &Stack{backend: p.backend, project: p.name, env: "shared"}
+	return &Stack{client: p.client, project: p.name, env: "shared"}
 }
 
 // Env returns an Env handle targeting a deployable environment tier (dev, stage, prod, or preview-<slug>).
@@ -61,11 +61,11 @@ func (p *Project) Env(env Environment) *Env {
 // ResolveEnv resolves an explicit environment, OPENBASE_ENV, a preview-* git branch, or EnvDev, validating with ParseEnvironment.
 func (p *Project) ResolveEnv(ctx context.Context, explicit string) (*Env, error) {
 	raw := strings.TrimSpace(explicit)
-	if raw == "" && p != nil && p.backend != nil {
-		raw = strings.TrimSpace(p.backend.Env("OPENBASE_ENV"))
+	if raw == "" && p != nil && p.client != nil {
+		raw = strings.TrimSpace(p.client.Env("OPENBASE_ENV"))
 	}
-	if raw == "" && p != nil && p.backend != nil {
-		raw = p.backend.detectPreviewBranch(ctx)
+	if raw == "" && p != nil && p.client != nil {
+		raw = p.client.detectPreviewBranch(ctx)
 	}
 	if raw == "" {
 		return p.Env(EnvDev), nil
@@ -79,10 +79,10 @@ func (p *Project) ResolveEnv(ctx context.Context, explicit string) (*Env, error)
 
 // ListEnvironments lists active deployable Environment tiers (dev, stage, prod, preview-*) for this project in canonical order.
 func (p *Project) ListEnvironments(ctx context.Context) ([]Environment, error) {
-	if p == nil || p.backend == nil || strings.TrimSpace(p.name) == "" {
+	if p == nil || p.client == nil || strings.TrimSpace(p.name) == "" {
 		return nil, ErrProjectNotFound
 	}
-	stacks, err := p.backend.ListStacks(ctx)
+	stacks, err := p.client.ListStacks(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -137,18 +137,13 @@ func GroupStacksByProject(stacks []pulumix.RemoteStackSummary) []ProjectGroup {
 	return groups
 }
 
-// ListProjects lists all OpenBase projects and active environment stacks in this backend.
-func (b *Backend) ListProjects(ctx context.Context) ([]ProjectGroup, error) {
-	stacks, err := b.ListStacks(ctx)
+// ListProjects lists all OpenBase projects and active environment stacks in this Client's state backend.
+func (c *Client) ListProjects(ctx context.Context) ([]ProjectGroup, error) {
+	stacks, err := c.ListStacks(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return GroupStacksByProject(stacks), nil
-}
-
-// ListProjects lists all OpenBase projects from the Client's active backend.
-func (c *Client) ListProjects(ctx context.Context) ([]ProjectGroup, error) {
-	return c.DefaultBackend().ListProjects(ctx)
 }
 
 // Private helpers ------------------------------------------------------------

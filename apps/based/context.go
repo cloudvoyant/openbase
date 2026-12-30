@@ -12,7 +12,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-// BasedContext holds the CLI's shared OpenBase SDK Client (carrying Backend, Logger, and HTTPClient) and flags.
+// BasedContext holds the CLI's org-scoped OpenBase SDK Client (carrying BackendURL, Org, Logger, and HTTPClient) and flags.
 type BasedContext struct {
 	// Client is the OpenBase SDK client injected into all CLI subcommands.
 	Client *openbase.Client
@@ -23,17 +23,17 @@ type BasedContext struct {
 // NewDefaultBasedContext returns a production BasedContext backed by the OpenBase SDK Client.
 func NewDefaultBasedContext() *BasedContext {
 	return &BasedContext{
-		Client: openbase.NewClient(openbase.BackendConfig{}, ""),
+		Client: openbase.NewClient(openbase.ClientConfig{}),
 	}
 }
 
 // Private helpers ------------------------------------------------------------
 
-func (b *BasedContext) backend() *openbase.Backend {
+func (b *BasedContext) client() *openbase.Client {
 	if b != nil && b.Client != nil {
-		return b.Client.DefaultBackend()
+		return b.Client
 	}
-	return openbase.NewClient(openbase.BackendConfig{}, "").DefaultBackend()
+	return openbase.NewClient(openbase.ClientConfig{})
 }
 
 func (b *BasedContext) configureLogger(stderr io.Writer) {
@@ -43,9 +43,7 @@ func (b *BasedContext) configureLogger(stderr io.Writer) {
 	if stderr == nil {
 		stderr = os.Stderr
 	}
-	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	b.Client.Logger = logger
-	b.backend().Logger = logger
+	b.Client.Logger = slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 func writeJSON(w io.Writer, v any) error {

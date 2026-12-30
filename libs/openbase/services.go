@@ -21,12 +21,14 @@ const DefaultBypassHeader = "x-openbase-protection-bypass"
 // ErrPrivateServiceNoExternalURL reports attempting external HTTP access against a private cluster-local service.
 var ErrPrivateServiceNoExternalURL = errors.New("openbase: private service has no external URL")
 
-// ServiceEntry describes one deployed OpenBase service resolved from openbaseManifest.
+// ServiceEntry describes one deployed OpenBase service across any provider (k8s, gcp, vercel, synthetic, custom).
 type ServiceEntry struct {
 	// Name is the logical service name.
 	Name string `json:"name"`
-	// Kind is the OpenBase service kind (k8s-service, gcp-cloud-run, vercel-web-app, etc.).
+	// Kind is the OpenBase service kind (k8s-service, gcp-cloud-run, vercel-webapp, synthetic-service, etc.).
 	Kind string `json:"kind"`
+	// Provider is the normalized provider prefix derived from Kind (k8s, gcp, vercel, synthetic, etc.).
+	Provider string `json:"provider"`
 	// Visibility is the normalized 4-tier visibility mode (public, authenticated, internal, private).
 	Visibility string `json:"visibility"`
 	// Namespace is the Kubernetes namespace when running on k8s.
@@ -88,6 +90,7 @@ func ExtractServices(m Manifest, env string) []ServiceEntry {
 		out = append(out, ServiceEntry{
 			Name:        name,
 			Kind:        res.Kind,
+			Provider:    ProviderFromKind(res.Kind),
 			Visibility:  vis,
 			Namespace:   res.Attributes["namespace"],
 			GatewayAuth: resolveGatewayAuthLabel(vis, env, res.Attributes),
@@ -136,8 +139,8 @@ func ResolveServiceTargetURL(svc ServiceEntry, reqPath, gatewayAddr string) (*ur
 }
 
 // ResolveServiceAuth resolves Bearer JWT or protection bypass headers for calling or proxying svc.
-func (b *Backend) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, flagJWT string) ServiceAuth {
-	if jwt := firstNonEmpty(flagJWT, b.Env("OPENBASE_JWT_TOKEN")); jwt != "" {
+func (c *Client) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, flagJWT string) ServiceAuth {
+	if jwt := firstNonEmpty(flagJWT, c.Env("OPENBASE_JWT_TOKEN")); jwt != "" {
 		return ServiceAuth{
 			HeaderName:  "Authorization",
 			HeaderValue: "Bearer " + jwt,
@@ -145,7 +148,7 @@ func (b *Backend) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs,
 		}
 	}
 	header := DefaultBypassHeader
-	if envBypass := b.Env("OPENBASE_PROTECTION_BYPASS"); envBypass != "" {
+	if envBypass := c.Env("OPENBASE_PROTECTION_BYPASS"); envBypass != "" {
 		return ServiceAuth{HeaderName: header, HeaderValue: envBypass, Description: header}
 	}
 	if outputs != nil {
@@ -153,7 +156,7 @@ func (b *Backend) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs,
 			return ServiceAuth{HeaderName: header, HeaderValue: topSecret, Description: header}
 		}
 	}
-	cluster, err := b.Platform().Cluster(ctx, "", svc.ClusterID)
+	cluster, err := c.Platform().ClusterByID(ctx, svc.ClusterID)
 	if err != nil || cluster == nil {
 		return ServiceAuth{}
 	}
@@ -166,12 +169,12 @@ func (b *Backend) ResolveServiceAuth(ctx context.Context, outputs *StackOutputs,
 	return ServiceAuth{}
 }
 
-// DoServiceRequest executes an HTTP request against svc using Backend's injected HTTPClient and Logger.
-func (b *Backend) DoServiceRequest(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, opts ServiceRequestOptions) (*http.Response, error) {
+// DoServiceRequest executes an HTTP request against svc using Client's injected HTTPClient and Logger.
+func (c *Client) DoServiceRequest(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, opts ServiceRequestOptions) (*http.Response, error) {
 	if svc.Visibility == "private" {
 		return nil, fmt.Errorf("%w: %q is cluster-local; use proxy/port-forward instead", ErrPrivateServiceNoExternalURL, svc.Name)
 	}
-	gwAddr := firstNonEmpty(opts.GatewayAddr, b.Env("OPENBASE_GATEWAY_ADDR"))
+	gwAddr := firstNonEmpty(opts.GatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
 	targetURL, hostHeader, err := ResolveServiceTargetURL(svc, firstNonEmpty(opts.Path, "/"), gwAddr)
 	if err != nil {
 		return nil, err
@@ -187,7 +190,7 @@ func (b *Backend) DoServiceRequest(ctx context.Context, outputs *StackOutputs, s
 	}
 	req.Host = hostHeader
 	if !opts.Unauth {
-		auth := b.ResolveServiceAuth(ctx, outputs, svc, opts.JWT)
+		auth := c.ResolveServiceAuth(ctx, outputs, svc, opts.JWT)
 		if auth.HeaderName != "" && auth.HeaderValue != "" {
 			req.Header.Set(auth.HeaderName, auth.HeaderValue)
 		}
@@ -195,22 +198,22 @@ func (b *Backend) DoServiceRequest(ctx context.Context, outputs *StackOutputs, s
 	if err := applyCustomHeaders(req.Header, opts.Headers); err != nil {
 		return nil, err
 	}
-	if b.Logger != nil {
-		b.Logger.Debug("openbase.service.request", "service", svc.Name, "method", method, "url", targetURL.String(), "host", hostHeader, "unauth", opts.Unauth)
+	if c.Logger != nil {
+		c.Logger.Debug("openbase.service.request", "service", svc.Name, "method", method, "url", targetURL.String(), "host", hostHeader, "unauth", opts.Unauth)
 	}
-	client := b.BuildHTTPClient(gwAddr, !opts.Unauth, opts.Timeout)
+	client := c.BuildHTTPClient(gwAddr, !opts.Unauth, opts.Timeout)
 	return client.Do(req)
 }
 
 // NewServiceReverseProxy builds a ReverseProxy injecting Gateway auth headers and Host rewriting for svc.
-func (b *Backend) NewServiceReverseProxy(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, gatewayAddr, flagJWT string) (*httputil.ReverseProxy, string, ServiceAuth, error) {
-	gwAddr := firstNonEmpty(gatewayAddr, b.Env("OPENBASE_GATEWAY_ADDR"))
+func (c *Client) NewServiceReverseProxy(ctx context.Context, outputs *StackOutputs, svc ServiceEntry, gatewayAddr, flagJWT string) (*httputil.ReverseProxy, string, ServiceAuth, error) {
+	gwAddr := firstNonEmpty(gatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
 	targetURL, hostHeader, err := ResolveServiceTargetURL(svc, "/", gwAddr)
 	if err != nil {
 		return nil, "", ServiceAuth{}, err
 	}
-	auth := b.ResolveServiceAuth(ctx, outputs, svc, flagJWT)
-	client := b.BuildHTTPClient(gwAddr, false, 0)
+	auth := c.ResolveServiceAuth(ctx, outputs, svc, flagJWT)
+	client := c.BuildHTTPClient(gwAddr, false, 0)
 	proxy := &httputil.ReverseProxy{
 		Transport: client.Transport,
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -228,7 +231,7 @@ func (b *Backend) NewServiceReverseProxy(ctx context.Context, outputs *StackOutp
 
 func isServiceResource(res ManifestResource) bool {
 	switch res.Kind {
-	case "k8s-service", "gcp-cloud-run", "vercel-web-app":
+	case "k8s-service", "gcp-cloud-run", "vercel-webapp", "vercel-web-app", "synthetic-service":
 		return true
 	default:
 		_, hasVis := res.Attributes["visibility"]
