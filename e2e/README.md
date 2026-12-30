@@ -4,7 +4,10 @@ Top-level `e2e/` organizes OpenBase end-to-end suites by target: `e2e/components
 
 | File (`e2e/based`) | Target Name | Behavior |
 | --- | --- | --- |
-| `based_test.go` | `e2e:based`, `e2e:offline` | Black-box compiled `based` and `ob` CLI lifecycle (`projects ls --verbose`, secret-redacted `lookup` + invalid-env rejection, multi-provider `svc ls`, `--unauth` / bypass / `--jwt` `service curl`, local bypass-injecting `service proxy`, and `k8s kubeconfig --write`) with paired `commands.log` / `commands.pretty.log` artifacts under `e2e/outputs/based/TestBasedCLILifecycle/` |
+| `projects_test.go` | `projects` | Compiled `based --verbose projects ls` and `--json` over real GCS (live) or `file://` (offline) state with structured `osx.exec.*` slog log assertions |
+| `lookup_test.go` | `lookup` | Compiled `ob lookup` secret redaction (`<redacted>`), `--show-secrets`, `--attr`, multi-cluster ambiguity, `ErrInvalidEnvironment` (`--env staging`), and repo `Pulumi.yaml` inference |
+| `service_test.go` | `service` | Multi-provider `ob svc ls`, `--unauth` / bypass / `--jwt` `service curl`, local `service proxy`, plus live `gcp.CloudRunService` deploy, HTTPS `curl`, `proxy`, and destroy in `cloudvoyant-openbase` |
+| `k8s_test.go` | `k8s` | Platform `based k8s kubeconfig` (`--write` `0600`), non-k8s platform error handling, plus live `based k8s status` against a real GKE cluster in `cloudvoyant-openbase` |
 
 | File (`e2e/components`) | Target Name | Behavior |
 | --- | --- | --- |

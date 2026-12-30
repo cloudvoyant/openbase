@@ -85,11 +85,11 @@ exec mise run //e2e/components:e2e:cleanup
 description = "Run offline standalone consumer and based CLI E2E suites without cloud credentials"
 run = [
   "mise run //e2e/components:e2e:offline",
-  "mise run //e2e/based:e2e",
+  "mise run //e2e/based:e2e:offline",
 ]
 
 [tasks."e2e:based"]
-description = "Run compiled based/ob CLI E2E suite"
+description = "Run compiled based/ob CLI E2E suites (supports projects|lookup|service|k8s, --offline, --keep)"
 run = "mise run //e2e/based:e2e"
 
 [tasks."e2e:components"]
@@ -117,8 +117,11 @@ description = "Run live full-stack Vercel+Neon+Kinde and GCP+Neon+Kinde app E2E 
 run = "mise run //e2e/components:e2e:apps"
 
 [tasks."e2e:live"]
-description = "Run all live cloud E2E suites across GCP, Neon, Kinde, Vercel, and Links"
-run = "mise run //e2e/components:e2e:live"
+description = "Run all live cloud E2E suites across components and based CLI"
+run = [
+  "mise run //e2e/components:e2e:live",
+  "mise run //e2e/based:e2e:live",
+]
 
 [tasks.generate]
 description = "Generate bridged Pulumi Go SDKs for Neon and Kinde"
