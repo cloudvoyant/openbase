@@ -26,7 +26,9 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | --- | --- | --- | --- |
 | `Org` | `string` | No | Organization slug used in naming and labels. |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Target GCP project ID (falls back to Pulumi `gcp:project` config). |
-| `GCPProjectNumber` | `string` | No | Numeric GCP project number (auto-resolved when omitted). |
+| `GCPProjectNumber` | `string` | No | *Deprecated (`DIFF-453`):* Omit to auto-resolve from `GCPProject` via `organizations.LookupProjectOutput`. |
+| `OrgID` | `string` | No | Numeric GCP organization ID (e.g., `"835144495"`) inherited by managed per-product `gcp.Project` stacks. |
+| `Billing` | `*BillingConfig` | No | Optional GCP Cloud Billing account ID (`AccountID`) and protected BigQuery billing export dataset config (`ExportDatasetID`, `ExportLocation` default `"US"`, `ImportExportDatasetID`). |
 | `Location` | `string` | No | Default GCP region (for example `"us-central1"`). |
 | `PoolSuffix` | `string` | No | Optional suffix appended to the Workload Identity Pool ID. |
 | `Links` | `[]core.OIDCProviderSource` | No | External OIDC issuers (such as `vercel.Account` or `core.GitHubActionsOIDC`) registered on the WIF pool. |
@@ -44,6 +46,11 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | --- | --- | --- |
 | `GCPProject` | `pulumi.StringOutput` | Resolved GCP project ID. |
 | `GCPProjectNumber` | `pulumi.StringOutput` | Resolved GCP project number. |
+| `OrgID` | `pulumi.StringOutput` | Normalized GCP organization ID exported to `openbaseManifest` and `AccountRef`. |
+| `BillingAccount` | `pulumi.StringOutput` | Normalized GCP billing account ID exported to `openbaseManifest` and `AccountRef`. |
+| `BillingExportDataset` | `*bigquery.Dataset` | Protected BigQuery billing export dataset (`Account` only; `nil` when omitted). |
+| `BillingExportDatasetID` | `pulumi.StringOutput` | BigQuery billing export dataset ID exported to `openbaseManifest` and `AccountRef`. |
+| `BillingExportSetupURL` | `pulumi.StringOutput` | 1-click Google Cloud Console billing export URL (`https://console.cloud.google.com/billing/<BillingAccount>/export`) because GCP has no API for enabling the billing export toggle itself. |
 | `BaseDomain` | `pulumi.StringOutput` | Normalized base domain. |
 | `Location` | `pulumi.StringOutput` | Default region. |
 | `WorkloadIdentityPoolName` | `pulumi.StringOutput` | Full WIF pool resource name. |
@@ -60,7 +67,7 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 func LookupProject(shared *core.ScopeRef, name string) *ProjectRef
 ```
 
-Provisions a repository's shared Docker Artifact Registry repository in `infra/shared`.
+Provisions a repository's shared Docker Artifact Registry repository in `infra/shared`, with opt-in dedicated per-product GCP project management (`organizations.Project` always guarded by `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`), API enablement (`projects.Service`), and `$0/mo` cross-project K8s container log routing (`logging.ProjectSink` + target `roles/logging.bucketWriter` IAM + host `logging.ProjectExclusion`).
 
 ### `ProjectArgs`
 
@@ -68,20 +75,28 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 | --- | --- | --- | --- |
 | `ProjectName` | `string` | No | Overrides `ctx.Project()` in canonical naming. |
 | `Repo` | `string` | No | Source repository slug for tags. |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
-| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
-| `Location` | `string` | No | Artifact Registry region override. |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)` (supplies default `GCPProject`, `OrgID`, `BillingAccount`, `BaseDomain`, and log source host project). |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override when `ManagedProject` is `nil`. |
+| `Location` | `string` | No | Artifact Registry region override (defaults to `"us-central1"`). |
 | `BaseDomain` | `string` | No | Base domain override inherited by environment services. |
 | `ImportRepositoryID` | `string` | No | Existing Artifact Registry repository ID to import. |
+| `ManagedProject` | `*ManagedProjectConfig` | No | Opts in to creating or adopting a dedicated `organizations.Project` guarded with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`. Supports `ProjectID`, `DisplayName`, `ImportProjectID`, `OrgID`, `FolderID`, `BillingAccount`, and `Services` (short or full API names; defaults to `storage`, `secretmanager`, `artifactregistry`, `logging`, `iam`). |
+| `ClusterLogs` | `*ClusterLogsConfig` | No | Enables a `$0/mo` host-project Cloud Logging sink filtering `resource.type="k8s_container" AND resource.labels.namespace_name=~"^<project>-"`, target `roles/logging.bucketWriter` IAM, and a matching host `logging.ProjectExclusion` (optional `SourceGCPProject` override defaults to `Account.GCPProject`). Fails with `ErrLogSourceProjectRequired` or `ErrLogTargetProjectRequired` if misconfigured. |
 | `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
 
-### `Project` Outputs
+### `Project` & `ProjectRef` Outputs
 
 | Field | Type | Description |
 | --- | --- | --- |
+| `GCPProject` | `pulumi.StringOutput` | Effective product GCP project ID (also exported on `ProjectRef` and `openbaseManifest`). |
+| `GCPProjectNumber` | `pulumi.StringOutput` | Numeric GCP project number from `ManagedProject` or inherited `Account` (also exported on `ProjectRef` and `openbaseManifest`). |
 | `RepositoryID` | `pulumi.StringOutput` | Artifact Registry repository ID. |
 | `RepositoryURL` | `pulumi.StringOutput` | Full Docker registry URL (`<location>-docker.pkg.dev/<project>/<repo>`). |
 | `BaseDomain` | `pulumi.StringOutput` | Propagated base domain. |
+| `LogSinkWriterIdentity` | `pulumi.StringOutput` | Cloud Logging sink writer service account identity (`Project` only; empty unless log routing is enabled). |
+| `ManagedProject` | `*organizations.Project` | Managed or imported product GCP project (`Project` only; `nil` when `ProjectArgs.ManagedProject` is `nil`). |
+| `EnabledServices` | `[]*projects.Service` | Enabled GCP API resources (`Project` only). |
+| `LogSink` / `LogSinkWriterIAM` / `LogExclusion` | `*logging.ProjectSink` / `*projects.IAMMember` / `*logging.ProjectExclusion` | Cross-project K8s log routing resources (`Project` only; `nil` unless log routing is enabled). |
 
 ---
 
@@ -97,8 +112,8 @@ Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResour
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)`. |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
+| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
 | `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
 | `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`). |
@@ -139,8 +154,9 @@ Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
-| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
+| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project while supporting cross-project GKE Workload Identity bindings via `Links` (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override (highest precedence over `Project` and `Account`). |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Branch` | `*core.BranchConfig` | No | Cross-environment branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
 | `Seed` | `*core.SeedConfig` | No | Temporary deprecated shim for `difflab-io` (use `Branch` and `Branch.Seed`; tracked in `DIFF-451`). |
@@ -199,7 +215,8 @@ func RenderVMStartupScript(sshUser string, idleMinutes int, extraScript string) 
 | `ProjectName` | `string` | No | Logical application/project name for resource naming and labels. |
 | `Repo` | `string` | No | Source repository identifier for labels. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)`. |
+| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
 | `Zone` | `string` | No | GCE zone (defaults to `"us-central1-a"`). |
 | `Network` / `Subnetwork` | `string` / `pulumi.StringPtrInput` | No | VPC network (defaults to `"default"`) and optional subnetwork. |

@@ -41,15 +41,21 @@ type BucketCORSRule struct {
 
 // BucketArgs configures a Google Cloud Storage Bucket component.
 type BucketArgs struct {
+	// ProjectName overrides the OpenBase logical application slug used in naming and labels (defaults to ctx.Project(); does not select a GCP project).
 	ProjectName string
 	Repo        string
 	Environment string
 	Kind        string
 	// Branch configures cross-environment data lineage and eager seeding bounds (defaults to preview-* <- dev; pass Disabled: true to always start empty).
-	Branch          *core.BranchConfig
-	Backup          *bool
-	Links           []core.Resource
-	Account         AccountInput
+	Branch *core.BranchConfig
+	Backup *bool
+	Links  []core.Resource
+	// Account optionally supplies a legacy fallback GCP project only when Project is nil.
+	//
+	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so product buckets target the product's own GCP project (tracked for removal in DIFF-453).
+	Account AccountInput
+	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so the bucket is provisioned in the product's dedicated Google Cloud project (never falling back to Account when set).
+	Project         ProjectInput
 	GCPProject      pulumi.StringPtrInput
 	BucketNamespace string
 	Location        string
@@ -135,12 +141,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	}
 	spec := *args
 	branchCfg := resolveBucketBranchConfig(ctx, spec)
-	if spec.Account != nil && spec.GCPProject == nil {
-		acc := spec.Account.gcpAccountValues()
-		if isOutputSet(acc.gcpProject) {
-			spec.GCPProject = nonEmptyStrPtrOutput(acc.gcpProject)
-		}
-	}
+	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 	res := &Bucket{}
 	meta, err := core.InitStateful(ctx, "openbase:gcp:Bucket", "gcp-bucket", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,

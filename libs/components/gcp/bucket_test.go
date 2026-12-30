@@ -15,7 +15,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
+func TestBucketUnit(t *testing.T) {
 	t.Run("given gcp.Bucket specs across persistent and preview tiers", func(t *testing.T) {
 		t.Run("when registering a prod Bucket, then it enables Protect, Backup, and forceDestroy=false", func(t *testing.T) {
 			// Arrange.
@@ -239,6 +239,87 @@ func TestBucketLifecycleAndBranchSeeding(t *testing.T) {
 
 			// Assert.
 			require.Error(t, err)
+		})
+	})
+	t.Run("given a gcp.Bucket targeting a dedicated per-product gcp.Project", func(t *testing.T) {
+		t.Run("when Project is passed from gcp.LookupProject, then the bucket targets the product GCP project and binds cross-project GKE Workload Identity", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+			projBindingCh := make(chan string, 1)
+			wifPrincipal := "principal://iam.googleapis.com/projects/486452932134/locations/global/workloadIdentityPools/devops-466002.svc.id.goog/subject/ns/difflab-io-dev/sa/web-sa"
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				projRef := &ProjectRef{
+					GCPProject:       pulumi.String("difflab-io").ToStringOutput(),
+					GCPProjectNumber: pulumi.String("850911899305").ToStringOutput(),
+				}
+				accRef := &AccountRef{
+					GCPProject: pulumi.String("devops-466002").ToStringOutput(),
+				}
+				bkt, err := NewBucket(ctx, "artifacts", &BucketArgs{
+					ProjectName:     "difflab-io",
+					Environment:     "dev",
+					Account:         accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
+					Project:         projRef,
+					BucketNamespace: "cv",
+				})
+				if err != nil {
+					return err
+				}
+				resolved, err := core.ResolveLinks(core.LinkGrantContext{
+					Ctx:          ctx,
+					ConsumerName: "difflab-io-dev-web",
+					Environment:  core.EnvDev,
+					Principals: map[string]pulumi.StringOutput{
+						"gcp": pulumi.String(wifPrincipal).ToStringOutput(),
+					},
+				}, []core.Resource{bkt})
+				if err != nil {
+					return err
+				}
+				resolved.Bindings.Env["GCP_PROJECT_ID"].ApplyT(func(v string) string { projBindingCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "difflab-io", <-projBindingCh)
+
+			bktRec, ok := mocks.findFirst("gcp:storage/bucket:Bucket")
+			require.True(t, ok)
+			require.Equal(t, "difflab-io", bktRec.inputs["project"].StringValue())
+
+			iamRec, ok := mocks.findFirst("gcp:storage/bucketIAMMember:BucketIAMMember")
+			require.True(t, ok)
+			require.Equal(t, "roles/storage.objectAdmin", iamRec.inputs["role"].StringValue())
+			require.Equal(t, wifPrincipal, iamRec.inputs["member"].StringValue())
+		})
+
+		t.Run("when Project has an empty gcpProject output at runtime even if Account is also provided, then NewBucket fails with ErrProjectGCPProjectRequired instead of falling back to the platform account", func(t *testing.T) {
+			// Arrange.
+			mocks := &bucketTestMocks{}
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				projRef := &ProjectRef{
+					GCPProject: pulumi.String("").ToStringOutput(),
+				}
+				accRef := &AccountRef{
+					GCPProject: pulumi.String("devops-466002").ToStringOutput(),
+				}
+				_, err := NewBucket(ctx, "artifacts", &BucketArgs{
+					ProjectName:     "difflab-io",
+					Environment:     "dev",
+					Account:         accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
+					Project:         projRef,
+					BucketNamespace: "cv",
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.ErrorIs(t, err, ErrProjectGCPProjectRequired)
 		})
 	})
 }

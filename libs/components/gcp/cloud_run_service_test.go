@@ -12,7 +12,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestCloudRunService(t *testing.T) {
+func TestCloudRunServiceUnit(t *testing.T) {
 	t.Run("given gcp.CloudRunService specs", func(t *testing.T) {
 		t.Run("when deploying a public service on a long preview branch, then SA and service names stay bounded and secrets mount via Secret Manager", func(t *testing.T) {
 			// Arrange.
@@ -235,6 +235,32 @@ func TestCloudRunService(t *testing.T) {
 					t.Fatalf("expected auto-wired LinkBindings in CloudRun env, got %+v", envVals)
 				}
 			})
+		})
+
+		t.Run("when Project is passed alongside Account, then CloudRunService targets the product GCP project instead of the platform account", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				projRef := &gcp.ProjectRef{GCPProject: pulumi.String("difflab-io").ToStringOutput()}
+				accRef := &gcp.AccountRef{GCPProject: pulumi.String("devops-466002").ToStringOutput()}
+				_, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
+					ProjectName: "difflab-io",
+					Environment: "dev",
+					Account:     accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
+					Project:     projRef,
+					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			requireGCPNoErr(t, err)
+			svcRec, ok := mocks.findFirst("gcp:cloudrunv2/service:Service")
+			if !ok || svcRec.inputs["project"].StringValue() != "difflab-io" {
+				t.Fatalf("CloudRunService project = %+v, want difflab-io", svcRec.inputs["project"])
+			}
 		})
 	})
 }
