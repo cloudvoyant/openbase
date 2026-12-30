@@ -8,6 +8,7 @@ import (
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/bigquery"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/iam"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/kms"
+	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/organizations"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/projects"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -27,21 +28,30 @@ type AccountInput interface {
 	gcpAccountValues() gcpAccountData
 }
 
-// AccountArgs configures account-level GCP prerequisites (APIs, Workload Identity Pool, linked OIDC issuers, KMS, and wildcard Load Balancer).
+// BillingConfig configures GCP Cloud Billing linkage and optional BigQuery billing export dataset management on gcp.Account.
+type BillingConfig struct {
+	// AccountID is the GCP billing account ID (e.g. "012DEE-8FDFF0-2C02F1") inherited by managed per-product gcp.Project stacks.
+	AccountID string
+	// ExportDatasetID optionally creates or adopts a protected BigQuery dataset (e.g. "billing_export") for Cloud Billing and GKE Cost Allocation export.
+	ExportDatasetID string
+	// ExportLocation optionally sets the BigQuery dataset location for ExportDatasetID (defaults to "US").
+	ExportLocation string
+	// ImportExportDatasetID optionally adopts an existing BigQuery dataset (e.g. "devops-466002:billing_export" or "projects/devops-466002/datasets/billing_export") via pulumi.Import.
+	ImportExportDatasetID string
+}
+
+// AccountArgs configures account-level GCP prerequisites (APIs, Workload Identity Pool, linked OIDC issuers, KMS, optional billing export, and wildcard Load Balancer).
 type AccountArgs struct {
-	Org              string
-	GCPProject       pulumi.StringPtrInput
+	Org        string
+	GCPProject pulumi.StringPtrInput
+	// GCPProjectNumber is the numeric GCP project number override.
+	//
+	// Deprecated: Omit GCPProjectNumber; NewAccount auto-resolves it from GCPProject via organizations.LookupProjectOutput (tracked for removal in DIFF-453).
 	GCPProjectNumber string
 	// OrgID optionally sets the numeric GCP organization ID (e.g. "835144495") inherited by managed per-product gcp.Project stacks.
 	OrgID string
-	// BillingAccount optionally sets the GCP billing account ID (e.g. "012DEE-8FDFF0-2C02F1") inherited by managed per-product gcp.Project stacks.
-	BillingAccount string
-	// BillingExportDatasetID optionally creates or adopts a protected BigQuery dataset (e.g. "billing_export") for Cloud Billing and GKE Cost Allocation export.
-	BillingExportDatasetID string
-	// BillingExportLocation optionally sets the BigQuery dataset location for BillingExportDatasetID (defaults to "US").
-	BillingExportLocation string
-	// ImportBillingExportDatasetID optionally adopts an existing BigQuery dataset (e.g. "devops-466002:billing_export" or "projects/devops-466002/datasets/billing_export") via pulumi.Import.
-	ImportBillingExportDatasetID string
+	// Billing optionally configures GCP billing account inheritance and a protected BigQuery Cloud Billing export dataset.
+	Billing                      *BillingConfig
 	Location                     string
 	PoolSuffix                   string
 	Links                        []core.OIDCProviderSource
@@ -115,9 +125,9 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		OIDCProviders:          map[string]*iam.WorkloadIdentityPoolProvider{},
 		OIDCProviderNames:      map[string]pulumi.StringOutput{},
 		GCPProject:             ptrInputToStringOutput(args.GCPProject),
-		GCPProjectNumber:       pulumi.String(args.GCPProjectNumber).ToStringOutput(),
+		GCPProjectNumber:       resolveAccountProjectNumber(ctx, *args),
 		OrgID:                  pulumi.String(strings.TrimSpace(args.OrgID)).ToStringOutput(),
-		BillingAccount:         pulumi.String(strings.TrimSpace(args.BillingAccount)).ToStringOutput(),
+		BillingAccount:         pulumi.String(accountBillingID(*args)).ToStringOutput(),
 		BillingExportDatasetID: pulumi.String("").ToStringOutput(),
 		BillingExportSetupURL:  pulumi.String("").ToStringOutput(),
 	}
@@ -332,8 +342,30 @@ func resolveAccountServicesList(spec AccountArgs) []string {
 	return list
 }
 
+func resolveAccountProjectNumber(ctx *pulumi.Context, spec AccountArgs) pulumi.StringOutput {
+	if num := strings.TrimSpace(spec.GCPProjectNumber); num != "" { //nolint:staticcheck // Temporary compatibility shim (DIFF-453).
+		return pulumi.String(num).ToStringOutput()
+	}
+	if spec.GCPProject == nil {
+		return pulumi.String("").ToStringOutput()
+	}
+	return organizations.LookupProjectOutput(ctx, organizations.LookupProjectOutputArgs{
+		ProjectId: spec.GCPProject,
+	}).Number()
+}
+
+func accountBillingID(spec AccountArgs) string {
+	if spec.Billing == nil {
+		return ""
+	}
+	return strings.TrimSpace(spec.Billing.AccountID)
+}
+
 func hasBillingExportDataset(spec AccountArgs) bool {
-	return strings.TrimSpace(spec.BillingExportDatasetID) != "" || strings.TrimSpace(spec.ImportBillingExportDatasetID) != ""
+	if spec.Billing == nil {
+		return false
+	}
+	return strings.TrimSpace(spec.Billing.ExportDatasetID) != "" || strings.TrimSpace(spec.Billing.ImportExportDatasetID) != ""
 }
 
 func containsService(list []string, target string) bool {
@@ -473,8 +505,8 @@ func createOptionalBillingExportDataset(
 	if !hasBillingExportDataset(spec) {
 		return nil
 	}
-	importID, inferredID := normalizeBillingExportImportID(spec.ImportBillingExportDatasetID)
-	datasetID := strings.TrimSpace(spec.BillingExportDatasetID)
+	importID, inferredID := normalizeBillingExportImportID(spec.Billing.ImportExportDatasetID)
+	datasetID := strings.TrimSpace(spec.Billing.ExportDatasetID)
 	if datasetID == "" {
 		datasetID = inferredID
 	}
@@ -490,7 +522,7 @@ func createOptionalBillingExportDataset(
 	ds, err := bigquery.NewDataset(ctx, name+"-billing-export", &bigquery.DatasetArgs{
 		Project:      spec.GCPProject,
 		DatasetId:    pulumi.String(datasetID),
-		Location:     pulumi.String(defaultStr(strings.TrimSpace(spec.BillingExportLocation), "US")),
+		Location:     pulumi.String(defaultStr(strings.TrimSpace(spec.Billing.ExportLocation), "US")),
 		FriendlyName: pulumi.String(fmt.Sprintf("%s Cloud Billing Export", orgScope)),
 		Description:  pulumi.String("OpenBase managed BigQuery dataset for Google Cloud Billing and GKE Cost Allocation export"),
 		Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
@@ -500,7 +532,7 @@ func createOptionalBillingExportDataset(
 	}
 	res.BillingExportDataset = ds
 	res.BillingExportDatasetID = ds.DatasetId
-	if billingAcc := strings.TrimSpace(spec.BillingAccount); billingAcc != "" {
+	if billingAcc := accountBillingID(spec); billingAcc != "" {
 		res.BillingExportSetupURL = pulumi.String(fmt.Sprintf("https://console.cloud.google.com/billing/%s/export", billingAcc)).ToStringOutput()
 	}
 	return nil
@@ -592,19 +624,19 @@ func collectGCPAccountExports(spec AccountArgs, res *Account) map[string]pulumi.
 	}
 	if spec.GCPProject != nil {
 		exports["gcpProject"] = spec.GCPProject
-	}
-	if spec.GCPProjectNumber != "" {
-		exports["gcpProjectNumber"] = pulumi.String(spec.GCPProjectNumber)
+		exports["gcpProjectNumber"] = res.GCPProjectNumber
+	} else if spec.GCPProjectNumber != "" { //nolint:staticcheck // Temporary compatibility shim (DIFF-453).
+		exports["gcpProjectNumber"] = res.GCPProjectNumber
 	}
 	if strings.TrimSpace(spec.OrgID) != "" {
 		exports["orgId"] = res.OrgID
 	}
-	if strings.TrimSpace(spec.BillingAccount) != "" {
+	if accountBillingID(spec) != "" {
 		exports["billingAccount"] = res.BillingAccount
 	}
 	if res.BillingExportDataset != nil {
 		exports["billingExportDatasetId"] = res.BillingExportDatasetID
-		if strings.TrimSpace(spec.BillingAccount) != "" {
+		if accountBillingID(spec) != "" {
 			exports["billingExportSetupUrl"] = res.BillingExportSetupURL
 		}
 	}
@@ -618,7 +650,7 @@ func collectGCPAccountExports(spec AccountArgs, res *Account) map[string]pulumi.
 
 func registerAccountOutputs(ctx *pulumi.Context, spec AccountArgs, res *Account) error {
 	outs := pulumi.Map{
-		"gcpProjectNumber":         pulumi.String(spec.GCPProjectNumber),
+		"gcpProjectNumber":         res.GCPProjectNumber,
 		"orgId":                    res.OrgID,
 		"billingAccount":           res.BillingAccount,
 		"billingExportDatasetId":   res.BillingExportDatasetID,

@@ -12,7 +12,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestCloudRunService(t *testing.T) {
+func TestCloudRunServiceUnit(t *testing.T) {
 	t.Run("given gcp.CloudRunService specs", func(t *testing.T) {
 		t.Run("when deploying a public service on a long preview branch, then SA and service names stay bounded and secrets mount via Secret Manager", func(t *testing.T) {
 			// Arrange.
@@ -248,7 +248,7 @@ func TestCloudRunService(t *testing.T) {
 				_, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
 					ProjectName: "difflab-io",
 					Environment: "dev",
-					Account:     accRef,
+					Account:     accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
 					Project:     projRef,
 					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
 				})

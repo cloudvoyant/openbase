@@ -23,7 +23,7 @@ var (
 	_ ProjectInput           = (*ProjectRef)(nil)
 
 	// ErrLogSourceProjectRequired reports missing host GCP project when cross-project K8s log routing is enabled.
-	ErrLogSourceProjectRequired = errors.New("gcp: log source GCP project is required when RouteClusterLogsFromAccount is enabled")
+	ErrLogSourceProjectRequired = errors.New("gcp: log source GCP project is required when ClusterLogs is enabled")
 	// ErrLogTargetProjectRequired reports routing cluster logs from Account without a dedicated product GCP project.
 	ErrLogTargetProjectRequired = errors.New("gcp: dedicated product GCP project is required when routing cluster logs from Account")
 	// ErrProjectGCPProjectRequired reports a gcp.Project handle whose gcpProject output is empty, preventing silent fallback into the platform account's GCP project.
@@ -35,15 +35,39 @@ type ProjectInput interface {
 	gcpProjectValues() gcpProjectData
 }
 
-// ProjectArgs configures an application's shared GCP resources in infra/shared, including Artifact Registry, optional per-product GCP project management, API enablement, and cross-project K8s log routing.
+// ManagedProjectConfig configures opt-in creation or adoption of a dedicated per-product GCP project (organizations.Project) always guarded with Protect(true) and RetainOnDelete(true).
+type ManagedProjectConfig struct {
+	// ProjectID overrides the GCP project ID created or adopted (defaults to ImportProjectID or bounded ProjectName).
+	ProjectID string
+	// DisplayName overrides the human-readable GCP project display name (defaults to ProjectName; useful when adopting an existing project whose GCP display name differs from ProjectName).
+	DisplayName string
+	// ImportProjectID adopts an existing GCP project (such as "difflab-io") into Pulumi state via pulumi.Import.
+	ImportProjectID string
+	// OrgID overrides the GCP organization ID inherited from Account when creating a managed GCP project (ignored when FolderID is set).
+	OrgID string
+	// FolderID places a managed GCP project under a GCP folder instead of an organization root (takes precedence over inherited Account.OrgID).
+	FolderID string
+	// BillingAccount overrides the GCP billing account ID inherited from Account when creating a managed GCP project.
+	BillingAccount string
+	// Services lists GCP APIs to enable on the product project via projects.Service (short names like "storage" or full "*.googleapis.com" names; defaults to storage, secretmanager, artifactregistry, logging, iam).
+	Services []string
+}
+
+// ClusterLogsConfig configures $0/mo cross-project Cloud Logging routing from a shared K8s cluster host GCP project into this product's GCP project.
+type ClusterLogsConfig struct {
+	// SourceGCPProject optionally overrides the host cluster GCP project ID where the Cloud Logging sink and exclusion filter are created (defaults to Account.GCPProject).
+	SourceGCPProject pulumi.StringPtrInput
+}
+
+// ProjectArgs configures an application's shared GCP resources in infra/shared, including Artifact Registry, optional per-product GCP project management, and cross-project K8s log routing.
 type ProjectArgs struct {
 	// ProjectName overrides ctx.Project() in canonical naming and labels.
 	ProjectName string
 	// Repo optionally sets the source repository slug for OpenBase labels.
 	Repo string
-	// Account links the platform gcp.Account (inheriting GCPProject, OrgID, BillingAccount, and BaseDomain).
+	// Account links the platform gcp.Account (inheriting OrgID, BillingAccount, BaseDomain, and default ClusterLogs host project).
 	Account AccountInput
-	// GCPProject explicitly targets a GCP project ID when not managing a project via ManageGCPProject.
+	// GCPProject explicitly targets a GCP project ID when not using ManagedProject.
 	GCPProject pulumi.StringPtrInput
 	// Location sets the Artifact Registry region (defaults to "us-central1").
 	Location string
@@ -51,26 +75,10 @@ type ProjectArgs struct {
 	BaseDomain string
 	// ImportRepositoryID imports an existing Artifact Registry repository instead of creating a new one.
 	ImportRepositoryID string
-	// ManageGCPProject opts in to provisioning or adopting a dedicated per-product GCP project (organizations.Project) always guarded with Protect(true) and RetainOnDelete(true).
-	ManageGCPProject bool
-	// ImportProjectID adopts an existing GCP project (such as "difflab-io") into Pulumi state via pulumi.Import; implicitly enables ManageGCPProject.
-	ImportProjectID string
-	// ProjectID overrides the GCP project ID created or adopted when ManageGCPProject is enabled (defaults to ImportProjectID or bounded ProjectName).
-	ProjectID string
-	// ProjectDisplayName overrides the human-readable GCP project display name (defaults to ProjectName; useful when adopting an existing project via ImportProjectID whose GCP display name differs from ProjectName).
-	ProjectDisplayName string
-	// OrgID overrides the GCP organization ID inherited from Account when creating a managed GCP project.
-	OrgID string
-	// FolderID places a managed GCP project under a GCP folder instead of an organization root (takes precedence over inherited Account.OrgID).
-	FolderID string
-	// BillingAccount overrides the GCP billing account ID inherited from Account when creating a managed GCP project.
-	BillingAccount string
-	// Services lists GCP APIs to enable on the product project via projects.Service (short names like "storage" or full "*.googleapis.com" names; defaults to storage, secretmanager, artifactregistry, logging, iam when managing a GCP project).
-	Services []string
-	// RouteClusterLogsFromAccount creates a host-project Cloud Logging sink, target roles/logging.bucketWriter IAM binding, and host exclusion filter routing <project>-* K8s container logs into this product's GCP project at $0/mo.
-	RouteClusterLogsFromAccount bool
-	// LogSourceGCPProject optionally overrides the host cluster GCP project ID where the Cloud Logging sink and exclusion filter are created (defaults to Account.GCPProject).
-	LogSourceGCPProject pulumi.StringPtrInput
+	// ManagedProject opts in to provisioning or adopting a dedicated per-product GCP project (organizations.Project) guarded with Protect(true) and RetainOnDelete(true).
+	ManagedProject *ManagedProjectConfig
+	// ClusterLogs enables a host-project Cloud Logging sink, target roles/logging.bucketWriter IAM binding, and host exclusion filter routing <project>-* K8s container logs into this product's GCP project at $0/mo.
+	ClusterLogs *ClusterLogsConfig
 	// ExtraLabels merges additional GCP resource labels onto managed resources.
 	ExtraLabels map[string]string
 }
@@ -80,17 +88,17 @@ type Project struct {
 	pulumi.ResourceState
 	core.StatelessMeta
 
-	// ManagedProject is the opt-in dedicated GCP organizations.Project (nil when ManageGCPProject is false and ImportProjectID is empty).
+	// ManagedProject is the opt-in dedicated GCP organizations.Project (nil when ProjectArgs.ManagedProject is nil).
 	ManagedProject *organizations.Project
 	// EnabledServices lists GCP APIs enabled on the product project via projects.Service.
 	EnabledServices []*projects.Service
 	// Repository is the application's shared Docker Artifact Registry repository.
 	Repository *artifactregistry.Repository
-	// LogSink is the host-project Cloud Logging sink routing <project>-* K8s container logs into this product project (nil unless log routing is enabled).
+	// LogSink is the host-project Cloud Logging sink routing <project>-* K8s container logs into this product project (nil unless ClusterLogs is set).
 	LogSink *logging.ProjectSink
-	// LogSinkWriterIAM grants roles/logging.bucketWriter to the sink's unique writer identity on the product project (nil unless log routing is enabled).
+	// LogSinkWriterIAM grants roles/logging.bucketWriter to the sink's unique writer identity on the product project (nil unless cross-project ClusterLogs is set).
 	LogSinkWriterIAM *projects.IAMMember
-	// LogExclusion excludes routed <project>-* K8s container logs from the host project's _Default bucket to prevent double billing (nil unless log routing is enabled).
+	// LogExclusion excludes routed <project>-* K8s container logs from the host project's _Default bucket to prevent double billing (nil unless ClusterLogs is set).
 	LogExclusion *logging.ProjectExclusion
 	// GCPProject is the effective GCP project ID for this application's resources.
 	GCPProject pulumi.StringOutput
@@ -102,7 +110,7 @@ type Project struct {
 	RepositoryID pulumi.StringOutput
 	// RepositoryURL is the full Docker registry URL (<location>-docker.pkg.dev/<project>/<repo>).
 	RepositoryURL pulumi.StringOutput
-	// LogSinkWriterIdentity is the GCP Cloud Logging sink writer identity (empty unless log routing is enabled).
+	// LogSinkWriterIdentity is the GCP Cloud Logging sink writer identity (empty unless ClusterLogs is set).
 	LogSinkWriterIdentity pulumi.StringOutput
 }
 
@@ -218,12 +226,11 @@ func provisionGCPProject(ctx *pulumi.Context, name string, meta core.ResourceMet
 	acc := resolveProjectAccountInputs(spec)
 	res.BaseDomain = acc.baseDomain
 
-	manageProject := shouldManageGCPProject(spec)
-	gcpProj, projNumber, deps, err := resolveOrCreateManagedProject(ctx, name, meta, spec, acc, manageProject, res)
+	gcpProj, projNumber, deps, err := resolveOrCreateManagedProject(ctx, name, meta, spec, acc, res)
 	if err != nil {
 		return err
 	}
-	svcList := resolveManagedProjectServices(spec, manageProject)
+	svcList := resolveManagedProjectServices(spec.ManagedProject)
 	svcs, err := enableProductProjectServices(ctx, name, gcpProj, svcList, deps, res)
 	if err != nil {
 		return err
@@ -243,11 +250,7 @@ func provisionGCPProject(ctx *pulumi.Context, name string, meta core.ResourceMet
 	res.GCPProject = resolveEffectiveProjectIDOutput(gcpProj, res.ManagedProject, repo)
 	res.GCPProjectNumber = projNumber
 
-	return provisionOptionalClusterLogRouting(ctx, name, meta, spec, acc, manageProject, deps, res)
-}
-
-func shouldManageGCPProject(spec ProjectArgs) bool {
-	return spec.ManageGCPProject || strings.TrimSpace(spec.ImportProjectID) != ""
+	return provisionOptionalClusterLogRouting(ctx, name, meta, spec, acc, deps, res)
 }
 
 func resolveOrCreateManagedProject(
@@ -256,31 +259,32 @@ func resolveOrCreateManagedProject(
 	meta core.ResourceMeta,
 	spec ProjectArgs,
 	acc resolvedProjectAccount,
-	manageProject bool,
 	res *Project,
 ) (pulumi.StringPtrInput, pulumi.StringOutput, []pulumi.Resource, error) {
 	deps := append([]pulumi.Resource(nil), acc.deps...)
-	if !manageProject {
+	if spec.ManagedProject == nil {
 		gcpProj := spec.GCPProject
 		projNum := pulumi.String("").ToStringOutput()
 		if gcpProj == nil {
+			// Legacy compatibility fallback for unmigrated infra/shared stacks (tracked for removal in DIFF-453).
 			gcpProj = acc.accountProject
-			if isOutputSet(acc.gcpProjectNumber) {
+			if pulumix.IsSet(acc.gcpProjectNumber) {
 				projNum = acc.gcpProjectNumber
 			}
 		}
 		return gcpProj, projNum, deps, nil
 	}
 
-	importID := normalizeImportProjectID(spec.ImportProjectID)
-	projectID := resolveManagedProjectID(meta, spec, importID)
-	displayName := defaultStr(strings.TrimSpace(spec.ProjectDisplayName), meta.Project)
+	cfg := *spec.ManagedProject
+	importID := normalizeImportProjectID(cfg.ImportProjectID)
+	projectID := resolveManagedProjectID(meta, cfg, importID)
+	displayName := defaultStr(strings.TrimSpace(cfg.DisplayName), meta.Project)
 	projArgs := &organizations.ProjectArgs{
 		Name:           pulumi.String(displayName),
 		ProjectId:      pulumi.String(projectID),
-		OrgId:          resolveManagedProjectOrgID(spec, acc),
-		FolderId:       optionalTrimmedStringPtr(spec.FolderID),
-		BillingAccount: resolveManagedProjectBillingAccount(spec, acc),
+		OrgId:          resolveManagedProjectOrgID(cfg, acc),
+		FolderId:       optionalTrimmedStringPtr(cfg.FolderID),
+		BillingAccount: resolveManagedProjectBillingAccount(cfg, acc),
 		Labels:         resolveManagedProjectLabels(meta, spec, importID),
 	}
 	projOpts := []pulumi.ResourceOption{
@@ -308,8 +312,8 @@ func normalizeImportProjectID(raw string) string {
 	return strings.TrimPrefix(trimmed, "projects/")
 }
 
-func resolveManagedProjectID(meta core.ResourceMeta, spec ProjectArgs, importID string) string {
-	if id := strings.TrimSpace(spec.ProjectID); id != "" {
+func resolveManagedProjectID(meta core.ResourceMeta, cfg ManagedProjectConfig, importID string) string {
+	if id := strings.TrimSpace(cfg.ProjectID); id != "" {
 		return id
 	}
 	if importID != "" {
@@ -318,24 +322,24 @@ func resolveManagedProjectID(meta core.ResourceMeta, spec ProjectArgs, importID 
 	return core.BoundedName(meta.Project, 30)
 }
 
-func resolveManagedProjectOrgID(spec ProjectArgs, acc resolvedProjectAccount) pulumi.StringPtrInput {
-	if strings.TrimSpace(spec.FolderID) != "" {
+func resolveManagedProjectOrgID(cfg ManagedProjectConfig, acc resolvedProjectAccount) pulumi.StringPtrInput {
+	if strings.TrimSpace(cfg.FolderID) != "" {
 		return nil
 	}
-	if id := strings.TrimSpace(spec.OrgID); id != "" {
+	if id := strings.TrimSpace(cfg.OrgID); id != "" {
 		return pulumi.String(id)
 	}
-	if isOutputSet(acc.orgID) {
+	if pulumix.IsSet(acc.orgID) {
 		return nonEmptyStrPtrOutput(acc.orgID)
 	}
 	return nil
 }
 
-func resolveManagedProjectBillingAccount(spec ProjectArgs, acc resolvedProjectAccount) pulumi.StringPtrInput {
-	if id := strings.TrimSpace(spec.BillingAccount); id != "" {
+func resolveManagedProjectBillingAccount(cfg ManagedProjectConfig, acc resolvedProjectAccount) pulumi.StringPtrInput {
+	if id := strings.TrimSpace(cfg.BillingAccount); id != "" {
 		return pulumi.String(id)
 	}
-	if isOutputSet(acc.billingAccount) {
+	if pulumix.IsSet(acc.billingAccount) {
 		return nonEmptyStrPtrOutput(acc.billingAccount)
 	}
 	return nil
@@ -355,14 +359,14 @@ func resolveManagedProjectLabels(meta core.ResourceMeta, spec ProjectArgs, impor
 	return core.GCPLabels(meta, spec.ExtraLabels)
 }
 
-func resolveManagedProjectServices(spec ProjectArgs, manageProject bool) []string {
-	if len(spec.Services) > 0 {
-		return spec.Services
+func resolveManagedProjectServices(cfg *ManagedProjectConfig) []string {
+	if cfg == nil {
+		return nil
 	}
-	if manageProject {
-		return defaultManagedProjectServices
+	if len(cfg.Services) > 0 {
+		return cfg.Services
 	}
-	return nil
+	return defaultManagedProjectServices
 }
 
 func enableProductProjectServices(
@@ -447,14 +451,13 @@ func provisionOptionalClusterLogRouting(
 	meta core.ResourceMeta,
 	spec ProjectArgs,
 	acc resolvedProjectAccount,
-	manageProject bool,
 	deps []pulumi.Resource,
 	res *Project,
 ) error {
-	if !spec.RouteClusterLogsFromAccount && spec.LogSourceGCPProject == nil {
+	if spec.ClusterLogs == nil {
 		return nil
 	}
-	sourceProj, err := resolveLogSourceProject(spec, acc, manageProject)
+	sourceProj, err := resolveLogSourceProject(spec, acc)
 	if err != nil {
 		return err
 	}
@@ -473,7 +476,7 @@ func provisionOptionalClusterLogRouting(
 		return err
 	}
 	exclDeps := []pulumi.Resource{sink}
-	if !isKnownSameProjectLogTarget(meta, spec, manageProject) {
+	if !isKnownSameProjectLogTarget(meta, spec) {
 		writerIAM, err := projects.NewIAMMember(ctx, name+"-cluster-logs-writer", &projects.IAMMemberArgs{
 			Project: res.GCPProject,
 			Role:    pulumi.String("roles/logging.bucketWriter"),
@@ -500,15 +503,18 @@ func provisionOptionalClusterLogRouting(
 	return nil
 }
 
-// isKnownSameProjectLogTarget returns true when LogSourceGCPProject is explicitly the same concrete GCP project ID as the target project.
+// isKnownSameProjectLogTarget returns true when ClusterLogs.SourceGCPProject is explicitly the same concrete GCP project ID as the target project.
 // Google Cloud Logging omits writerIdentity for same-project _Default bucket sinks, so skipping the redundant IAM binding avoids invalid empty-member errors in single-project sandboxes.
-func isKnownSameProjectLogTarget(meta core.ResourceMeta, spec ProjectArgs, manageProject bool) bool {
-	src, ok := staticStringPtrValue(spec.LogSourceGCPProject)
+func isKnownSameProjectLogTarget(meta core.ResourceMeta, spec ProjectArgs) bool {
+	if spec.ClusterLogs == nil {
+		return false
+	}
+	src, ok := staticStringPtrValue(spec.ClusterLogs.SourceGCPProject)
 	if !ok || src == "" {
 		return false
 	}
-	if manageProject {
-		target := resolveManagedProjectID(meta, spec, normalizeImportProjectID(spec.ImportProjectID))
+	if spec.ManagedProject != nil {
+		target := resolveManagedProjectID(meta, *spec.ManagedProject, normalizeImportProjectID(spec.ManagedProject.ImportProjectID))
 		return src == target
 	}
 	target, ok := staticStringPtrValue(spec.GCPProject)
@@ -529,14 +535,14 @@ func staticStringPtrValue(in pulumi.StringPtrInput) (string, bool) {
 	}
 }
 
-func resolveLogSourceProject(spec ProjectArgs, acc resolvedProjectAccount, manageProject bool) (pulumi.StringPtrInput, error) {
-	if spec.LogSourceGCPProject != nil {
-		return spec.LogSourceGCPProject, nil
+func resolveLogSourceProject(spec ProjectArgs, acc resolvedProjectAccount) (pulumi.StringPtrInput, error) {
+	if spec.ClusterLogs.SourceGCPProject != nil {
+		return spec.ClusterLogs.SourceGCPProject, nil
 	}
 	if acc.accountProject == nil {
 		return nil, ErrLogSourceProjectRequired
 	}
-	if !manageProject && spec.GCPProject == nil {
+	if spec.ManagedProject == nil && spec.GCPProject == nil {
 		return nil, ErrLogTargetProjectRequired
 	}
 	return acc.accountProject, nil
@@ -555,13 +561,13 @@ func resolveProjectAccountInputs(spec ProjectArgs) resolvedProjectAccount {
 			out.deps = append(out.deps, svc)
 		}
 	}
-	if isOutputSet(acc.gcpProject) {
+	if pulumix.IsSet(acc.gcpProject) {
 		out.accountProject = nonEmptyStrPtrOutput(acc.gcpProject)
 	}
 	out.gcpProjectNumber = acc.gcpProjectNumber
 	out.orgID = acc.orgID
 	out.billingAccount = acc.billingAccount
-	if core.NormalizeDomain(spec.BaseDomain) == "" && isOutputSet(acc.baseDomain) {
+	if core.NormalizeDomain(spec.BaseDomain) == "" && pulumix.IsSet(acc.baseDomain) {
 		out.baseDomain = acc.baseDomain
 	}
 	return out
@@ -581,7 +587,7 @@ func buildGCPProjectLink(meta core.ResourceMeta, spec ProjectArgs, res *Project)
 		"repositoryUrl": res.RepositoryURL,
 		"gcpProject":    res.GCPProject,
 	}
-	if shouldManageGCPProject(spec) || res.ManagedProject != nil {
+	if spec.ManagedProject != nil || res.ManagedProject != nil {
 		exports["gcpProjectNumber"] = res.GCPProjectNumber
 	}
 	if res.LogSink != nil {

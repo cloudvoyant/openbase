@@ -50,14 +50,18 @@ type ProbeConfig struct {
 
 // CloudRunServiceArgs configures a Google Cloud Run v2 Service component.
 type CloudRunServiceArgs struct {
-	ProjectName              string
-	Repo                     string
-	Environment              string
-	Kind                     string
-	Links                    []core.Resource
-	Env                      map[string]pulumi.StringInput
-	Secrets                  map[string]pulumi.StringInput
-	Account                  AccountInput
+	ProjectName string
+	Repo        string
+	Environment string
+	Kind        string
+	Links       []core.Resource
+	Env         map[string]pulumi.StringInput
+	Secrets     map[string]pulumi.StringInput
+	// Account optionally supplies a legacy fallback GCP project only when Project is nil.
+	//
+	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so Cloud Run services target the product's own GCP project (tracked for removal in DIFF-453).
+	Account AccountInput
+	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) supplying its GCP project ID and Artifact Registry repository.
 	Project                  ProjectInput
 	GCPProject               pulumi.StringPtrInput
 	GCPProjectNumber         pulumi.StringInput
@@ -168,7 +172,7 @@ func NewCloudRunService(
 	}
 	spec := *args
 	spec.Visibility = vis
-	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account)
+	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 	res := &CloudRunService{visibility: vis}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:CloudRunService", "gcp-cloud-run", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,

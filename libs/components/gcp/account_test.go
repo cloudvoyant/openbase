@@ -8,30 +8,32 @@ import (
 	"github.com/stretchr/testify/require"
 
 	openbase "github.com/cloudvoyant/openbase/libs/components"
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
 )
 
 // Public API -----------------------------------------------------------------
 
-func TestAccountOrgAndBillingExports(t *testing.T) {
+func TestAccountUnit(t *testing.T) {
 	t.Run("given a gcp.Account on the platform stack", func(t *testing.T) {
-		t.Run("when OrgID and BillingAccount are omitted, then existing resources stay unchanged and OrgID/BillingAccount outputs are empty", func(t *testing.T) {
+		t.Run("when OrgID, Billing, and GCPProjectNumber are omitted, then existing resources stay unchanged, GCPProjectNumber auto-resolves, and OrgID/BillingAccount outputs are empty", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
+			projNumCh := make(chan string, 1)
 			orgIDCh := make(chan string, 1)
 			billingCh := make(chan string, 1)
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:              "cloudvoyant",
-					GCPProject:       pulumi.String("devops-466002"),
-					GCPProjectNumber: "486452932134",
-					Location:         "us-east1",
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Location:   "us-east1",
 				})
 				if err != nil {
 					return err
 				}
+				acc.GCPProjectNumber.ApplyT(func(v string) string { projNumCh <- v; return v })
 				acc.OrgID.ApplyT(func(v string) string { orgIDCh <- v; return v })
 				acc.BillingAccount.ApplyT(func(v string) string { billingCh <- v; return v })
 				return nil
@@ -39,6 +41,7 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 
 			// Assert.
 			require.NoError(t, err)
+			require.Equal(t, "486452932134", <-projNumCh)
 			require.Empty(t, <-orgIDCh)
 			require.Empty(t, <-billingCh)
 			mocks.assertCount(t, "gcp:projects/service:Service", 8)
@@ -47,7 +50,69 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			mocks.assertCount(t, "gcp:bigquery/dataset:Dataset", 0)
 		})
 
-		t.Run("when BillingExportDatasetID is set with BillingAccount, then bigquery API and a protected BigQuery dataset are provisioned and setup URL is exported", func(t *testing.T) {
+		t.Run("when linked OIDC providers are configured, then WIF pool and providers are provisioned on platform", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("cloudvoyant-openbase"),
+					Links: []core.OIDCProviderSource{
+						core.GitHubActionsOIDC("cloudvoyant"),
+						core.OIDCIssuer{
+							ID:                 "vercel",
+							DisplayName:        "Vercel OIDC",
+							IssuerURI:          "https://oidc.vercel.com/cloudvoyant",
+							AllowedAudiences:   []string{"https://vercel.com/cloudvoyant"},
+							AttributeCondition: "assertion.owner == 'cloudvoyant'",
+							Claims:             map[string]string{"project_id": "assertion.project_id"},
+						},
+					},
+				})
+				return err
+			}, pulumi.WithMocks("platform", "platform", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			mocks.assertCount(t, "gcp:projects/service:Service", 8)
+			mocks.assertCount(t, "gcp:iam/workloadIdentityPool:WorkloadIdentityPool", 1)
+			mocks.assertCount(t, "gcp:iam/workloadIdentityPoolProvider:WorkloadIdentityPoolProvider", 2)
+			mocks.assertCount(t, "gcp:kms/keyRing:KeyRing", 1)
+		})
+
+		t.Run("when SkipKeyRing and custom Services are set, then it omits KeyRing and enables only requested APIs", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("cloudvoyant-openbase"),
+					Links: []core.OIDCProviderSource{
+						core.OIDCIssuer{
+							ID:               "custom",
+							IssuerURI:        "https://oidc.example.com",
+							AllowedAudiences: []string{"https://example.com"},
+						},
+					},
+					SkipKeyRing: true,
+					Services:    []string{"run.googleapis.com", "storage.googleapis.com"},
+				})
+				return err
+			}, pulumi.WithMocks("platform", "platform", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			mocks.assertCount(t, "gcp:projects/service:Service", 2)
+			mocks.assertCount(t, "gcp:kms/keyRing:KeyRing", 0)
+			mocks.assertCount(t, "gcp:iam/workloadIdentityPool:WorkloadIdentityPool", 1)
+			mocks.assertCount(t, "gcp:iam/workloadIdentityPoolProvider:WorkloadIdentityPoolProvider", 1)
+		})
+
+		t.Run("when Billing.ExportDatasetID is set with Billing.AccountID, then bigquery API and a protected BigQuery dataset are provisioned and setup URL is exported", func(t *testing.T) {
 			// Arrange.
 			platMocks := newGCPMocks()
 			consumerMocks := newGCPMocksWithStackOutputs(resource.PropertyMap{
@@ -73,11 +138,13 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			// Act.
 			errPlat := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:                    "cloudvoyant",
-					GCPProject:             pulumi.String("devops-466002"),
-					BillingAccount:         "012DEE-8FDFF0-2C02F1",
-					BillingExportDatasetID: "billing_export",
-					Location:               "us-east1",
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing: &gcp.BillingConfig{
+						AccountID:       "012DEE-8FDFF0-2C02F1",
+						ExportDatasetID: "billing_export",
+					},
+					Location: "us-east1",
 				})
 				if err != nil {
 					return err
@@ -121,18 +188,20 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			require.Equal(t, "devops-466002", dsRec.inputs["project"].StringValue())
 		})
 
-		t.Run("when ImportBillingExportDatasetID uses project:dataset notation, then BigQuery dataset imports cleanly with Protect and RetainOnDelete", func(t *testing.T) {
+		t.Run("when Billing.ImportExportDatasetID uses project:dataset notation, then BigQuery dataset imports cleanly with Protect and RetainOnDelete", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:                          "cloudvoyant",
-					GCPProject:                   pulumi.String("devops-466002"),
-					BillingAccount:               "012DEE-8FDFF0-2C02F1",
-					ImportBillingExportDatasetID: "devops-466002:billing_export",
-					BillingExportLocation:        "US",
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing: &gcp.BillingConfig{
+						AccountID:             "012DEE-8FDFF0-2C02F1",
+						ImportExportDatasetID: "devops-466002:billing_export",
+						ExportLocation:        "US",
+					},
 				})
 				return err
 			}, pulumi.WithMocks("platform", "platform", mocks))
@@ -147,7 +216,7 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			require.Equal(t, "billing_export", dsRec.inputs["datasetId"].StringValue())
 		})
 
-		t.Run("when OrgID and BillingAccount are configured, then NewAccount exports them and LookupAccount resolves them from openbaseManifest", func(t *testing.T) {
+		t.Run("when OrgID and Billing.AccountID are configured, then NewAccount exports them and LookupAccount resolves them from openbaseManifest", func(t *testing.T) {
 			// Arrange.
 			platMocks := newGCPMocks()
 			consumerMocks := newGCPMocksWithStackOutputs(resource.PropertyMap{
@@ -169,6 +238,7 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			})
 			accOrgCh := make(chan string, 1)
 			accBillingCh := make(chan string, 1)
+			accNumCh := make(chan string, 1)
 			refOrgCh := make(chan string, 1)
 			refBillingCh := make(chan string, 1)
 
@@ -177,9 +247,9 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
 					Org:              "cloudvoyant",
 					GCPProject:       pulumi.String("devops-466002"),
-					GCPProjectNumber: "486452932134",
+					GCPProjectNumber: "486452932134", //nolint:staticcheck // Verifies deprecated override shim (DIFF-453).
 					OrgID:            "835144495",
-					BillingAccount:   "012DEE-8FDFF0-2C02F1",
+					Billing:          &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
 					Location:         "us-east1",
 					BaseDomain:       "gcp.cloudvoyant.io",
 				})
@@ -188,6 +258,7 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 				}
 				acc.OrgID.ApplyT(func(v string) string { accOrgCh <- v; return v })
 				acc.BillingAccount.ApplyT(func(v string) string { accBillingCh <- v; return v })
+				acc.GCPProjectNumber.ApplyT(func(v string) string { accNumCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("platform", "platform", platMocks))
 
@@ -207,6 +278,7 @@ func TestAccountOrgAndBillingExports(t *testing.T) {
 			require.NoError(t, errLookup)
 			require.Equal(t, "835144495", <-accOrgCh)
 			require.Equal(t, "012DEE-8FDFF0-2C02F1", <-accBillingCh)
+			require.Equal(t, "486452932134", <-accNumCh)
 			require.Equal(t, "835144495", <-refOrgCh)
 			require.Equal(t, "012DEE-8FDFF0-2C02F1", <-refBillingCh)
 		})

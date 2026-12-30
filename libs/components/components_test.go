@@ -259,7 +259,7 @@ func deployOrgAccounts(ctx *pulumi.Context) error {
 	if _, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
 		Org:              "cloudvoyant",
 		GCPProject:       pulumi.String("cloudvoyant-openbase"),
-		GCPProjectNumber: "785485436615",
+		GCPProjectNumber: "785485436615", //nolint:staticcheck // Deprecated override shim verified until DIFF-453.
 		Links:            []core.OIDCProviderSource{vercelAcc},
 		SkipKeyRing:      true,
 	}); err != nil {
@@ -427,7 +427,7 @@ func deployStageCloudRunEnv(ctx *pulumi.Context, dbBranchFrom *string, issuerCh 
 		return err
 	}
 	bkt, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-		Account:         gcpAcc,
+		Account:         gcpAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
 		BucketNamespace: "cloudvoyant-openbase",
 	})
 	if err != nil {
@@ -445,7 +445,7 @@ func deployStageCloudRunEnv(ctx *pulumi.Context, dbBranchFrom *string, issuerCh 
 		return err
 	}
 	_, err = gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
-		Account:          gcpAcc,
+		Account:          gcpAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
 		Project:          gcp.LookupProject(shared, "gcp"),
 		GCPProjectNumber: pulumi.String("785485436615"),
 		Image:            pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
@@ -829,13 +829,13 @@ func deployEnvWithRawPulumi(ctx *pulumi.Context) error {
 	coreAcc := gcp.LookupAccount(plat, "gcp")
 	analyticsAcc := gcp.LookupAccount(plat, "gcp-analytics")
 	uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-		Account: coreAcc,
+		Account: coreAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
 	})
 	if err != nil {
 		return err
 	}
 	if _, err := gcp.NewBucket(ctx, "analytics-events", &gcp.BucketArgs{
-		Account: analyticsAcc,
+		Account: analyticsAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
 	}); err != nil {
 		return err
 	}
@@ -848,7 +848,7 @@ func deployEnvWithRawPulumi(ctx *pulumi.Context) error {
 		return err
 	}
 	svc, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
-		Account: coreAcc,
+		Account: coreAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
 		Image:   pulumi.String("us-central1-docker.pkg.dev/cloudvoyant-openbase/orders/api:v1"),
 		Links:   []core.Resource{uploads},
 		Env:     map[string]pulumi.StringInput{"RAW_SECRET_ID": rawSecret.SecretId},

@@ -9,39 +9,35 @@ import (
 	"github.com/stretchr/testify/require"
 
 	openbase "github.com/cloudvoyant/openbase/libs/components"
-	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
 )
 
 // Public API -----------------------------------------------------------------
 
-func TestAccountAndProject(t *testing.T) {
-	t.Run("given separate gcp.Account (platform stack) and gcp.Project (shared stack) specs", func(t *testing.T) {
-		t.Run("when gcp.Account runs on the platform stack and two gcp.Project apps run on shared stacks, then APIs, WIF pool, and KeyRing live on platform while each app gets its own Artifact Registry", func(t *testing.T) {
+func TestProjectUnit(t *testing.T) {
+	platformOutputs := resource.PropertyMap{
+		"openbaseManifest": resource.NewObjectProperty(resource.PropertyMap{
+			"resources": resource.NewObjectProperty(resource.PropertyMap{
+				"gcp": resource.NewObjectProperty(resource.PropertyMap{
+					"kind": resource.NewStringProperty("gcp-account"),
+					"attributes": resource.NewObjectProperty(resource.PropertyMap{
+						"gcpProject":       resource.NewStringProperty("devops-466002"),
+						"gcpProjectNumber": resource.NewStringProperty("486452932134"),
+						"orgId":            resource.NewStringProperty("835144495"),
+						"billingAccount":   resource.NewStringProperty("012DEE-8FDFF0-2C02F1"),
+						"baseDomain":       resource.NewStringProperty("gcp.cloudvoyant.io"),
+					}),
+				}),
+			}),
+		}),
+	}
+
+	t.Run("given a platform gcp.Account exporting OrgID and BillingAccount", func(t *testing.T) {
+		t.Run("when multiple gcp.Project apps run without ManagedProject or ClusterLogs, then each app gets its own Artifact Registry without provisioning projects, APIs, or log sinks", func(t *testing.T) {
 			// Arrange.
-			platMocks := newGCPMocks()
-			sharedMocks := newGCPMocks()
+			sharedMocks := newGCPMocksWithStackOutputs(platformOutputs)
 
 			// Act.
-			errPlat := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:        "cloudvoyant",
-					GCPProject: pulumi.String("cloudvoyant-openbase"),
-					Links: []core.OIDCProviderSource{
-						core.GitHubActionsOIDC("cloudvoyant"),
-						core.OIDCIssuer{
-							ID:                 "vercel",
-							DisplayName:        "Vercel OIDC",
-							IssuerURI:          "https://oidc.vercel.com/cloudvoyant",
-							AllowedAudiences:   []string{"https://vercel.com/cloudvoyant"},
-							AttributeCondition: "assertion.owner == 'cloudvoyant'",
-							Claims:             map[string]string{"project_id": "assertion.project_id"},
-						},
-					},
-				})
-				return err
-			}, pulumi.WithMocks("platform", "platform", platMocks))
-
 			errShared := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				plat, err := openbase.LookupPlatform(ctx)
 				if err != nil {
@@ -68,12 +64,7 @@ func TestAccountAndProject(t *testing.T) {
 			}, pulumi.WithMocks("storefront-shared", "shared", sharedMocks))
 
 			// Assert.
-			requireGCPNoErr(t, errPlat)
-			requireGCPNoErr(t, errShared)
-			platMocks.assertCount(t, "gcp:projects/service:Service", 8)
-			platMocks.assertCount(t, "gcp:iam/workloadIdentityPool:WorkloadIdentityPool", 1)
-			platMocks.assertCount(t, "gcp:iam/workloadIdentityPoolProvider:WorkloadIdentityPoolProvider", 2)
-			platMocks.assertCount(t, "gcp:kms/keyRing:KeyRing", 1)
+			require.NoError(t, errShared)
 			sharedMocks.assertCount(t, "gcp:artifactregistry/repository:Repository", 2)
 			sharedMocks.assertCount(t, "gcp:iam/workloadIdentityPool:WorkloadIdentityPool", 0)
 			sharedMocks.assertCount(t, "gcp:organizations/project:Project", 0)
@@ -81,58 +72,7 @@ func TestAccountAndProject(t *testing.T) {
 			sharedMocks.assertCount(t, "gcp:logging/projectSink:ProjectSink", 0)
 		})
 
-		t.Run("when gcp.Account sets SkipKeyRing and custom Services, then it omits KeyRing and enables only requested APIs", func(t *testing.T) {
-			// Arrange.
-			mocks := newGCPMocks()
-
-			// Act.
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:        "cloudvoyant",
-					GCPProject: pulumi.String("cloudvoyant-openbase"),
-					Links: []core.OIDCProviderSource{
-						core.OIDCIssuer{
-							ID:               "custom",
-							IssuerURI:        "https://oidc.example.com",
-							AllowedAudiences: []string{"https://example.com"},
-						},
-					},
-					SkipKeyRing: true,
-					Services:    []string{"run.googleapis.com", "storage.googleapis.com"},
-				})
-				return err
-			}, pulumi.WithMocks("platform", "platform", mocks))
-
-			// Assert.
-			requireGCPNoErr(t, err)
-			mocks.assertCount(t, "gcp:projects/service:Service", 2)
-			mocks.assertCount(t, "gcp:kms/keyRing:KeyRing", 0)
-			mocks.assertCount(t, "gcp:iam/workloadIdentityPool:WorkloadIdentityPool", 1)
-			mocks.assertCount(t, "gcp:iam/workloadIdentityPoolProvider:WorkloadIdentityPoolProvider", 1)
-		})
-	})
-}
-
-func TestProjectIsolationAndLogRouting(t *testing.T) {
-	platformOutputs := resource.PropertyMap{
-		"openbaseManifest": resource.NewObjectProperty(resource.PropertyMap{
-			"resources": resource.NewObjectProperty(resource.PropertyMap{
-				"gcp": resource.NewObjectProperty(resource.PropertyMap{
-					"kind": resource.NewStringProperty("gcp-account"),
-					"attributes": resource.NewObjectProperty(resource.PropertyMap{
-						"gcpProject":       resource.NewStringProperty("devops-466002"),
-						"gcpProjectNumber": resource.NewStringProperty("486452932134"),
-						"orgId":            resource.NewStringProperty("835144495"),
-						"billingAccount":   resource.NewStringProperty("012DEE-8FDFF0-2C02F1"),
-						"baseDomain":       resource.NewStringProperty("gcp.cloudvoyant.io"),
-					}),
-				}),
-			}),
-		}),
-	}
-
-	t.Run("given a platform gcp.Account exporting OrgID and BillingAccount", func(t *testing.T) {
-		t.Run("when ManageGCPProject is true, then organizations.Project inherits OrgID and BillingAccount with Protect and RetainOnDelete and enables default product APIs", func(t *testing.T) {
+		t.Run("when ManagedProject is configured, then organizations.Project inherits OrgID and BillingAccount with Protect and RetainOnDelete and enables default product APIs", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocksWithStackOutputs(platformOutputs)
 			projIDCh := make(chan string, 1)
@@ -146,10 +86,10 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 					return err
 				}
 				proj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:      "premise-io",
-					Account:          gcp.LookupAccount(plat, "gcp"),
-					ManageGCPProject: true,
-					Location:         "us-east1",
+					ProjectName:    "premise-io",
+					Account:        gcp.LookupAccount(plat, "gcp"),
+					ManagedProject: &gcp.ManagedProjectConfig{},
+					Location:       "us-east1",
 				})
 				if err != nil {
 					return err
@@ -184,7 +124,7 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 			require.Equal(t, "premise-io", repoRec.inputs["project"].StringValue())
 		})
 
-		t.Run("when ImportProjectID is set with FolderID and short Service names, then organizations.Project imports cleanly with Protect/RetainOnDelete and FolderID suppresses OrgID", func(t *testing.T) {
+		t.Run("when ManagedProject.ImportProjectID is set with FolderID and short Service names, then organizations.Project imports cleanly with Protect/RetainOnDelete and FolderID suppresses OrgID", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocksWithStackOutputs(platformOutputs)
 			projIDCh := make(chan string, 1)
@@ -196,12 +136,14 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 					return err
 				}
 				proj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:     "difflab-io",
-					Account:         gcp.LookupAccount(plat, "gcp"),
-					ImportProjectID: "projects/difflab-io",
-					FolderID:        "123456789012",
-					BillingAccount:  "CUSTOM-BILLING-01",
-					Services:        []string{"storage", "secretmanager.googleapis.com"},
+					ProjectName: "difflab-io",
+					Account:     gcp.LookupAccount(plat, "gcp"),
+					ManagedProject: &gcp.ManagedProjectConfig{
+						ImportProjectID: "projects/difflab-io",
+						FolderID:        "123456789012",
+						BillingAccount:  "CUSTOM-BILLING-01",
+						Services:        []string{"storage", "secretmanager.googleapis.com"},
+					},
 				})
 				if err != nil {
 					return err
@@ -233,7 +175,7 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 			require.Equal(t, "difflab-io", storageSvc.inputs["project"].StringValue())
 		})
 
-		t.Run("when RouteClusterLogsFromAccount is enabled on an isolated product project, then a host Cloud Logging sink, target bucketWriter IAM, and host exclusion filter are created", func(t *testing.T) {
+		t.Run("when ClusterLogs is enabled on an isolated product project, then a host Cloud Logging sink, target bucketWriter IAM, and host exclusion filter are created", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocksWithStackOutputs(platformOutputs)
 			writerCh := make(chan string, 1)
@@ -245,10 +187,10 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 					return err
 				}
 				proj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:                 "difflab-io",
-					Account:                     gcp.LookupAccount(plat, "gcp"),
-					ImportProjectID:             "difflab-io",
-					RouteClusterLogsFromAccount: true,
+					ProjectName:    "difflab-io",
+					Account:        gcp.LookupAccount(plat, "gcp"),
+					ManagedProject: &gcp.ManagedProjectConfig{ImportProjectID: "difflab-io"},
+					ClusterLogs:    &gcp.ClusterLogsConfig{},
 				})
 				if err != nil {
 					return err
@@ -281,7 +223,7 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 			require.Equal(t, `resource.type="k8s_container" AND resource.labels.namespace_name=~"^difflab-io-"`, exclRec.inputs["filter"].StringValue())
 		})
 
-		t.Run("when RouteClusterLogsFromAccount is misconfigured without a dedicated target project or source project, then NewProject returns sentinel validation errors", func(t *testing.T) {
+		t.Run("when ClusterLogs is misconfigured without a dedicated target project or source project, then NewProject returns sentinel validation errors", func(t *testing.T) {
 			// Arrange.
 			mocksWithPlat := newGCPMocksWithStackOutputs(platformOutputs)
 			mocksNoPlat := newGCPMocks()
@@ -293,18 +235,18 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 					return err
 				}
 				_, err = gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:                 "difflab-io",
-					Account:                     gcp.LookupAccount(plat, "gcp"),
-					RouteClusterLogsFromAccount: true,
+					ProjectName: "difflab-io",
+					Account:     gcp.LookupAccount(plat, "gcp"),
+					ClusterLogs: &gcp.ClusterLogsConfig{},
 				})
 				return err
 			}, pulumi.WithMocks("difflab-io-shared", "shared", mocksWithPlat))
 
 			errNoSource := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:                 "difflab-io",
-					ManageGCPProject:            true,
-					RouteClusterLogsFromAccount: true,
+					ProjectName:    "difflab-io",
+					ManagedProject: &gcp.ManagedProjectConfig{},
+					ClusterLogs:    &gcp.ClusterLogsConfig{},
 				})
 				return err
 			}, pulumi.WithMocks("difflab-io-shared", "shared", mocksNoPlat))
@@ -314,17 +256,21 @@ func TestProjectIsolationAndLogRouting(t *testing.T) {
 			require.ErrorIs(t, errNoSource, gcp.ErrLogSourceProjectRequired)
 		})
 
-		t.Run("when LogSourceGCPProject explicitly matches the imported target project (single-project sandbox), then sink and exclusion are created without an empty-member IAM binding", func(t *testing.T) {
+		t.Run("when ClusterLogs.SourceGCPProject explicitly matches the imported target project (single-project sandbox), then sink and exclusion are created without an empty-member IAM binding", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-					ProjectName:         "obclo300e2e",
-					ImportProjectID:     "cloudvoyant-openbase",
-					ProjectDisplayName:  "OpenBase",
-					LogSourceGCPProject: pulumi.String("cloudvoyant-openbase"),
+					ProjectName: "obclo300e2e",
+					ManagedProject: &gcp.ManagedProjectConfig{
+						ImportProjectID: "cloudvoyant-openbase",
+						DisplayName:     "OpenBase",
+					},
+					ClusterLogs: &gcp.ClusterLogsConfig{
+						SourceGCPProject: pulumi.String("cloudvoyant-openbase"),
+					},
 				})
 				return err
 			}, pulumi.WithMocks("obclo300e2e-shared", "shared", mocks))
@@ -380,6 +326,11 @@ func (m *gcpMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Prop
 }
 
 func (*gcpMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	if a.Token == "gcp:organizations/getProject:getProject" {
+		outs := a.Args.Copy()
+		outs["number"] = resource.NewStringProperty("486452932134")
+		return outs, nil
+	}
 	return a.Args, nil
 }
 

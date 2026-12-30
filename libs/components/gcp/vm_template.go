@@ -88,7 +88,9 @@ type VMTemplateArgs struct {
 	Repo string
 	// Environment is the deployment environment (dev, stage, prod, preview-*).
 	Environment string
-	// Account optionally supplies legacy GCP project defaults only when Project is nil; prefer Project (gcp.LookupProject(shared, "gcp")) so product VMs never land in the platform account.
+	// Account optionally supplies legacy GCP project defaults only when Project is nil.
+	//
+	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so VMs target the product's own GCP project (tracked for removal in DIFF-453).
 	Account AccountInput
 	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so VMs are provisioned in the product's dedicated Google Cloud project.
 	Project ProjectInput
@@ -247,7 +249,7 @@ func resolveVMConfig(meta core.ResourceMeta, args VMTemplateArgs) resolvedVMConf
 		assignExternalIP = *args.AssignExternalIP
 	}
 	return resolvedVMConfig{
-		gcpProject:       resolveProductGCPProject(args.GCPProject, args.Project, args.Account),
+		gcpProject:       resolveProductGCPProject(args.GCPProject, args.Project, args.Account), //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 		zone:             defaultStr(args.Zone, DefaultVMZone),
 		network:          defaultStr(args.Network, "default"),
 		subnetwork:       args.Subnetwork,

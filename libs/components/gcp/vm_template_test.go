@@ -12,7 +12,7 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestVMTemplateDefaults(t *testing.T) {
+func TestVMTemplateUnit(t *testing.T) {
 	t.Run("given gcp.VMTemplate with default idle shutdown, IAP SSH, and default mise bootstrap", func(t *testing.T) {
 		t.Run("when created, then idle shutdown is 30m, default mise.toml is set, ActiveCheckCommand is propagated, and IAP firewall exists", func(t *testing.T) {
 			// Arrange.
@@ -54,9 +54,6 @@ func TestVMTemplateDefaults(t *testing.T) {
 			assertVMTemplateResources(t, mocks)
 		})
 	})
-}
-
-func TestVMTemplateDynamicRunner(t *testing.T) {
 	t.Run("given gcp.VMTemplate with EnableDynamicRunner", func(t *testing.T) {
 		t.Run("when created, then runner SA IAM is provisioned without a static instance", func(t *testing.T) {
 			// Arrange.
@@ -91,9 +88,6 @@ func TestVMTemplateDynamicRunner(t *testing.T) {
 			mocks.assertCount(t, "gcp:compute/instance:Instance", 0)
 		})
 	})
-}
-
-func TestVMTemplateValidation(t *testing.T) {
 	t.Run("given negative DiskSizeGB, when calling NewVMTemplate, then it rejects with ErrInvalidDiskSize", func(t *testing.T) {
 		// Arrange / Act.
 		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -122,7 +116,7 @@ func TestVMTemplateValidation(t *testing.T) {
 			_, err := gcp.NewVMTemplate(ctx, "workstation", &gcp.VMTemplateArgs{
 				ProjectName: "difflab-io",
 				Environment: "dev",
-				Account:     accRef,
+				Account:     accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
 				Project:     projRef,
 			})
 			return err
