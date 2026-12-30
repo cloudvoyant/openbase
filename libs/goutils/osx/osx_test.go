@@ -3,6 +3,7 @@ package osx
 import (
 	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"testing"
 
@@ -12,27 +13,33 @@ import (
 // Tests ----------------------------------------------------------------------
 
 func TestOSExtensions(t *testing.T) {
-	t.Run("given OSRunner", func(t *testing.T) {
-		runner := OSRunner{}
+	t.Run("given Run and RunStreaming with an injected slog.Logger", func(t *testing.T) {
+		t.Run("when running a command with Run, then stdout is returned and structured start/done events are logged", func(t *testing.T) {
+			// Arrange
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
-		t.Run("when running a command with Run, then stdout is returned", func(t *testing.T) {
 			// Act
-			out, err := runner.Run(context.Background(), ExecSpec{
-				Name: "sh",
-				Args: []string{"-c", "printf hello"},
+			out, err := Run(context.Background(), ExecSpec{
+				Name:   "sh",
+				Args:   []string{"-c", "printf hello"},
+				Logger: logger,
 			})
 
 			// Assert
 			require.NoError(t, err)
 			require.Equal(t, "hello", out)
+			require.Contains(t, logBuf.String(), `"msg":"osx.exec.start"`)
+			require.Contains(t, logBuf.String(), `"msg":"osx.exec.done"`)
+			require.Contains(t, logBuf.String(), `"exit_code":0`)
 		})
 
-		t.Run("when running a command with RunStreaming, then stdout is streamed", func(t *testing.T) {
+		t.Run("when running a command with RunStreaming, then stdout is streamed directly", func(t *testing.T) {
 			// Arrange
 			var stdout bytes.Buffer
 
 			// Act
-			err := runner.RunStreaming(context.Background(), ExecSpec{
+			err := RunStreaming(context.Background(), ExecSpec{
 				Name:   "sh",
 				Args:   []string{"-c", "printf stream-ok"},
 				Stdout: &stdout,
@@ -41,6 +48,25 @@ func TestOSExtensions(t *testing.T) {
 			// Assert
 			require.NoError(t, err)
 			require.Equal(t, "stream-ok", stdout.String())
+		})
+
+		t.Run("when a command exits non-zero, then an error and structured osx.exec.failed event are emitted", func(t *testing.T) {
+			// Arrange
+			var logBuf bytes.Buffer
+			logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+			// Act
+			_, err := Run(context.Background(), ExecSpec{
+				Name:   "sh",
+				Args:   []string{"-c", "echo boom >&2; exit 7"},
+				Logger: logger,
+			})
+
+			// Assert
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "boom")
+			require.Contains(t, logBuf.String(), `"msg":"osx.exec.failed"`)
+			require.Contains(t, logBuf.String(), `"exit_code":7`)
 		})
 	})
 

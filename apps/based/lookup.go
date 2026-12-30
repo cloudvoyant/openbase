@@ -59,12 +59,12 @@ func newLookupCommand(bctx *BasedContext) *cobra.Command {
 }
 
 func runLookup(cmd *cobra.Command, bctx *BasedContext, f lookupFlags, name string) error {
-	c := bctx.client()
-	stackRef, project, env, err := c.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+	b := bctx.backend()
+	stackRef, project, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
 	if err != nil {
 		return err
 	}
-	outputs, err := c.ReadStackOutputs(cmd.Context(), stackRef)
+	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
 	if err != nil {
 		return err
 	}

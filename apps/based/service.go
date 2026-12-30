@@ -7,8 +7,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httputil"
-	"net/url"
 	"os"
 	"os/signal"
 	"slices"
@@ -19,7 +17,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/cloudvoyant/openbase/libs/goutils/osx"
 	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
@@ -81,12 +78,12 @@ func newServiceListCommand(bctx *BasedContext) *cobra.Command {
 		Aliases: []string{"list"},
 		Short:   "List deployed services with visibility, namespace, Gateway auth status, and URL",
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			c := bctx.client()
-			stackRef, _, env, err := c.ResolveStackCoordinate(cmd.Context(), scope.project, scope.env, scope.stack)
+			b := bctx.backend()
+			stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), scope.project, scope.env, scope.stack)
 			if err != nil {
 				return err
 			}
-			outputs, err := c.ReadStackOutputs(cmd.Context(), stackRef)
+			outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
 			if err != nil {
 				return err
 			}
@@ -158,10 +155,7 @@ func renderServicesTable(w io.Writer, services []openbase.ServiceEntry) error {
 		return err
 	}
 	for _, s := range services {
-		ns := s.Namespace
-		if ns == "" {
-			ns = "-"
-		}
+		ns := firstNonEmpty(s.Namespace, "-")
 		if _, err := fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.Name, s.Visibility, ns, s.GatewayAuth, s.URL); err != nil {
 			return err
 		}
@@ -170,12 +164,12 @@ func renderServicesTable(w io.Writer, services []openbase.ServiceEntry) error {
 }
 
 func runServiceCurl(cmd *cobra.Command, bctx *BasedContext, svcName, reqPath string, f serviceCurlFlags) error {
-	c := bctx.client()
-	stackRef, _, env, err := c.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+	b := bctx.backend()
+	stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
 	if err != nil {
 		return err
 	}
-	outputs, err := c.ReadStackOutputs(cmd.Context(), stackRef)
+	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
 	if err != nil {
 		return err
 	}
@@ -183,92 +177,24 @@ func runServiceCurl(cmd *cobra.Command, bctx *BasedContext, svcName, reqPath str
 	if err != nil {
 		return err
 	}
-	if svc.Visibility == "private" {
-		return fmt.Errorf("%w: %q is cluster-local; run 'based service proxy %s' instead", openbase.ErrPrivateServiceNoExternalURL, svc.Name, svc.Name)
-	}
-	gwAddr := firstNonEmpty(f.gatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
-	req, err := buildServiceHTTPRequest(cmd.Context(), c, outputs, svc, reqPath, f, gwAddr)
+	resp, err := b.DoServiceRequest(cmd.Context(), outputs, svc, openbase.ServiceRequestOptions{
+		Method:      f.method,
+		Path:        reqPath,
+		Headers:     f.headers,
+		Body:        f.data,
+		Unauth:      f.unauth,
+		JWT:         f.jwt,
+		GatewayAddr: f.gatewayAddr,
+		Timeout:     f.timeout,
+	})
 	if err != nil {
+		if errors.Is(err, openbase.ErrPrivateServiceNoExternalURL) {
+			return fmt.Errorf("%w: %q is cluster-local; run 'based service proxy %s' instead", openbase.ErrPrivateServiceNoExternalURL, svc.Name, svc.Name)
+		}
 		return err
-	}
-	client := bctx.httpClient(gwAddr, !f.unauth, f.timeout)
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("request %s failed: %w", req.URL.String(), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	return writeCurlResponse(cmd.OutOrStdout(), resp, f.include)
-}
-
-func buildServiceHTTPRequest(
-	ctx context.Context,
-	c *openbase.Client,
-	outputs *openbase.StackOutputs,
-	svc openbase.ServiceEntry,
-	reqPath string,
-	f serviceCurlFlags,
-	gwAddr string,
-) (*http.Request, error) {
-	targetURL, hostHeader, err := resolveServiceTargetURL(svc, reqPath, gwAddr)
-	if err != nil {
-		return nil, err
-	}
-	var body io.Reader
-	if f.data != "" {
-		body = strings.NewReader(f.data)
-	}
-	req, err := http.NewRequestWithContext(ctx, strings.ToUpper(f.method), targetURL.String(), body)
-	if err != nil {
-		return nil, err
-	}
-	req.Host = hostHeader
-	if !f.unauth {
-		auth := c.ResolveServiceAuth(ctx, outputs, svc, f.jwt)
-		if auth.HeaderName != "" && auth.HeaderValue != "" {
-			req.Header.Set(auth.HeaderName, auth.HeaderValue)
-		}
-	}
-	if err := applyCustomHeaders(req.Header, f.headers); err != nil {
-		return nil, err
-	}
-	return req, nil
-}
-
-func resolveServiceTargetURL(svc openbase.ServiceEntry, reqPath, gwAddr string) (*url.URL, string, error) {
-	base := svc.ExternalURL
-	if base == "" {
-		base = svc.URL
-	}
-	parsed, err := url.Parse(base)
-	if err != nil || parsed.Host == "" {
-		return nil, "", fmt.Errorf("invalid service URL %q for %q", base, svc.Name)
-	}
-	hostHeader := parsed.Host
-	if reqPath != "" {
-		if !strings.HasPrefix(reqPath, "/") {
-			reqPath = "/" + reqPath
-		}
-		rel, err := url.Parse(reqPath)
-		if err != nil {
-			return nil, "", fmt.Errorf("invalid request path %q: %w", reqPath, err)
-		}
-		parsed = parsed.ResolveReference(rel)
-	}
-	if gwAddr != "" && !strings.HasPrefix(gwAddr, "https://") {
-		parsed.Scheme = "http"
-	}
-	return parsed, hostHeader, nil
-}
-
-func applyCustomHeaders(dst http.Header, items []string) error {
-	for _, raw := range items {
-		k, v, ok := strings.Cut(raw, ":")
-		if !ok || strings.TrimSpace(k) == "" {
-			return fmt.Errorf("invalid header %q (expected 'Key: Value')", raw)
-		}
-		dst.Add(strings.TrimSpace(k), strings.TrimSpace(v))
-	}
-	return nil
 }
 
 func writeCurlResponse(w io.Writer, resp *http.Response, includeAll bool) error {
@@ -328,12 +254,12 @@ func writeSortedHeaders(w io.Writer, hdr http.Header) error {
 }
 
 func runServiceProxy(cmd *cobra.Command, bctx *BasedContext, svcName string, f serviceProxyFlags) error {
-	c := bctx.client()
-	stackRef, _, env, err := c.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
+	b := bctx.backend()
+	stackRef, _, env, err := b.ResolveStackCoordinate(cmd.Context(), f.project, f.env, f.stack)
 	if err != nil {
 		return err
 	}
-	outputs, err := c.ReadStackOutputs(cmd.Context(), stackRef)
+	outputs, err := b.ReadStackOutputs(cmd.Context(), stackRef)
 	if err != nil {
 		return err
 	}
@@ -344,62 +270,25 @@ func runServiceProxy(cmd *cobra.Command, bctx *BasedContext, svcName string, f s
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if svc.Visibility == "private" {
-		return runPrivatePortForward(ctx, cmd, c, svc, f)
+		_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Forwarding private service %s (ns=%s) -> http://%s:%d\n",
+			svc.Name, svc.Namespace, f.bind, f.port)
+		_, err := b.PortForwardPrivateService(ctx, svc, f.kubeconfig, f.bind, f.port, f.targetPort, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		return err
 	}
-	return runBypassReverseProxy(ctx, cmd, bctx, outputs, svc, f)
+	return runBypassReverseProxy(ctx, cmd, b, outputs, svc, f)
 }
 
-func runPrivatePortForward(ctx context.Context, cmd *cobra.Command, c *openbase.Client, svc openbase.ServiceEntry, f serviceProxyFlags) error {
-	if svc.Namespace == "" {
-		return fmt.Errorf("private service %q has no namespace attribute in openbaseManifest", svc.Name)
-	}
-	kcPath, cleanup, err := resolveKubeconfigFile(ctx, c, f.kubeconfig, svc.ClusterID)
+func runBypassReverseProxy(ctx context.Context, cmd *cobra.Command, b *openbase.Backend, outputs *openbase.StackOutputs, svc openbase.ServiceEntry, f serviceProxyFlags) error {
+	proxy, upstream, auth, err := b.NewServiceReverseProxy(ctx, outputs, svc, f.gatewayAddr, f.jwt)
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	k8sSvc := resolvePrivateK8sServiceName(ctx, c, kcPath, svc.Namespace, svc.Name)
-	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Forwarding private service %s (ns=%s, svc=%s) -> http://%s:%d\n",
-		svc.Name, svc.Namespace, k8sSvc, f.bind, f.port)
-	args := buildKubectlArgs(kcPath, "port-forward", "--address", f.bind, "-n", svc.Namespace,
-		"svc/"+k8sSvc, fmt.Sprintf("%d:%d", f.port, f.targetPort))
-	err = c.RunnerOrDefault().RunStreaming(ctx, osx.ExecSpec{
-		Name:   "kubectl",
-		Args:   args,
-		Stdout: cmd.OutOrStdout(),
-		Stderr: cmd.ErrOrStderr(),
-	})
-	if err != nil && ctx.Err() != nil {
-		return nil
-	}
-	return err
-}
-
-func resolvePrivateK8sServiceName(ctx context.Context, c *openbase.Client, kcPath, namespace, svcName string) string {
-	direct := svcName + "-direct"
-	args := buildKubectlArgs(kcPath, "get", "svc", direct, "-n", namespace, "-o", "name")
-	if _, err := c.RunnerOrDefault().Run(ctx, osx.ExecSpec{Name: "kubectl", Args: args}); err == nil {
-		return direct
-	}
-	return svcName
-}
-
-func runBypassReverseProxy(ctx context.Context, cmd *cobra.Command, bctx *BasedContext, outputs *openbase.StackOutputs, svc openbase.ServiceEntry, f serviceProxyFlags) error {
-	c := bctx.client()
-	gwAddr := firstNonEmpty(f.gatewayAddr, c.Env("OPENBASE_GATEWAY_ADDR"))
-	targetURL, hostHeader, err := resolveServiceTargetURL(svc, "/", gwAddr)
-	if err != nil {
-		return err
-	}
-	auth := c.ResolveServiceAuth(ctx, outputs, svc, f.jwt)
-	proxy := buildServiceReverseProxy(bctx, targetURL, hostHeader, auth, gwAddr)
 	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", f.bind, f.port))
 	if err != nil {
 		return fmt.Errorf("listen on %s:%d: %w", f.bind, f.port, err)
 	}
-	authLabel := firstNonEmpty(auth.Description, "none")
 	_, _ = fmt.Fprintf(cmd.OutOrStdout(), "Proxying %s (%s) -> http://%s (upstream: %s, auth: %s)\n",
-		svc.Name, svc.Visibility, ln.Addr().String(), targetURL.Scheme+"://"+hostHeader, authLabel)
+		svc.Name, svc.Visibility, ln.Addr().String(), upstream, firstNonEmpty(auth.Description, "none"))
 	srv := &http.Server{Handler: proxy, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -411,40 +300,4 @@ func runBypassReverseProxy(ctx context.Context, cmd *cobra.Command, bctx *BasedC
 		return err
 	}
 	return nil
-}
-
-func buildServiceReverseProxy(bctx *BasedContext, targetURL *url.URL, hostHeader string, auth openbase.ServiceAuth, gwAddr string) *httputil.ReverseProxy {
-	client := bctx.httpClient(gwAddr, false, 0)
-	return &httputil.ReverseProxy{
-		Transport: client.Transport,
-		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(targetURL)
-			pr.Out.Host = hostHeader
-			if auth.HeaderName != "" && auth.HeaderValue != "" {
-				pr.Out.Header.Set(auth.HeaderName, auth.HeaderValue)
-			}
-		},
-	}
-}
-
-func resolveKubeconfigFile(ctx context.Context, c *openbase.Client, explicitPath, clusterID string) (string, func(), error) {
-	noop := func() {}
-	if p := strings.TrimSpace(explicitPath); p != "" {
-		return p, noop, nil
-	}
-	if p := strings.TrimSpace(c.Env("KUBECONFIG")); p != "" {
-		return p, noop, nil
-	}
-	cluster, err := c.ResolvePlatformCluster(ctx, "", clusterID)
-	if err == nil && cluster != nil && strings.TrimSpace(cluster.Attributes["kubeconfig"]) != "" {
-		return osx.WriteTempFile("based-kubeconfig-*.yaml", cluster.Attributes["kubeconfig"], 0o600)
-	}
-	return "", noop, nil
-}
-
-func buildKubectlArgs(kcPath string, rest ...string) []string {
-	if kcPath == "" {
-		return rest
-	}
-	return append([]string{"--kubeconfig", kcPath}, rest...)
 }

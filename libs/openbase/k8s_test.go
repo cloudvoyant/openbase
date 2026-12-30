@@ -1,0 +1,60 @@
+package openbase
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/require"
+)
+
+// Tests ----------------------------------------------------------------------
+
+func TestK8sHelpers(t *testing.T) {
+	t.Run("given a platform manifest with two k8s-cluster entries", func(t *testing.T) {
+		manifest := Manifest{
+			Resources: map[string]ManifestResource{
+				"k8s-nonprod": {Kind: "k8s-cluster", Attributes: map[string]string{"clusterId": "org-nonprod", "kubeconfig": "kc-nonprod"}},
+				"k8s-prod":    {Kind: "k8s-cluster", Attributes: map[string]string{"clusterId": "org-prod", "kubeconfig": "kc-prod"}},
+			},
+		}
+
+		t.Run("when selecting without alias or clusterId, then ErrAmbiguousResource is returned", func(t *testing.T) {
+			// Act
+			_, err := SelectClusterFromManifest(manifest, "", "")
+
+			// Assert
+			require.ErrorIs(t, err, ErrAmbiguousResource)
+		})
+
+		t.Run("when selecting by explicit alias or clusterId, then the matching cluster is returned", func(t *testing.T) {
+			// Act
+			byAlias, err1 := SelectClusterFromManifest(manifest, "k8s-prod", "")
+			byID, err2 := SelectClusterFromManifest(manifest, "", "org-nonprod")
+
+			// Assert
+			require.NoError(t, err1)
+			require.Equal(t, "kc-prod", byAlias.Attributes["kubeconfig"])
+			require.NoError(t, err2)
+			require.Equal(t, "kc-nonprod", byID.Attributes["kubeconfig"])
+		})
+	})
+
+	t.Run("given kubectl JSON outputs for nodes and Gateways", func(t *testing.T) {
+		t.Run("when parsing nodes and gateways, then ready counts and programmed flags are extracted", func(t *testing.T) {
+			// Arrange
+			nodesJSON := `{"items":[{"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"status":{"conditions":[{"type":"Ready","status":"False"}]}}]}`
+			gwJSON := `{"items":[{"metadata":{"namespace":"openbase-gateway","name":"k8s-public"},"spec":{"gatewayClassName":"eg"},"status":{"addresses":[{"value":"34.1.2.3"}],"conditions":[{"type":"Programmed","status":"True"}]}}]}`
+
+			// Act
+			ready, total := ParseNodesStatus(nodesJSON)
+			gws := ParseGatewaysStatus(gwJSON)
+
+			// Assert
+			require.Equal(t, 1, ready)
+			require.Equal(t, 2, total)
+			require.Len(t, gws, 1)
+			require.Equal(t, "k8s-public", gws[0].Name)
+			require.Equal(t, "34.1.2.3", gws[0].Address)
+			require.True(t, gws[0].Programmed)
+		})
+	})
+}

@@ -21,17 +21,22 @@ func NewRootCommand(bctx *BasedContext) *cobra.Command {
 		bctx = NewDefaultBasedContext()
 	}
 	if bctx.Client == nil {
-		bctx.Client = openbase.NewClient("", "", "")
+		bctx.Client = openbase.NewClient(openbase.BackendConfig{}, "")
 	}
+	backend := bctx.backend()
 	root := &cobra.Command{
 		Use:           "based",
 		Short:         "OpenBase CLI for shared-backend discovery, service probing, and platform Kubernetes inspection",
 		Version:       version,
 		SilenceUsage:  true,
 		SilenceErrors: false,
+		PersistentPreRun: func(cmd *cobra.Command, _ []string) {
+			bctx.configureLogger(cmd.ErrOrStderr())
+		},
 	}
-	root.PersistentFlags().StringVar(&bctx.Client.BackendURL, "backend", bctx.Client.BackendURL, "Pulumi state backend URL (defaults to PULUMI_BACKEND_URL or Pulumi.yaml)")
-	root.PersistentFlags().StringVar(&bctx.Client.Org, "org", bctx.Client.Org, "Pulumi organization slug (auto-detected from backend stacks if omitted)")
+	root.PersistentFlags().StringVar(&backend.URL, "backend", backend.URL, "Pulumi state backend URL (defaults to PULUMI_BACKEND_URL or Pulumi.yaml)")
+	root.PersistentFlags().StringVar(&backend.Org, "org", backend.Org, "Pulumi organization slug (auto-detected from backend stacks if omitted)")
+	root.PersistentFlags().BoolVar(&bctx.Verbose, "verbose", bctx.Verbose, "Emit structured debug logs to stderr")
 	registerSubcommands(root, bctx)
 	return root
 }

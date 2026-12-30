@@ -1,100 +1,51 @@
 package main
 
 import (
-	"context"
-	"crypto/tls"
 	"encoding/json"
 	"io"
-	"net"
-	"net/http"
-	"net/url"
+	"log/slog"
+	"os"
 	"strings"
-	"time"
 
 	"github.com/cloudvoyant/openbase/libs/openbase"
 )
 
 // Public API -----------------------------------------------------------------
 
-// BasedContext holds shared CLI flags, the core OpenBase client, and HTTP transport factories.
+// BasedContext holds the CLI's shared OpenBase SDK Client (carrying Backend, Logger, and HTTPClient) and flags.
 type BasedContext struct {
-	// Client is the CLI-independent OpenBase backend and manifest client.
+	// Client is the OpenBase SDK client injected into all CLI subcommands.
 	Client *openbase.Client
-	// HTTPClient builds an *http.Client with optional gateway address override and redirect policy.
-	HTTPClient func(gatewayAddr string, followRedirects bool, timeout time.Duration) *http.Client
+	// Verbose enables structured debug logging via Client.Logger.
+	Verbose bool
 }
 
-// NewDefaultBasedContext returns a production BasedContext backed by OS processes and stdlib HTTP.
+// NewDefaultBasedContext returns a production BasedContext backed by the OpenBase SDK Client.
 func NewDefaultBasedContext() *BasedContext {
 	return &BasedContext{
-		Client:     openbase.NewClient("", "", ""),
-		HTTPClient: defaultHTTPClient,
+		Client: openbase.NewClient(openbase.BackendConfig{}, ""),
 	}
 }
 
 // Private helpers ------------------------------------------------------------
 
-func (b *BasedContext) client() *openbase.Client {
+func (b *BasedContext) backend() *openbase.Backend {
 	if b != nil && b.Client != nil {
-		return b.Client
+		return b.Client.DefaultBackend()
 	}
-	return openbase.NewClient("", "", "")
+	return openbase.NewClient(openbase.BackendConfig{}, "").DefaultBackend()
 }
 
-func (b *BasedContext) httpClient(gatewayAddr string, followRedirects bool, timeout time.Duration) *http.Client {
-	if b != nil && b.HTTPClient != nil {
-		return b.HTTPClient(gatewayAddr, followRedirects, timeout)
+func (b *BasedContext) configureLogger(stderr io.Writer) {
+	if !b.Verbose || b.Client == nil {
+		return
 	}
-	return defaultHTTPClient(gatewayAddr, followRedirects, timeout)
-}
-
-func defaultHTTPClient(gatewayAddr string, followRedirects bool, timeout time.Duration) *http.Client {
-	if timeout <= 0 {
-		timeout = 30 * time.Second
+	if stderr == nil {
+		stderr = os.Stderr
 	}
-	transport := &http.Transport{
-		Proxy:               http.ProxyFromEnvironment,
-		DialContext:         (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		TLSHandshakeTimeout: 10 * time.Second,
-	}
-	if addr := strings.TrimSpace(gatewayAddr); addr != "" {
-		dialAddr, tlsServer := parseGatewayAddr(addr)
-		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-		transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, dialAddr)
-		}
-		if tlsServer != "" {
-			transport.TLSClientConfig = &tls.Config{ServerName: tlsServer, MinVersion: tls.VersionTLS12}
-		}
-	}
-	client := &http.Client{Transport: transport, Timeout: timeout}
-	if !followRedirects {
-		client.CheckRedirect = func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		}
-	}
-	return client
-}
-
-func parseGatewayAddr(raw string) (string, string) {
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err == nil && u.Host != "" {
-			host := u.Host
-			if !strings.Contains(host, ":") {
-				if u.Scheme == "https" {
-					host += ":443"
-				} else {
-					host += ":80"
-				}
-			}
-			if u.Scheme == "https" {
-				return host, u.Hostname()
-			}
-			return host, ""
-		}
-	}
-	return raw, ""
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	b.Client.Logger = logger
+	b.backend().Logger = logger
 }
 
 func writeJSON(w io.Writer, v any) error {
