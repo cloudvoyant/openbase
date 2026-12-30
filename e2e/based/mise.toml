@@ -1,0 +1,11 @@
+[env]
+GOWORK = "off"
+
+[tools]
+go = "1.25.14"
+golangci-lint = "2.15.0"
+pulumi = "3.200.0"
+
+[tasks.e2e]
+description = "Run black-box E2E suite for the compiled based/ob CLI binaries"
+run = "go test -v -count=1 -timeout 5m ."

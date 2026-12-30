@@ -8,7 +8,7 @@ _.path = ["{{config_root}}/bin"]
 GOWORK = "off"
 
 [monorepo]
-config_roots = ["apps/*", "libs/*", "libs/internal/*", "e2e/components"]
+config_roots = ["apps/*", "libs/*", "libs/internal/*", "e2e/components", "e2e/based"]
 
 [tools]
 go = "1.25.14"
@@ -40,6 +40,7 @@ mise run //apps/based:test
 mise run //libs/components:test
 go test ./libs/goutils/... ./libs/openbase/... ./libs/testutils/...
 go test -c -o /dev/null ./e2e/components
+go test -c -o /dev/null ./e2e/based
 '''
 
 [tasks.e2e]
@@ -81,8 +82,15 @@ exec mise run //e2e/components:e2e:cleanup
 '''
 
 [tasks."e2e:offline"]
-description = "Run offline standalone consumer fixture checks without cloud credentials"
-run = "mise run //e2e/components:e2e:offline"
+description = "Run offline standalone consumer and based CLI E2E suites without cloud credentials"
+run = [
+  "mise run //e2e/components:e2e:offline",
+  "mise run //e2e/based:e2e",
+]
+
+[tasks."e2e:based"]
+description = "Run compiled based/ob CLI E2E suite"
+run = "mise run //e2e/based:e2e"
 
 [tasks."e2e:components"]
 description = "Run components E2E suite"

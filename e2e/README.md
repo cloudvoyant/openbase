@@ -1,6 +1,10 @@
 # End-to-end specifications
 
-Top-level `e2e/` organizes OpenBase end-to-end suites by target, and `e2e/components` tests `libs/components` (`package e2e_test`, no build tags). Suites follow `difflab-bdd`: each `Test*` mirrors its behavior flowchart through nested `given <context>` -> `when <action>` -> `then <outcome>` subtests (collapsing single-outcome branches to `when <action>, then <outcome>`), hoists shared Pulumi stack setup to enclosing `given` converged-state scopes, and stores materialized workspaces, Pulumi state, secret-redacted CLI transcripts (`commands.log`), and JSON snapshots under `e2e/outputs/components/<Test>/` (git-ignored).
+Top-level `e2e/` organizes OpenBase end-to-end suites by target: `e2e/components` tests `libs/components` (`package e2e_test`, no build tags), and `e2e/based` tests the compiled `based` / `ob` CLI binaries (`package based_e2e_test`) against real local Pulumi backends and live HTTP Gateways. Suites follow `difflab-bdd`: each `Test*` mirrors its behavior flowchart through nested `given <context>` -> `when <action>` -> `then <outcome>` subtests (collapsing single-outcome branches to `when <action>, then <outcome>`), hoists shared Pulumi stack setup to enclosing `given` converged-state scopes, and stores materialized workspaces, Pulumi state, secret-redacted CLI transcripts (`commands.log` / `commands.pretty.log`), and JSON snapshots under `e2e/outputs/{components,based}/<Test>/` (git-ignored).
+
+| File (`e2e/based`) | Target Name | Behavior |
+| --- | --- | --- |
+| `based_test.go` | `e2e:based`, `e2e:offline` | Black-box compiled `based` and `ob` CLI lifecycle (`projects ls --verbose`, secret-redacted `lookup` + invalid-env rejection, multi-provider `svc ls`, `--unauth` / bypass / `--jwt` `service curl`, local bypass-injecting `service proxy`, and `k8s kubeconfig --write`) with paired `commands.log` / `commands.pretty.log` artifacts under `e2e/outputs/based/TestBasedCLILifecycle/` |
 
 | File (`e2e/components`) | Target Name | Behavior |
 | --- | --- | --- |
