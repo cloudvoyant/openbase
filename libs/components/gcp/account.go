@@ -641,7 +641,7 @@ func createOptionalAccountArtifactRegistry(
 	if importPath != "" {
 		repoOpts = append(repoOpts,
 			pulumi.Import(resolveArtifactRegistryImportID(importPath, arLoc, spec.GCPProject)),
-			pulumi.IgnoreChanges([]string{"labels", "description", "cleanupPolicyDryRun"}),
+			pulumi.IgnoreChanges([]string{"labels", "description", "cleanupPolicyDryRun", "dockerConfig"}),
 		)
 	}
 	repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
