@@ -31,6 +31,14 @@ const (
 	DefaultSandboxIdleTTLSecs = 900
 	// DefaultSandboxServiceAccount is the least-privilege ServiceAccount assigned to sandbox pods.
 	DefaultSandboxServiceAccount = "sandbox-runner"
+	// DefaultSandboxCPURequest is the default CPU request for agent sandbox pods (sized for mise/toolchain bootstrapping).
+	DefaultSandboxCPURequest = "250m"
+	// DefaultSandboxMemoryRequest is the default memory request for agent sandbox pods.
+	DefaultSandboxMemoryRequest = "512Mi"
+	// DefaultSandboxCPULimit is the default CPU limit for agent sandbox pods.
+	DefaultSandboxCPULimit = "2"
+	// DefaultSandboxMemoryLimit is the default memory limit for agent sandbox pods.
+	DefaultSandboxMemoryLimit = "4Gi"
 )
 
 // Toleration models a Kubernetes Pod Toleration for scheduling sandboxes onto tainted runtime node pools (such as gVisor).
@@ -71,11 +79,13 @@ type SandboxPoolArgs struct {
 	Command []string
 	// ContainerArgs optionally sets the default sandbox container arguments.
 	ContainerArgs []string
+	// Env sets non-secret environment variables injected into the SandboxTemplate container (for example MISE_YES and MISE_TRUSTED_CONFIG_PATHS).
+	Env map[string]pulumi.StringInput
 	// MaxSandboxes caps concurrent pods in the isolated sandbox Namespace via ResourceQuota (defaults to 10).
 	MaxSandboxes int
 	// IdleTTLSecs records the idle hibernation/cleanup TTL in seconds on the SandboxTemplate (defaults to 900).
 	IdleTTLSecs int
-	// Resources optionally overrides per-sandbox pod CPU/memory requests and limits (defaults to cluster policy).
+	// Resources optionally overrides per-sandbox pod CPU, memory, and ephemeral-storage requests and limits (defaults to DefaultSandbox* bounds).
 	Resources *ResourceLimits
 	// EgressAllowCIDRs overrides allowed external egress CIDRs (defaults to public internet excluding RFC1918 and 169.254.0.0/16).
 	EgressAllowCIDRs []string
@@ -165,7 +175,8 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	nsName := core.BoundedName(meta.CanonicalName, 63)
 	labels := canonicalK8sLabels(meta, spec.ExtraLabels)
 	labels["openbase-sandbox-pool"] = pulumi.String(core.BoundedName(name, 63))
-	r := resolveContainerResources(spec.Resources, clusterData)
+	r := resolveSandboxResources(spec.Resources)
+	lrDefaultReq, lrDefaultLim := buildSandboxLimitRangeMaps(r)
 
 	// 1. Isolated sandbox Namespace (<project>-<env>-<name>).
 	ns, err := corev1.NewNamespace(ctx, name+"-ns", &corev1.NamespaceArgs{
@@ -176,15 +187,15 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	}
 	nsDep := pulumi.DependsOn([]pulumi.Resource{ns})
 
-	// 2. LimitRange enforcing default sandbox CPU/memory requests and limits.
+	// 2. LimitRange enforcing default sandbox CPU, memory, and optional ephemeral-storage requests and limits.
 	lr, err := corev1.NewLimitRange(ctx, name+"-lr", &corev1.LimitRangeArgs{
 		Metadata: &metav1.ObjectMetaArgs{Name: pulumi.String("sandbox-defaults"), Namespace: pulumi.String(nsName), Labels: labels},
 		Spec: &corev1.LimitRangeSpecArgs{
 			Limits: corev1.LimitRangeItemArray{
 				&corev1.LimitRangeItemArgs{
 					Type:           pulumi.String("Container"),
-					DefaultRequest: pulumi.StringMap{"cpu": r.cpuReq, "memory": r.memReq},
-					Default:        pulumi.StringMap{"cpu": r.cpuLim, "memory": r.memLim},
+					DefaultRequest: lrDefaultReq,
+					Default:        lrDefaultLim,
 				},
 			},
 		},
@@ -255,9 +266,11 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 		Name: meta.CanonicalName, Namespace: nsName, Labels: labels,
 		IdleTTLSecs: spec.IdleTTLSecs, MaxSandboxes: spec.MaxSandboxes,
 		BaseImage: spec.BaseImage, Command: spec.Command, ContainerArgs: spec.ContainerArgs,
+		Env:                resolveSandboxEnv(spec.Env),
 		ServiceAccountName: DefaultSandboxServiceAccount, RuntimeClassName: spec.RuntimeClassName,
 		NodeSelector: spec.NodeSelector, Tolerations: convertSandboxTolerations(spec.Tolerations),
 		CPURequest: r.cpuReq, MemoryRequest: r.memReq, CPULimit: r.cpuLim, MemoryLimit: r.memLim,
+		EphemeralStorageRequest: r.ephemeralReq, EphemeralStorageLimit: r.ephemeralLim,
 	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns, sa, np}))
 	if err != nil {
 		return nil, err
@@ -316,6 +329,55 @@ func (r *SandboxPoolRef) Link() core.LinkDescriptor {
 }
 
 // Private helpers ------------------------------------------------------------
+
+type sandboxResourceSpec struct {
+	cpuReq       pulumi.StringOutput
+	memReq       pulumi.StringOutput
+	cpuLim       pulumi.StringOutput
+	memLim       pulumi.StringOutput
+	ephemeralReq string
+	ephemeralLim string
+}
+
+func resolveSandboxResources(in *ResourceLimits) sandboxResourceSpec {
+	var cfg ResourceLimits
+	if in != nil {
+		cfg = *in
+	}
+	return sandboxResourceSpec{
+		cpuReq:       pulumi.String(cmp.Or(strings.TrimSpace(cfg.CPURequest), DefaultSandboxCPURequest)).ToStringOutput(),
+		memReq:       pulumi.String(cmp.Or(strings.TrimSpace(cfg.MemoryRequest), DefaultSandboxMemoryRequest)).ToStringOutput(),
+		cpuLim:       pulumi.String(cmp.Or(strings.TrimSpace(cfg.CPULimit), DefaultSandboxCPULimit)).ToStringOutput(),
+		memLim:       pulumi.String(cmp.Or(strings.TrimSpace(cfg.MemoryLimit), DefaultSandboxMemoryLimit)).ToStringOutput(),
+		ephemeralReq: strings.TrimSpace(cfg.EphemeralStorageRequest),
+		ephemeralLim: strings.TrimSpace(cfg.EphemeralStorageLimit),
+	}
+}
+
+func buildSandboxLimitRangeMaps(r sandboxResourceSpec) (pulumi.StringMap, pulumi.StringMap) {
+	req := pulumi.StringMap{"cpu": r.cpuReq, "memory": r.memReq}
+	lim := pulumi.StringMap{"cpu": r.cpuLim, "memory": r.memLim}
+	if r.ephemeralReq != "" {
+		req["ephemeral-storage"] = pulumi.String(r.ephemeralReq)
+	}
+	if r.ephemeralLim != "" {
+		lim["ephemeral-storage"] = pulumi.String(r.ephemeralLim)
+	}
+	return req, lim
+}
+
+func resolveSandboxEnv(in map[string]pulumi.StringInput) map[string]pulumi.StringOutput {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]pulumi.StringOutput, len(in))
+	for k, v := range in {
+		if trimmed := strings.TrimSpace(k); trimmed != "" && v != nil {
+			out[trimmed] = v.ToStringOutput()
+		}
+	}
+	return out
+}
 
 func convertSandboxTolerations(in []Toleration) []crds.Toleration {
 	out := make([]crds.Toleration, len(in))

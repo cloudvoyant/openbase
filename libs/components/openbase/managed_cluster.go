@@ -138,7 +138,7 @@ type GatewayConfig struct {
 	ExtraDomains []string
 }
 
-// ResourceLimits configures default or per-workload Kubernetes CPU and memory requests and limits.
+// ResourceLimits configures default or per-workload Kubernetes CPU, memory, and optional ephemeral storage requests and limits.
 type ResourceLimits struct {
 	// CPURequest sets the container CPU request (defaults to "100m" on ManagedCluster or cluster policy on workloads).
 	CPURequest string
@@ -148,6 +148,10 @@ type ResourceLimits struct {
 	CPULimit string
 	// MemoryLimit sets the container memory limit (defaults to "1Gi" on ManagedCluster or cluster policy on workloads).
 	MemoryLimit string
+	// EphemeralStorageRequest optionally sets the container ephemeral-storage request (for example "2Gi" for mise toolchains).
+	EphemeralStorageRequest string
+	// EphemeralStorageLimit optionally sets the container ephemeral-storage limit (for example "10Gi" for mise toolchains).
+	EphemeralStorageLimit string
 }
 
 // ManagedClusterArgs configures an OpenBase managed cluster layer (Helm-managed ingress/TLS/Knative/sandbox add-ons and Gateway policies) on top of a provisioned ClusterTarget.
