@@ -315,7 +315,7 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.ErrorIs(t, err, gcp.ErrInvalidGKEZone)
 		})
 
-		t.Run("when using gcp.GKE() ClusterDriver and gcp.Secret(), then GKE provisions cleanly under parent and Secret returns secret data", func(t *testing.T) {
+		t.Run("when using GKECluster as core.ClusterTarget and gcp.Secret(), then target info exposes kubeconfig/ACME details and Secret returns secret data", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 			cloudCh := make(chan string, 1)
@@ -331,20 +331,18 @@ func TestGKEClusterContracts(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				driver := gcp.GKE(acc, &gcp.GKEConfig{
+				gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
+					Org:             "cloudvoyant",
+					Account:         acc,
 					Zone:            "us-east1-b",
 					ACMEDNSZoneName: "acme.based.cloudvoyant.io",
-					LegacyAlias:     "platform-gke",
-				})
-				res, err := driver.Provision(ctx, "gcp-shared", acc, core.ClusterDriverSpec{
-					Org:          "cloudvoyant",
-					BaseDomain:   "based.cloudvoyant.io",
-					ProtectInfra: true,
 				})
 				if err != nil {
 					return err
 				}
-				cloudCh <- res.Cloud
+				var target core.ClusterTarget = gke
+				info := target.ClusterTargetInfo()
+				cloudCh <- info.Cloud
 				ctx.Export("oidcSecret", gcp.Secret(ctx, acc, "platform-internal-oidc").ApplyT(func(v string) string {
 					secCh <- v
 					return v

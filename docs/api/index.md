@@ -9,9 +9,9 @@ Complete Go API reference for OpenBase (`github.com/cloudvoyant/openbase/libs/co
 
 ## Packages
 
-- [OpenBase Portable Components (`libs/components/openbase`)](./openbase.md) — `Cluster`, `Kubeconfig`, `Project`, `Service`, `SandboxPool`, and memoized stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`).
-- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Memoized cross-stack lookups (`DefaultPlatform`, `DefaultShared`, `LookupPlatform`, `LookupShared`, `LookupEnv`), `ClusterDriver`, resource interfaces (`ServiceResource`), 4-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
-- [GCP (`libs/components/gcp`)](./gcp.md) — `Account` (with `Budgets`), `GKE` driver, `Secret`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
+- [OpenBase Portable Components (`libs/components/openbase`)](./openbase.md) — `ManagedCluster`, `Kubeconfig`, `Project`, `Service`, `SandboxPool`, and memoized stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`).
+- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Memoized cross-stack lookups (`DefaultPlatform`, `DefaultShared`, `LookupPlatform`, `LookupShared`, `LookupEnv`), `ClusterTarget`, resource interfaces (`ServiceResource`), 4-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
+- [GCP (`libs/components/gcp`)](./gcp.md) — `Account` (with `Budgets`), `GKECluster`, `Secret`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
 - [Vercel (`libs/components/vercel`)](./vercel.md) — `Account`, `Project`, `WebApp`, `CDNConfig`, `BlobStore`.
 - [Neon (`libs/components/neon`)](./neon.md) — `Account`, `Project`, `Database`.
 - [Kinde (`libs/components/kinde`)](./kinde.md) — `Account`, `Project`, `OidcApp`, `EnvironmentCredentials`.

@@ -16,8 +16,8 @@ var (
 
 // SandboxPoolArgs configures a portable isolated agent sandbox pool with automatic cluster placement.
 type SandboxPoolArgs struct {
-	// Cluster optionally overrides the target *openbase.Cluster or *openbase.ClusterRef directly (highest placement precedence).
-	Cluster ClusterInput
+	// Cluster optionally overrides the target *openbase.ManagedCluster or *openbase.ManagedClusterRef directly (highest placement precedence).
+	Cluster ManagedClusterInput
 	// ClusterName optionally selects a named cluster from DefaultPlatform(ctx).
 	ClusterName string
 	// ProjectName overrides ctx.Project() in canonical naming and OpenBase labels.

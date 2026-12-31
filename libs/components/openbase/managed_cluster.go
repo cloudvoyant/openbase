@@ -24,46 +24,46 @@ import (
 // Public API -----------------------------------------------------------------
 
 var (
-	_ core.AccountResource = (*Cluster)(nil)
-	_ ClusterInput         = (*Cluster)(nil)
-	_ ClusterInput         = (*ClusterRef)(nil)
-	_ core.ClusterDriver   = (*kubeconfigDriver)(nil)
+	_ core.AccountResource = (*ManagedCluster)(nil)
+	_ ManagedClusterInput  = (*ManagedCluster)(nil)
+	_ ManagedClusterInput  = (*ManagedClusterRef)(nil)
+	_ core.ClusterTarget   = kubeconfigTarget{}
 	_ core.IdentityBroker  = clusterWorkloadIdentityBroker{}
 )
 
 const (
-	// DefaultEnvoyGatewayVersion is the pinned Apache-2.0 Envoy Gateway Helm chart version installed by openbase.NewCluster.
+	// DefaultEnvoyGatewayVersion is the pinned Apache-2.0 Envoy Gateway Helm chart version installed by openbase.NewManagedCluster.
 	DefaultEnvoyGatewayVersion = "v1.10.1"
-	// DefaultCertManagerVersion is the pinned Apache-2.0 cert-manager Helm chart version installed by openbase.NewCluster.
+	// DefaultCertManagerVersion is the pinned Apache-2.0 cert-manager Helm chart version installed by openbase.NewManagedCluster.
 	DefaultCertManagerVersion = "v1.22.0"
-	// DefaultKnativeServingVersion is the pinned Apache-2.0 Knative Serving release version installed by openbase.NewCluster.
+	// DefaultKnativeServingVersion is the pinned Apache-2.0 Knative Serving release version installed by openbase.NewManagedCluster.
 	DefaultKnativeServingVersion = "knative-v1.24.2"
-	// DefaultKnativeNetGatewayVersion is the pinned Apache-2.0 Knative net-gateway-api release version installed by openbase.NewCluster.
+	// DefaultKnativeNetGatewayVersion is the pinned Apache-2.0 Knative net-gateway-api release version installed by openbase.NewManagedCluster.
 	DefaultKnativeNetGatewayVersion = "knative-v1.24.1"
-	// DefaultAgentSandboxVersion is the pinned Apache-2.0 kubernetes-sigs/agent-sandbox release version installed by openbase.NewCluster.
+	// DefaultAgentSandboxVersion is the pinned Apache-2.0 kubernetes-sigs/agent-sandbox release version installed by openbase.NewManagedCluster.
 	DefaultAgentSandboxVersion = "v1.0.15"
 	// DefaultACMEClusterIssuerName is the default cert-manager ClusterIssuer name provisioned for DNS-01 + HTTP-01 TLS.
 	DefaultACMEClusterIssuerName = "letsencrypt-dns"
 )
 
 var (
-	// ErrDriverRequired reports a missing Driver on ClusterArgs.
-	ErrDriverRequired = errors.New("openbase: ClusterArgs.Driver is required")
-	// ErrUnsupportedOrchestrator reports a ClusterDriver returning an orchestrator not yet supported by openbase.NewCluster.
+	// ErrTargetRequired reports a missing Target on ManagedClusterArgs.
+	ErrTargetRequired = errors.New("openbase: ManagedClusterArgs.Target is required")
+	// ErrUnsupportedOrchestrator reports a ClusterTarget returning an orchestrator not yet supported by openbase.NewManagedCluster.
 	ErrUnsupportedOrchestrator = errors.New("openbase: unsupported cluster orchestrator")
 	// ErrInvalidOIDCSecret reports malformed JSON or missing clientId/clientSecret in InternalAuthConfig.OIDCSecret.
 	ErrInvalidOIDCSecret = errors.New("openbase: invalid InternalAuth OIDCSecret JSON")
 )
 
-// ClusterInput is satisfied by in-memory *Cluster handles and cross-stack *ClusterRef lookups.
-type ClusterInput interface {
+// ManagedClusterInput is satisfied by in-memory *ManagedCluster handles and cross-stack *ManagedClusterRef lookups.
+type ManagedClusterInput interface {
 	openbaseClusterValues() openbaseClusterData
 }
 
-// InternalAuthConfig configures cluster-wide authentication for internal and preview-* services on openbase.Cluster.
+// InternalAuthConfig configures cluster-wide authentication for internal and preview-* services on openbase.ManagedCluster.
 type InternalAuthConfig struct {
 	// OIDCSecret optionally supplies a JSON secret payload (for example from gcp.Secret) containing issuerUrl, clientId, and clientSecret.
-	// RedirectURL ("https://auth.<baseDomain>/oauth2/callback") and CookieDomain ("<baseDomain>") are derived automatically from ClusterArgs.BaseDomain.
+	// RedirectURL ("https://auth.<baseDomain>/oauth2/callback") and CookieDomain ("<baseDomain>") are derived automatically from ManagedClusterArgs.BaseDomain.
 	OIDCSecret pulumi.StringInput
 	// OIDC configures explicit OAuth2/OIDC settings (overrides fields parsed from OIDCSecret when both are set).
 	OIDC *k8s.OIDCAuthConfig
@@ -75,14 +75,14 @@ type InternalAuthConfig struct {
 	PublicPaths []string
 }
 
-// ClusterArgs configures an OpenBase workload cluster (cloud provisioning via Driver plus Helm-managed ingress/TLS/Knative/sandbox add-ons).
-type ClusterArgs struct {
+// ManagedClusterArgs configures an OpenBase managed cluster layer (Helm-managed ingress/TLS/Knative/sandbox add-ons and Gateway policies) on top of a provisioned ClusterTarget.
+type ManagedClusterArgs struct {
 	// Org overrides the organization slug used in canonical naming and labels.
 	Org string
 	// Default marks this cluster as the default placement target when multiple clusters exist in the stack (at most one Default: true allowed).
 	Default bool
-	// Driver provisions or attaches the backing cluster infrastructure (for example gcp.GKE(...) or openbase.Kubeconfig(...)).
-	Driver core.ClusterDriver
+	// Target attaches the provisioned backing cluster (for example a *gcp.GKECluster or openbase.Kubeconfig(...)).
+	Target core.ClusterTarget
 	// BaseDomain sets the wildcard base domain served by the cluster's PublicGateway (for example "based.cloudvoyant.io").
 	BaseDomain string
 	// InternalAuth configures cluster-default Envoy Gateway authentication for internal and preview-* workloads.
@@ -97,20 +97,16 @@ type ClusterArgs struct {
 	ACMEEmail string
 	// SkipAddons disables installing Envoy Gateway, cert-manager, Knative Serving, and agent-sandbox add-ons (useful for pre-bootstrapped BYO clusters).
 	SkipAddons bool
-	// ProtectInfra applies pulumi.Protect(true) to underlying cloud cluster infrastructure (defaults to true).
-	ProtectInfra *bool
-	// ExtraLabels appends additional labels onto cluster-owned cloud and Kubernetes resources.
+	// ExtraLabels appends additional labels onto cluster-owned Kubernetes resources.
 	ExtraLabels map[string]string
-	// LegacyK8sAlias optionally preserves pre-existing top-level openbase:k8s:Cluster resources (for example "k8s") and PublicGateway IP during migration.
-	LegacyK8sAlias string
 }
 
-// Cluster is the provisioned OpenBase cluster handle combining cloud infrastructure, Helm add-ons, and a K8s() escape hatch.
-type Cluster struct {
+// ManagedCluster is the provisioned OpenBase cluster handle combining Helm add-ons, Gateway/TLS policies, and a K8s() escape hatch.
+type ManagedCluster struct {
 	pulumi.ResourceState
 	core.AccountMeta
 
-	// AddonResources lists the Helm releases and controller manifests provisioned by NewCluster.
+	// AddonResources lists the Helm releases and controller manifests provisioned by NewManagedCluster.
 	AddonResources []pulumi.Resource
 
 	// ClusterID is the stable cluster identifier exported in openbaseManifest.
@@ -151,13 +147,13 @@ type Cluster struct {
 	GCPProjectNumber pulumi.StringOutput
 
 	k8sCluster *k8s.Cluster
-	driverRes  *core.ClusterDriverResult
+	targetInfo core.ClusterTargetInfo
 	isDefault  bool
 	name       string
 }
 
-// ClusterRef provides typed cross-stack access to an openbase.Cluster (or legacy k8s.Cluster) exported in openbaseManifest.
-type ClusterRef struct {
+// ManagedClusterRef provides typed cross-stack access to an openbase.ManagedCluster (or legacy k8s.Cluster) exported in openbaseManifest.
+type ManagedClusterRef struct {
 	// ClusterID is the stable cluster identifier read from openbaseManifest.
 	ClusterID pulumi.StringOutput
 	// ClusterName is the backing cloud cluster name read from openbaseManifest.
@@ -187,33 +183,40 @@ type ClusterRef struct {
 	name   string
 }
 
-// Kubeconfig returns a BYO Kubernetes ClusterDriver backed by an existing kubeconfig YAML and optional context name.
-func Kubeconfig(kubeconfig pulumi.StringInput, context ...string) core.ClusterDriver {
+// Kubeconfig returns a BYO Kubernetes core.ClusterTarget backed by an existing kubeconfig YAML and optional context name.
+func Kubeconfig(kubeconfig pulumi.StringInput, context ...string) core.ClusterTarget {
 	ctxName := ""
 	if len(context) > 0 {
 		ctxName = strings.TrimSpace(context[0])
 	}
-	return &kubeconfigDriver{kubeconfig: kubeconfig, context: ctxName}
+	return kubeconfigTarget{kubeconfig: kubeconfig, context: ctxName}
 }
 
-// NewCluster provisions an OpenBase cluster (cloud infra via Driver plus Helm-managed Envoy Gateway, cert-manager, Knative, and agent-sandbox).
-func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pulumi.ResourceOption) (*Cluster, error) {
-	if args == nil || args.Driver == nil {
-		return nil, ErrDriverRequired
+// NewManagedCluster bootstraps OpenBase cluster add-ons (Helm Envoy Gateway, cert-manager, Knative, agent-sandbox) and Gateway policies onto a provisioned ClusterTarget.
+func NewManagedCluster(ctx *pulumi.Context, name string, args *ManagedClusterArgs, opts ...pulumi.ResourceOption) (*ManagedCluster, error) {
+	if args == nil || args.Target == nil {
+		return nil, ErrTargetRequired
 	}
 	name = goutils.OrDefault(strings.TrimSpace(name), "cluster")
 	spec := *args
 	if err := core.RecordClusterRegistration(ctx, name, spec.Default); err != nil {
 		return nil, err
 	}
+
+	targetInfo := spec.Target.ClusterTargetInfo()
+	orch := goutils.OrDefault(strings.TrimSpace(targetInfo.Orchestrator), "k8s")
+	if orch != "k8s" {
+		return nil, fmt.Errorf("%w: %q", ErrUnsupportedOrchestrator, orch)
+	}
+
 	orgScope := core.OrgScope(spec.Org, ctx.Organization())
 	baseDomain := core.NormalizeDomain(spec.BaseDomain)
-
-	res := &Cluster{
-		isDefault: spec.Default,
-		name:      name,
+	res := &ManagedCluster{
+		targetInfo: targetInfo,
+		isDefault:  spec.Default,
+		name:       name,
 	}
-	info, err := core.InitAccount(ctx, "openbase:openbase:Cluster", "openbase-cluster", res, &res.AccountMeta, core.AccountSpec{
+	info, err := core.InitAccount(ctx, "openbase:openbase:ManagedCluster", "openbase-cluster", res, &res.AccountMeta, core.AccountSpec{
 		Name: name,
 		Org:  orgScope,
 	}, opts...)
@@ -222,51 +225,48 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	}
 
 	// Enforce fail-fast cross-tier collision check when a dedicated cluster is created in infra/shared.
-	clusterIDOut := pulumi.String(info.CanonicalName).ToStringOutput()
-	if strings.EqualFold(ctx.Stack(), string(core.EnvShared)) {
-		if plat, pErr := core.DefaultPlatform(ctx); pErr == nil && plat != nil {
-			clusterIDOut = core.CheckCrossTierClusterConflict(plat, name, clusterIDOut)
+	clusterIDOut := resolveManagedClusterID(ctx, name, info.CanonicalName)
+
+	// 1. Resolve Gateway defaults and optional pre-Gateway Helm/controller bootstrap hook.
+	gw := resolveManagedClusterGateway(spec, targetInfo)
+	var preHook func(prov *kubernetes.Provider, cl *k8s.Cluster) ([]pulumi.Resource, error)
+	if !spec.SkipAddons {
+		preHook = func(prov *kubernetes.Provider, cl *k8s.Cluster) ([]pulumi.Resource, error) {
+			return installManagedClusterAddons(ctx, name, baseDomain, gw, spec, targetInfo, prov, cl, res)
 		}
 	}
 
-	// 1. Provision underlying cloud or BYO cluster via ClusterDriver.
-	protectInfra := true
-	if spec.ProtectInfra != nil {
-		protectInfra = *spec.ProtectInfra
-	}
-	driverRes, err := spec.Driver.Provision(ctx, name, res, core.ClusterDriverSpec{
-		Org:          orgScope,
-		BaseDomain:   baseDomain,
-		Default:      spec.Default,
-		ProtectInfra: protectInfra,
-		ExtraLabels:  spec.ExtraLabels,
-	})
-	if err != nil {
-		return nil, err
-	}
-	orch := goutils.OrDefault(strings.TrimSpace(driverRes.Orchestrator), "k8s")
-	if orch != "k8s" {
-		return nil, fmt.Errorf("%w: %q", ErrUnsupportedOrchestrator, orch)
-	}
-	res.driverRes = driverRes
-
-	// 2. Bootstrap Kubernetes cluster (Helm Envoy Gateway + cert-manager, Knative, agent-sandbox, PublicGateway, wildcard TLS).
-	k8sCluster, err := provisionOpenBaseK8sCluster(ctx, name, orgScope, baseDomain, spec, driverRes, res)
+	// 2. Provision cloud-agnostic Kubernetes cluster layer (Provider, add-ons, Gateway namespace, wildcard TLS, PublicGateway, InternalAuth).
+	k8sCluster, err := k8s.NewCluster(ctx, name+"-k8s", &k8s.ClusterArgs{
+		Org:                 orgScope,
+		Kubeconfig:          targetInfo.Kubeconfig,
+		Context:             targetInfo.Context,
+		BaseDomain:          pulumi.String(baseDomain),
+		InternalAuth:        buildK8sAuthConfig(spec.InternalAuth, baseDomain),
+		Gateway:             gw,
+		Resources:           spec.Resources,
+		AllowedProjects:     spec.AllowedProjects,
+		InstallAddons:       false,
+		ProviderDependsOn:   targetInfo.DependsOn,
+		PreGatewayHook:      preHook,
+		SkipManifestPublish: true,
+		ExtraLabels:         spec.ExtraLabels,
+	}, pulumi.Parent(res))
 	if err != nil {
 		return nil, err
 	}
 	res.k8sCluster = k8sCluster
 
-	populateClusterOutputs(clusterIDOut, orch, driverRes, k8sCluster, res)
-	res.PublishLink(ctx, buildOpenBaseClusterLink(info, res))
-	if err := ctx.RegisterResourceOutputs(res, buildClusterResourceOutputs(res)); err != nil {
+	populateManagedClusterOutputs(clusterIDOut, orch, targetInfo, k8sCluster, res)
+	res.PublishLink(ctx, buildManagedClusterLink(info, res))
+	if err := ctx.RegisterResourceOutputs(res, buildManagedClusterResourceOutputs(res)); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-// LookupCluster resolves an openbase.Cluster (or legacy k8s.Cluster) from a platform or shared ScopeRef.
-func LookupCluster(scope *core.ScopeRef, name ...string) *ClusterRef {
+// LookupManagedCluster resolves an openbase.ManagedCluster (or legacy k8s.Cluster) from a platform or shared ScopeRef.
+func LookupManagedCluster(scope *core.ScopeRef, name ...string) *ManagedClusterRef {
 	if scope == nil {
 		return nil
 	}
@@ -281,7 +281,7 @@ func LookupCluster(scope *core.ScopeRef, name ...string) *ClusterRef {
 	if len(name) > 0 {
 		alias = strings.TrimSpace(name[0])
 	}
-	return &ClusterRef{
+	return &ManagedClusterRef{
 		ClusterID:              attr("clusterId"),
 		ClusterName:            attr("clusterName", "gkeClusterName"),
 		Cloud:                  attr("cloud"),
@@ -300,7 +300,7 @@ func LookupCluster(scope *core.ScopeRef, name ...string) *ClusterRef {
 }
 
 // K8s returns the underlying *k8s.Cluster escape hatch (Provider, PublicGateway, WildcardCertificate) on Kubernetes-backed clusters.
-func (c *Cluster) K8s() *k8s.Cluster {
+func (c *ManagedCluster) K8s() *k8s.Cluster {
 	if c == nil {
 		return nil
 	}
@@ -308,12 +308,12 @@ func (c *Cluster) K8s() *k8s.Cluster {
 }
 
 // IdentityBroker returns the cluster's keyless cloud IdentityBroker (such as GKE Workload Identity) for cross-provider Links.
-func (c *Cluster) IdentityBroker() core.IdentityBroker {
+func (c *ManagedCluster) IdentityBroker() core.IdentityBroker {
 	if c == nil {
 		return nil
 	}
-	if c.driverRes != nil && c.driverRes.IdentityBroker != nil {
-		return c.driverRes.IdentityBroker
+	if c.targetInfo.IdentityBroker != nil {
+		return c.targetInfo.IdentityBroker
 	}
 	return clusterWorkloadIdentityBroker{
 		gcpProjectNumber:     c.GCPProjectNumber,
@@ -322,7 +322,7 @@ func (c *Cluster) IdentityBroker() core.IdentityBroker {
 }
 
 // K8sRef returns the underlying *k8s.ClusterRef escape hatch for cross-stack Kubernetes composition.
-func (r *ClusterRef) K8sRef() *k8s.ClusterRef {
+func (r *ManagedClusterRef) K8sRef() *k8s.ClusterRef {
 	if r == nil {
 		return nil
 	}
@@ -330,7 +330,7 @@ func (r *ClusterRef) K8sRef() *k8s.ClusterRef {
 }
 
 // IdentityBroker returns a keyless cloud IdentityBroker backed by this looked-up cluster's workload identity pool.
-func (r *ClusterRef) IdentityBroker() core.IdentityBroker {
+func (r *ManagedClusterRef) IdentityBroker() core.IdentityBroker {
 	if r == nil {
 		return nil
 	}
@@ -353,7 +353,7 @@ type openbaseClusterData struct {
 	name     string
 }
 
-func (c *Cluster) openbaseClusterValues() openbaseClusterData {
+func (c *ManagedCluster) openbaseClusterValues() openbaseClusterData {
 	if c == nil {
 		return openbaseClusterData{}
 	}
@@ -364,7 +364,7 @@ func (c *Cluster) openbaseClusterValues() openbaseClusterData {
 	}
 }
 
-func (r *ClusterRef) openbaseClusterValues() openbaseClusterData {
+func (r *ManagedClusterRef) openbaseClusterValues() openbaseClusterData {
 	if r == nil {
 		return openbaseClusterData{}
 	}
@@ -375,19 +375,18 @@ func (r *ClusterRef) openbaseClusterValues() openbaseClusterData {
 	}
 }
 
-type kubeconfigDriver struct {
+type kubeconfigTarget struct {
 	kubeconfig pulumi.StringInput
 	context    string
 }
 
-func (d *kubeconfigDriver) Provision(_ *pulumi.Context, name string, _ pulumi.Resource, _ core.ClusterDriverSpec) (*core.ClusterDriverResult, error) {
-	return &core.ClusterDriverResult{
+func (t kubeconfigTarget) ClusterTargetInfo() core.ClusterTargetInfo {
+	return core.ClusterTargetInfo{
 		Orchestrator: "k8s",
 		Cloud:        "byo",
-		ClusterName:  pulumi.String(name).ToStringOutput(),
-		Kubeconfig:   pulumix.OptionalSecretString(d.kubeconfig),
-		Context:      d.context,
-	}, nil
+		Kubeconfig:   pulumix.OptionalSecretString(t.kubeconfig),
+		Context:      t.context,
+	}
 }
 
 type clusterWorkloadIdentityBroker struct {
@@ -417,6 +416,28 @@ func (b clusterWorkloadIdentityBroker) ResolvePrincipal(_ *pulumi.Context, _ cor
 		return fmt.Sprintf("principal://iam.googleapis.com/projects/%s/locations/global/workloadIdentityPools/%s/subject/ns/%s/sa/%s", projNum, pool, ns, sa)
 	}).(pulumi.StringOutput)
 	return core.PrincipalGrant{Provider: "gcp", Member: member}, nil
+}
+
+func resolveManagedClusterID(ctx *pulumi.Context, name, canonicalName string) pulumi.StringOutput {
+	clusterIDOut := pulumi.String(canonicalName).ToStringOutput()
+	if strings.EqualFold(ctx.Stack(), string(core.EnvShared)) {
+		if plat, pErr := core.DefaultPlatform(ctx); pErr == nil && plat != nil {
+			clusterIDOut = core.CheckCrossTierClusterConflict(plat, name, clusterIDOut)
+		}
+	}
+	return clusterIDOut
+}
+
+func resolveManagedClusterGateway(spec ManagedClusterArgs, targetInfo core.ClusterTargetInfo) *k8s.GatewayConfig {
+	gw := &k8s.GatewayConfig{}
+	if spec.Gateway != nil {
+		*gw = *spec.Gateway
+	}
+	hasACMEDNS := pulumix.IsSet(targetInfo.ACMEDNSZoneID)
+	if gw.TLSClusterIssuer == "" && gw.TLSSecretName == nil && (hasACMEDNS || strings.TrimSpace(spec.ACMEEmail) != "") {
+		gw.TLSClusterIssuer = DefaultACMEClusterIssuerName
+	}
+	return gw
 }
 
 type internalOIDCPayload struct {
@@ -497,70 +518,19 @@ func overlayOIDCConfig(dst, src *k8s.OIDCAuthConfig) {
 	}
 }
 
-func provisionOpenBaseK8sCluster(
+func installManagedClusterAddons(
 	ctx *pulumi.Context,
-	name, orgScope, baseDomain string,
-	spec ClusterArgs,
-	driverRes *core.ClusterDriverResult,
-	res *Cluster,
-) (*k8s.Cluster, error) {
-	gw := &k8s.GatewayConfig{}
-	if spec.Gateway != nil {
-		*gw = *spec.Gateway
-	}
-	hasACMEDNS := pulumix.IsSet(driverRes.ACMEDNSZoneID)
-	if gw.TLSClusterIssuer == "" && gw.TLSSecretName == nil && (hasACMEDNS || strings.TrimSpace(spec.ACMEEmail) != "") {
-		gw.TLSClusterIssuer = DefaultACMEClusterIssuerName
-	}
-
-	k8sName := name + "-k8s"
-	k8sOpts := []pulumi.ResourceOption{pulumi.Parent(res)}
-	legacyPrefix := ""
-	if legacy := strings.TrimSpace(spec.LegacyK8sAlias); legacy != "" {
-		k8sName = legacy
-		legacyPrefix = legacy
-		k8sOpts = append(k8sOpts, pulumi.Aliases([]pulumi.Alias{{
-			Name:     pulumi.String(legacy),
-			NoParent: pulumi.Bool(true),
-		}}))
-	}
-
-	var preHook func(prov *kubernetes.Provider, cl *k8s.Cluster) ([]pulumi.Resource, error)
-	if !spec.SkipAddons {
-		preHook = func(prov *kubernetes.Provider, cl *k8s.Cluster) ([]pulumi.Resource, error) {
-			return installOpenBaseClusterAddons(ctx, name, legacyPrefix, baseDomain, gw, spec, driverRes, prov, cl, res)
-		}
-	}
-
-	return k8s.NewCluster(ctx, k8sName, &k8s.ClusterArgs{
-		Org:                 orgScope,
-		Kubeconfig:          driverRes.Kubeconfig,
-		Context:             driverRes.Context,
-		BaseDomain:          pulumi.String(baseDomain),
-		InternalAuth:        buildK8sAuthConfig(spec.InternalAuth, baseDomain),
-		Gateway:             gw,
-		Resources:           spec.Resources,
-		AllowedProjects:     spec.AllowedProjects,
-		InstallAddons:       false,
-		ProviderDependsOn:   driverRes.DependsOn,
-		PreGatewayHook:      preHook,
-		SkipManifestPublish: true,
-		ExtraLabels:         spec.ExtraLabels,
-	}, k8sOpts...)
-}
-
-func installOpenBaseClusterAddons(
-	ctx *pulumi.Context,
-	name, legacyPrefix, baseDomain string,
+	prefix, baseDomain string,
 	gw *k8s.GatewayConfig,
-	spec ClusterArgs,
-	driverRes *core.ClusterDriverResult,
+	spec ManagedClusterArgs,
+	targetInfo core.ClusterTargetInfo,
 	prov *kubernetes.Provider,
 	k8sCluster *k8s.Cluster,
-	res *Cluster,
+	res *ManagedCluster,
 ) ([]pulumi.Resource, error) {
-	prefix := goutils.OrDefault(legacyPrefix, name)
 	gwClassName := goutils.OrDefault(gw.ClassName, k8s.DefaultGatewayClassName)
+	k8sParent := pulumi.Parent(k8sCluster)
+	k8sProv := pulumi.Provider(prov)
 
 	// 1. Envoy Gateway via Helm release (with Backend extension API enabled natively via chart values, avoiding SSA ConfigMapPatch conflicts).
 	egRelease, err := helm.NewRelease(ctx, prefix+"-helm-envoy-gateway", &helm.ReleaseArgs{
@@ -578,7 +548,7 @@ func installOpenBaseClusterAddons(
 				},
 			},
 		},
-	}, pulumi.Parent(k8sCluster), pulumi.Provider(prov))
+	}, k8sParent, k8sProv)
 	if err != nil {
 		return nil, err
 	}
@@ -592,7 +562,7 @@ func installOpenBaseClusterAddons(
 		OtherFields: kubernetes.UntypedArgs{
 			"spec": map[string]any{"controllerName": "gateway.envoyproxy.io/gatewayclass-controller"},
 		},
-	}, pulumi.Parent(k8sCluster), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{egRelease}))
+	}, k8sParent, k8sProv, pulumi.DependsOn([]pulumi.Resource{egRelease}))
 	if err != nil {
 		return nil, err
 	}
@@ -600,97 +570,174 @@ func installOpenBaseClusterAddons(
 
 	// 3. Optional cert-manager via Helm release (with crds.enabled=true and keyless GKE WIF annotation via values) + ClusterIssuer.
 	if gw.TLSClusterIssuer != "" {
-		cmDeps, err := installCertManagerAndIssuer(ctx, prefix, baseDomain, gw, spec, driverRes, prov, k8sCluster)
+		cmRelease, err := helm.NewRelease(ctx, prefix+"-helm-cert-manager", &helm.ReleaseArgs{
+			Name:            pulumi.String("cert-manager"),
+			Chart:           pulumi.String("cert-manager"),
+			Version:         pulumi.String(DefaultCertManagerVersion),
+			Namespace:       pulumi.String("cert-manager"),
+			CreateNamespace: pulumi.Bool(true),
+			RepositoryOpts:  &helm.RepositoryOptsArgs{Repo: pulumi.String("https://charts.jetstack.io")},
+			Values:          buildCertManagerHelmValues(targetInfo),
+		}, k8sParent, k8sProv)
 		if err != nil {
 			return nil, err
 		}
-		allDeps = append(allDeps, cmDeps...)
+		allDeps = append(allDeps, cmRelease)
+
+		if acmeEmail := resolveACMEEmail(spec.ACMEEmail, baseDomain); acmeEmail != "" {
+			issuer, err := apiextensions.NewCustomResource(ctx, prefix+"-cert-manager-cluster-issuer", &apiextensions.CustomResourceArgs{
+				ApiVersion: pulumi.String("cert-manager.io/v1"),
+				Kind:       pulumi.String("ClusterIssuer"),
+				Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(gw.TLSClusterIssuer)},
+				OtherFields: kubernetes.UntypedArgs{
+					"spec": map[string]any{
+						"acme": map[string]any{
+							"email":  acmeEmail,
+							"server": "https://acme-v02.api.letsencrypt.org/directory",
+							"privateKeySecretRef": map[string]any{
+								"name": gw.TLSClusterIssuer + "-account-key",
+							},
+							"solvers": buildACMESolvers(baseDomain, targetInfo, k8sCluster),
+						},
+					},
+				},
+			}, k8sParent, k8sProv, pulumi.DependsOn([]pulumi.Resource{cmRelease}))
+			if err != nil {
+				return nil, err
+			}
+			allDeps = append(allDeps, issuer)
+		}
 	}
 
-	// 4. Knative Serving + net-gateway-api (ClusterIP local gateway) + agent-sandbox.
-	knDeps, err := installKnativeAndSandboxAddons(ctx, prefix, gwClassName, prov, k8sCluster, egRelease, gwClass)
+	// 4. Knative Serving + net-gateway-api + agent-sandbox release manifests.
+	var knDeps []pulumi.Resource
+	prevDeps := []pulumi.Resource{egRelease}
+	for _, m := range managedClusterManifests {
+		cf, err := yamlv2.NewConfigFile(ctx, fmt.Sprintf("%s-addon-%s", prefix, m.suffix), &yamlv2.ConfigFileArgs{
+			File: pulumi.String(m.url),
+		}, k8sParent, k8sProv, pulumi.DependsOn(prevDeps))
+		if err != nil {
+			return nil, err
+		}
+		knDeps = append(knDeps, cf)
+		prevDeps = []pulumi.Resource{cf}
+	}
+	allDeps = append(allDeps, knDeps...)
+
+	// 5. Knative local ClusterIP EnvoyProxy + Gateway + ConfigMap patches.
+	localProxy, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-proxy", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("gateway.envoyproxy.io/v1alpha1"),
+		Kind:       pulumi.String("EnvoyProxy"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("knative-local-proxy"), Namespace: pulumi.String("knative-serving")},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": map[string]any{
+				"provider": map[string]any{
+					"type": "Kubernetes",
+					"kubernetes": map[string]any{
+						"envoyService": map[string]any{"name": knativeLocalServiceName, "type": "ClusterIP"},
+					},
+				},
+			},
+		},
+	}, k8sParent, k8sProv, pulumi.DependsOn(knDeps))
 	if err != nil {
 		return nil, err
 	}
-	allDeps = append(allDeps, knDeps...)
+
+	localGWDeps := append(append([]pulumi.Resource(nil), knDeps...), gwClass, localProxy)
+	localGW, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-gw", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("gateway.networking.k8s.io/v1"),
+		Kind:       pulumi.String("Gateway"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("knative-local-gateway"), Namespace: pulumi.String("knative-serving")},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": map[string]any{
+				"gatewayClassName": gwClassName,
+				"infrastructure": map[string]any{
+					"parametersRef": map[string]any{"group": "gateway.envoyproxy.io", "kind": "EnvoyProxy", "name": "knative-local-proxy"},
+				},
+				"listeners": []map[string]any{
+					{"name": "http", "protocol": "HTTP", "port": 80, "allowedRoutes": map[string]any{"namespaces": map[string]any{"from": "All"}}},
+				},
+			},
+		},
+	}, k8sParent, k8sProv, pulumi.DependsOn(localGWDeps))
+	if err != nil {
+		return nil, err
+	}
+	allDeps = append(allDeps, localProxy, localGW)
+
+	patchDeps := append(append([]pulumi.Resource(nil), knDeps...), localGW)
+	for _, p := range knativeConfigPatches(gwClassName) {
+		cm, err := corev1.NewConfigMapPatch(ctx, prefix+"-"+p.resSuffix, &corev1.ConfigMapPatchArgs{
+			Metadata: &metav1.ObjectMetaPatchArgs{Name: pulumi.String(p.cmName), Namespace: pulumi.String("knative-serving")},
+			Data:     p.data,
+		}, k8sParent, k8sProv, pulumi.DependsOn(patchDeps))
+		if err != nil {
+			return nil, err
+		}
+		allDeps = append(allDeps, cm)
+	}
+
 	res.AddonResources = allDeps
 	return allDeps, nil
 }
 
-func installCertManagerAndIssuer(
-	ctx *pulumi.Context,
-	prefix, baseDomain string,
-	gw *k8s.GatewayConfig,
-	spec ClusterArgs,
-	driverRes *core.ClusterDriverResult,
-	prov *kubernetes.Provider,
-	k8sCluster *k8s.Cluster,
-) ([]pulumi.Resource, error) {
+var managedClusterManifests = []struct{ suffix, url string }{
+	{"knative-crds", "https://github.com/knative/serving/releases/download/" + DefaultKnativeServingVersion + "/serving-crds.yaml"},
+	{"knative-core", "https://github.com/knative/serving/releases/download/" + DefaultKnativeServingVersion + "/serving-core.yaml"},
+	{"knative-net-gateway", "https://github.com/knative-extensions/net-gateway-api/releases/download/" + DefaultKnativeNetGatewayVersion + "/net-gateway-api.yaml"},
+	{"agent-sandbox", "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + DefaultAgentSandboxVersion + "/sandbox-with-extensions.yaml"},
+}
+
+type knativeConfigPatch struct {
+	resSuffix string
+	cmName    string
+	data      pulumi.StringMap
+}
+
+func knativeConfigPatches(gwClassName string) []knativeConfigPatch {
+	return []knativeConfigPatch{
+		{"knative-config-network", "config-network", pulumi.StringMap{"ingress-class": pulumi.String("gateway-api.ingress.networking.knative.dev")}},
+		{"knative-config-gateway", "config-gateway", pulumi.StringMap{"local-gateways": pulumi.String(fmt.Sprintf("- class: %s\n  gateway: knative-serving/knative-local-gateway\n  service: envoy-gateway-system/%s\n", gwClassName, knativeLocalServiceName))}},
+		{"knative-config-defaults", "config-defaults", pulumi.StringMap{"max-revision-timeout-seconds": pulumi.String("3600"), "revision-timeout-seconds": pulumi.String("300")}},
+		{"knative-config-deployment", "config-deployment", pulumi.StringMap{"queue-sidecar-cpu-request": pulumi.String("10m"), "queue-sidecar-memory-request": pulumi.String("32Mi")}},
+	}
+}
+
+func buildCertManagerHelmValues(targetInfo core.ClusterTargetInfo) pulumi.Map {
 	cmValues := pulumi.Map{
 		"crds": pulumi.Map{"enabled": pulumi.Bool(true)},
 	}
-	if pulumix.IsSet(driverRes.ACMEServiceAccountEmail) {
+	if pulumix.IsSet(targetInfo.ACMEServiceAccountEmail) {
 		cmValues["serviceAccount"] = pulumi.Map{
 			"annotations": pulumi.Map{
-				"iam.gke.io/gcp-service-account": driverRes.ACMEServiceAccountEmail,
+				"iam.gke.io/gcp-service-account": targetInfo.ACMEServiceAccountEmail,
 			},
 		}
 	}
-	cmRelease, err := helm.NewRelease(ctx, prefix+"-helm-cert-manager", &helm.ReleaseArgs{
-		Name:            pulumi.String("cert-manager"),
-		Chart:           pulumi.String("cert-manager"),
-		Version:         pulumi.String(DefaultCertManagerVersion),
-		Namespace:       pulumi.String("cert-manager"),
-		CreateNamespace: pulumi.Bool(true),
-		RepositoryOpts:  &helm.RepositoryOptsArgs{Repo: pulumi.String("https://charts.jetstack.io")},
-		Values:          cmValues,
-	}, pulumi.Parent(k8sCluster), pulumi.Provider(prov))
-	if err != nil {
-		return nil, err
-	}
-
-	acmeEmail := strings.TrimSpace(spec.ACMEEmail)
-	if acmeEmail == "" && baseDomain != "" {
-		acmeEmail = "ops@" + baseDomain
-	}
-	if acmeEmail == "" {
-		return []pulumi.Resource{cmRelease}, nil
-	}
-
-	solvers := buildACMESolvers(baseDomain, driverRes, k8sCluster)
-	issuer, err := apiextensions.NewCustomResource(ctx, prefix+"-cert-manager-cluster-issuer", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("cert-manager.io/v1"),
-		Kind:       pulumi.String("ClusterIssuer"),
-		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(gw.TLSClusterIssuer)},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"acme": map[string]any{
-					"email":  acmeEmail,
-					"server": "https://acme-v02.api.letsencrypt.org/directory",
-					"privateKeySecretRef": map[string]any{
-						"name": gw.TLSClusterIssuer + "-account-key",
-					},
-					"solvers": solvers,
-				},
-			},
-		},
-	}, pulumi.Parent(k8sCluster), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{cmRelease}))
-	if err != nil {
-		return nil, err
-	}
-	return []pulumi.Resource{cmRelease, issuer}, nil
+	return cmValues
 }
 
-func buildACMESolvers(baseDomain string, driverRes *core.ClusterDriverResult, k8sCluster *k8s.Cluster) []map[string]any {
+func resolveACMEEmail(explicit, baseDomain string) string {
+	if email := strings.TrimSpace(explicit); email != "" {
+		return email
+	}
+	if baseDomain != "" {
+		return "ops@" + baseDomain
+	}
+	return ""
+}
+
+func buildACMESolvers(baseDomain string, targetInfo core.ClusterTargetInfo, k8sCluster *k8s.Cluster) []map[string]any {
 	var solvers []map[string]any
-	if baseDomain != "" && pulumix.IsSet(driverRes.ACMEDNSZoneID) && pulumix.IsSet(driverRes.GCPProject) {
+	if baseDomain != "" && pulumix.IsSet(targetInfo.ACMEDNSZoneID) && pulumix.IsSet(targetInfo.GCPProject) {
 		solvers = append(solvers, map[string]any{
 			"selector": map[string]any{"dnsZones": []string{baseDomain}},
 			"dns01": map[string]any{
 				"cnameStrategy": "Follow",
 				"cloudDNS": map[string]any{
-					"project":        driverRes.GCPProject,
-					"hostedZoneName": driverRes.ACMEDNSZoneID,
+					"project":        targetInfo.GCPProject,
+					"hostedZoneName": targetInfo.ACMEDNSZoneID,
 				},
 			},
 		})
@@ -711,151 +758,38 @@ func buildACMESolvers(baseDomain string, driverRes *core.ClusterDriverResult, k8
 	return solvers
 }
 
-func installKnativeAndSandboxAddons(
-	ctx *pulumi.Context,
-	prefix, gwClassName string,
-	prov *kubernetes.Provider,
-	k8sCluster *k8s.Cluster,
-	egRelease, gwClass pulumi.Resource,
-) ([]pulumi.Resource, error) {
-	manifests := []struct{ suffix, url string }{
-		{"knative-crds", "https://github.com/knative/serving/releases/download/" + DefaultKnativeServingVersion + "/serving-crds.yaml"},
-		{"knative-core", "https://github.com/knative/serving/releases/download/" + DefaultKnativeServingVersion + "/serving-core.yaml"},
-		{"knative-net-gateway", "https://github.com/knative-extensions/net-gateway-api/releases/download/" + DefaultKnativeNetGatewayVersion + "/net-gateway-api.yaml"},
-		{"agent-sandbox", "https://github.com/kubernetes-sigs/agent-sandbox/releases/download/" + DefaultAgentSandboxVersion + "/sandbox-with-extensions.yaml"},
-	}
-	var allDeps []pulumi.Resource
-	prevDeps := []pulumi.Resource{egRelease}
-	for _, m := range manifests {
-		cf, err := yamlv2.NewConfigFile(ctx, fmt.Sprintf("%s-addon-%s", prefix, m.suffix), &yamlv2.ConfigFileArgs{
-			File: pulumi.String(m.url),
-		}, pulumi.Parent(k8sCluster), pulumi.Provider(prov), pulumi.DependsOn(prevDeps))
-		if err != nil {
-			return nil, err
-		}
-		allDeps = append(allDeps, cf)
-		prevDeps = []pulumi.Resource{cf}
-	}
-
-	knCfgDeps, err := configureKnativeLocalGateway(ctx, prefix, gwClassName, prov, k8sCluster, gwClass, allDeps)
-	if err != nil {
-		return nil, err
-	}
-	return append(allDeps, knCfgDeps...), nil
-}
-
-func configureKnativeLocalGateway(
-	ctx *pulumi.Context,
-	prefix, gwClassName string,
-	prov *kubernetes.Provider,
-	k8sCluster *k8s.Cluster,
-	gwClass pulumi.Resource,
-	addonDeps []pulumi.Resource,
-) ([]pulumi.Resource, error) {
-	baseOpts := []pulumi.ResourceOption{
-		pulumi.Parent(k8sCluster),
-		pulumi.Provider(prov),
-		pulumi.DependsOn(addonDeps),
-	}
-	localProxy, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-proxy", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("gateway.envoyproxy.io/v1alpha1"),
-		Kind:       pulumi.String("EnvoyProxy"),
-		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("knative-local-proxy"), Namespace: pulumi.String("knative-serving")},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"provider": map[string]any{
-					"type": "Kubernetes",
-					"kubernetes": map[string]any{
-						"envoyService": map[string]any{"name": knativeLocalServiceName, "type": "ClusterIP"},
-					},
-				},
-			},
-		},
-	}, baseOpts...)
-	if err != nil {
-		return nil, err
-	}
-
-	gwOpts := append(append([]pulumi.ResourceOption(nil), baseOpts...), pulumi.DependsOn([]pulumi.Resource{gwClass, localProxy}))
-	localGW, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-gw", &apiextensions.CustomResourceArgs{
-		ApiVersion: pulumi.String("gateway.networking.k8s.io/v1"),
-		Kind:       pulumi.String("Gateway"),
-		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("knative-local-gateway"), Namespace: pulumi.String("knative-serving")},
-		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{
-				"gatewayClassName": gwClassName,
-				"infrastructure": map[string]any{
-					"parametersRef": map[string]any{"group": "gateway.envoyproxy.io", "kind": "EnvoyProxy", "name": "knative-local-proxy"},
-				},
-				"listeners": []map[string]any{
-					{"name": "http", "protocol": "HTTP", "port": 80, "allowedRoutes": map[string]any{"namespaces": map[string]any{"from": "All"}}},
-				},
-			},
-		},
-	}, gwOpts...)
-	if err != nil {
-		return nil, err
-	}
-
-	patches := []struct {
-		resSuffix string
-		cmName    string
-		data      pulumi.StringMap
-	}{
-		{"knative-config-network", "config-network", pulumi.StringMap{"ingress-class": pulumi.String("gateway-api.ingress.networking.knative.dev")}},
-		{"knative-config-gateway", "config-gateway", pulumi.StringMap{"local-gateways": pulumi.String(fmt.Sprintf("- class: %s\n  gateway: knative-serving/knative-local-gateway\n  service: envoy-gateway-system/%s\n", gwClassName, knativeLocalServiceName))}},
-		{"knative-config-defaults", "config-defaults", pulumi.StringMap{"max-revision-timeout-seconds": pulumi.String("3600"), "revision-timeout-seconds": pulumi.String("300")}},
-		{"knative-config-deployment", "config-deployment", pulumi.StringMap{"queue-sidecar-cpu-request": pulumi.String("10m"), "queue-sidecar-memory-request": pulumi.String("32Mi")}},
-	}
-	patchOpts := append(append([]pulumi.ResourceOption(nil), baseOpts...), pulumi.DependsOn([]pulumi.Resource{localGW}))
-	out := []pulumi.Resource{localProxy, localGW}
-	for _, p := range patches {
-		cm, err := corev1.NewConfigMapPatch(ctx, prefix+"-"+p.resSuffix, &corev1.ConfigMapPatchArgs{
-			Metadata: &metav1.ObjectMetaPatchArgs{Name: pulumi.String(p.cmName), Namespace: pulumi.String("knative-serving")},
-			Data:     p.data,
-		}, patchOpts...)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, cm)
-	}
-	return out, nil
-}
-
-func populateClusterOutputs(
+func populateManagedClusterOutputs(
 	clusterID pulumi.StringOutput,
 	orch string,
-	driverRes *core.ClusterDriverResult,
+	targetInfo core.ClusterTargetInfo,
 	k8sCluster *k8s.Cluster,
-	res *Cluster,
+	res *ManagedCluster,
 ) {
-	empty := pulumi.String("").ToStringOutput()
 	res.ClusterID = clusterID
-	res.ClusterName = pulumix.OrDefaultString(driverRes.ClusterName, res.name)
-	res.Cloud = pulumi.String(goutils.OrDefault(driverRes.Cloud, "byo")).ToStringOutput()
+	res.ClusterName = pulumix.OrDefaultString(targetInfo.ClusterName, res.name)
+	res.Cloud = pulumi.String(goutils.OrDefault(targetInfo.Cloud, "byo")).ToStringOutput()
 	res.Orchestrator = pulumi.String(orch).ToStringOutput()
-	res.Endpoint = pulumix.OrDefaultString(driverRes.Endpoint, "")
+	res.Endpoint = pulumix.OrDefaultString(targetInfo.Endpoint, "")
 	res.BaseDomain = k8sCluster.BaseDomain
 	res.GatewayNamespace = k8sCluster.GatewayNamespace
 	res.PublicGatewayName = k8sCluster.PublicGatewayName
 	res.PublicGatewayIP = extractGatewayIP(k8sCluster.PublicGateway)
 	res.ProtectionBypassHeader = k8sCluster.ProtectionBypassHeader
 	res.ProtectionBypassSecret = k8sCluster.ProtectionBypassSecret
-	res.ACMEClusterIssuer = pulumix.OrDefaultString(driverRes.ACMEClusterIssuer, "")
-	res.ACMEDNSZoneName = pulumix.OrDefaultString(driverRes.ACMEDNSZoneName, "")
-	if driverRes.ACMEDNSNameServers != (pulumi.StringArrayOutput{}) {
-		res.ACMEDNSNameServers = driverRes.ACMEDNSNameServers
+	res.ACMEClusterIssuer = pulumix.OrDefaultString(targetInfo.ACMEClusterIssuer, "")
+	res.ACMEDNSZoneName = pulumix.OrDefaultString(targetInfo.ACMEDNSZoneName, "")
+	if targetInfo.ACMEDNSNameServers != (pulumi.StringArrayOutput{}) {
+		res.ACMEDNSNameServers = targetInfo.ACMEDNSNameServers
 	} else {
 		res.ACMEDNSNameServers = pulumi.StringArray{}.ToStringArrayOutput()
 	}
-	res.ACMEServiceAccountEmail = pulumix.OrDefaultString(driverRes.ACMEServiceAccountEmail, "")
-	res.WorkloadIdentityPool = pulumix.OrDefaultString(driverRes.WorkloadIdentityPool, "")
-	res.GCPProject = pulumix.OrDefaultString(driverRes.GCPProject, "")
-	res.GCPProjectNumber = pulumix.OrDefaultString(driverRes.GCPProjectNumber, "")
-	_ = empty
+	res.ACMEServiceAccountEmail = pulumix.OrDefaultString(targetInfo.ACMEServiceAccountEmail, "")
+	res.WorkloadIdentityPool = pulumix.OrDefaultString(targetInfo.WorkloadIdentityPool, "")
+	res.GCPProject = pulumix.OrDefaultString(targetInfo.GCPProject, "")
+	res.GCPProjectNumber = pulumix.OrDefaultString(targetInfo.GCPProjectNumber, "")
 }
 
-func buildOpenBaseClusterLink(info core.AccountInfo, res *Cluster) core.LinkDescriptor {
+func buildManagedClusterLink(info core.AccountInfo, res *ManagedCluster) core.LinkDescriptor {
 	attrs := map[string]pulumi.StringOutput{}
 	for k, v := range res.k8sCluster.ManifestAttributes() {
 		attrs[k] = v
@@ -866,8 +800,8 @@ func buildOpenBaseClusterLink(info core.AccountInfo, res *Cluster) core.LinkDesc
 	attrs["orchestrator"] = res.Orchestrator
 	attrs["default"] = pulumi.String(strconv.FormatBool(res.isDefault)).ToStringOutput()
 	attrs["endpoint"] = res.Endpoint
-	attrs["kubeconfig"] = pulumix.OptionalSecretString(res.driverRes.Kubeconfig)
-	attrs["context"] = pulumi.String(res.driverRes.Context).ToStringOutput()
+	attrs["kubeconfig"] = pulumix.OptionalSecretString(res.targetInfo.Kubeconfig)
+	attrs["context"] = pulumi.String(res.targetInfo.Context).ToStringOutput()
 	attrs["gatewayNamespace"] = res.GatewayNamespace
 	attrs["publicGatewayName"] = res.PublicGatewayName
 	attrs["publicGatewayIp"] = res.PublicGatewayIP
@@ -880,7 +814,7 @@ func buildOpenBaseClusterLink(info core.AccountInfo, res *Cluster) core.LinkDesc
 	attrs["acmeClusterIssuer"] = res.ACMEClusterIssuer
 	attrs["acmeDnsZoneName"] = res.ACMEDNSZoneName
 	attrs["acmeServiceAccountEmail"] = res.ACMEServiceAccountEmail
-	for k, v := range res.driverRes.ExtraAttributes {
+	for k, v := range res.targetInfo.ExtraAttributes {
 		attrs[k] = v
 	}
 	exports := map[string]pulumi.Input{
@@ -889,7 +823,7 @@ func buildOpenBaseClusterLink(info core.AccountInfo, res *Cluster) core.LinkDesc
 		"publicGatewayIp":        res.PublicGatewayIP,
 		"protectionBypassSecret": res.ProtectionBypassSecret,
 	}
-	if pulumix.IsSet(res.driverRes.ACMEDNSZoneName) {
+	if pulumix.IsSet(res.targetInfo.ACMEDNSZoneName) {
 		exports["acmeDnsNameServers"] = res.ACMEDNSNameServers
 		exports["acmeDnsZoneName"] = res.ACMEDNSZoneName
 		exports["acmeServiceAccountEmail"] = res.ACMEServiceAccountEmail
@@ -902,7 +836,7 @@ func buildOpenBaseClusterLink(info core.AccountInfo, res *Cluster) core.LinkDesc
 	}
 }
 
-func buildClusterResourceOutputs(res *Cluster) pulumi.Map {
+func buildManagedClusterResourceOutputs(res *ManagedCluster) pulumi.Map {
 	return pulumi.Map{
 		"clusterId":               res.ClusterID,
 		"clusterName":             res.ClusterName,

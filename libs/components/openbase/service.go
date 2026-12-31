@@ -35,9 +35,9 @@ const (
 
 // ServiceArgs configures a portable OpenBase application service with automatic cluster placement and cross-provider Links brokering.
 type ServiceArgs struct {
-	// Cluster optionally overrides the target *openbase.Cluster or *openbase.ClusterRef directly (highest placement precedence).
-	Cluster ClusterInput
-	// ClusterName optionally selects a named cluster from DefaultPlatform(ctx) without calling LookupCluster manually.
+	// Cluster optionally overrides the target *openbase.ManagedCluster or *openbase.ManagedClusterRef directly (highest placement precedence).
+	Cluster ManagedClusterInput
+	// ClusterName optionally selects a named cluster from DefaultPlatform(ctx) without calling LookupManagedCluster manually.
 	ClusterName string
 	// ProjectName overrides ctx.Project() in canonical naming and OpenBase labels.
 	ProjectName string
@@ -282,7 +282,7 @@ func (r *ServiceRef) Link() core.LinkDescriptor {
 
 // Private helpers ------------------------------------------------------------
 
-func resolveTargetCluster(ctx *pulumi.Context, explicit ClusterInput, clusterName string) (openbaseClusterData, error) {
+func resolveTargetCluster(ctx *pulumi.Context, explicit ManagedClusterInput, clusterName string) (openbaseClusterData, error) {
 	// 1. Explicit Cluster handle on ServiceArgs/SandboxPoolArgs.
 	if explicit != nil {
 		return explicit.openbaseClusterValues(), nil
@@ -295,7 +295,7 @@ func resolveTargetCluster(ctx *pulumi.Context, explicit ClusterInput, clusterNam
 
 	// 2. Explicit ClusterName override on ServiceArgs/SandboxPoolArgs.
 	if trimmed := strings.TrimSpace(clusterName); trimmed != "" {
-		return LookupCluster(plat, trimmed).openbaseClusterValues(), nil
+		return LookupManagedCluster(plat, trimmed).openbaseClusterValues(), nil
 	}
 
 	// 3. Check infra/shared for openbase.Project DefaultCluster pin (skip on shared/platform stacks).
@@ -309,10 +309,10 @@ func resolveTargetCluster(ctx *pulumi.Context, explicit ClusterInput, clusterNam
 	}
 
 	// 4. Platform default (sole cluster or unique Default: true; fails fast on ambiguity or multiple defaults).
-	return LookupCluster(plat).openbaseClusterValues(), nil
+	return LookupManagedCluster(plat).openbaseClusterValues(), nil
 }
 
-func lookupDynamicCluster(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *ClusterRef {
+func lookupDynamicCluster(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *ManagedClusterRef {
 	kinds := []string{"openbase-cluster", "k8s-cluster"}
 	attr := func(key string, fallback ...string) pulumi.StringOutput {
 		return pulumix.Unsecret(plat.ManifestKindsAttrByName(kinds, dynamicName, key, fallback...))
@@ -320,7 +320,7 @@ func lookupDynamicCluster(plat *core.ScopeRef, dynamicName pulumi.StringOutput) 
 	secAttr := func(key string, fallback ...string) pulumi.StringOutput {
 		return pulumix.Secret(plat.ManifestKindsAttrByName(kinds, dynamicName, key, fallback...))
 	}
-	return &ClusterRef{
+	return &ManagedClusterRef{
 		ClusterID:              attr("clusterId"),
 		ClusterName:            attr("clusterName", "gkeClusterName"),
 		Cloud:                  attr("cloud"),

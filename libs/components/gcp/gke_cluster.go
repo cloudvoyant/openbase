@@ -22,6 +22,8 @@ import (
 
 var (
 	_ core.AccountResource = (*GKECluster)(nil)
+	_ core.ClusterTarget   = (*GKECluster)(nil)
+	_ core.ClusterTarget   = (*GKEClusterRef)(nil)
 	_ core.IdentityBroker  = GKEWorkloadIdentityBroker{}
 )
 
@@ -347,6 +349,73 @@ func LookupGKECluster(plat *core.ScopeRef, name ...string) *GKEClusterRef {
 		ACMEClusterIssuer:       pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeClusterIssuer")),
 		ACMEDNSZoneName:         pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeDnsZoneName")),
 		ACMEServiceAccountEmail: pulumix.Unsecret(plat.ManifestAttr("gcp-gke-cluster", name, "acmeServiceAccountEmail")),
+	}
+}
+
+// ClusterTargetInfo exposes this GKE cluster's kubeconfig, Workload Identity, and optional ACME DNS details to openbase.NewManagedCluster.
+func (g *GKECluster) ClusterTargetInfo() core.ClusterTargetInfo {
+	if g == nil {
+		return core.ClusterTargetInfo{}
+	}
+	var deps []pulumi.Resource
+	if g.GKE != nil {
+		deps = append(deps, g.GKE)
+	}
+	if g.AppNodePool != nil {
+		deps = append(deps, g.AppNodePool)
+	}
+	if g.ACMEWorkloadIdentityMember != nil {
+		deps = append(deps, g.ACMEWorkloadIdentityMember)
+	}
+	return core.ClusterTargetInfo{
+		Orchestrator:            "k8s",
+		Cloud:                   "gcp",
+		ClusterName:             g.ClusterName,
+		Endpoint:                g.Endpoint,
+		Kubeconfig:              g.Kubeconfig,
+		WorkloadIdentityPool:    g.WorkloadIdentityPool,
+		GCPProject:              g.GCPProject,
+		GCPProjectNumber:        g.GCPProjectNumber,
+		ACMEClusterIssuer:       g.ACMEClusterIssuer,
+		ACMEDNSZoneName:         g.ACMEDNSZoneName,
+		ACMEDNSZoneID:           g.ACMEDNSZoneID,
+		ACMEDNSNameServers:      g.ACMEDNSNameServers,
+		ACMEServiceAccountEmail: g.ACMEServiceAccountEmail,
+		IdentityBroker:          g.IdentityBroker(),
+		DependsOn:               deps,
+		ExtraAttributes: map[string]pulumi.StringOutput{
+			"zone":           g.Zone,
+			"region":         g.Region,
+			"networkName":    g.NetworkName,
+			"subnetworkName": g.SubnetworkName,
+		},
+	}
+}
+
+// ClusterTargetInfo exposes this looked-up GKE cluster's kubeconfig, Workload Identity, and optional ACME DNS details to openbase.NewManagedCluster.
+func (r *GKEClusterRef) ClusterTargetInfo() core.ClusterTargetInfo {
+	if r == nil {
+		return core.ClusterTargetInfo{}
+	}
+	return core.ClusterTargetInfo{
+		Orchestrator:            "k8s",
+		Cloud:                   "gcp",
+		ClusterName:             r.ClusterName,
+		Endpoint:                r.Endpoint,
+		Kubeconfig:              r.Kubeconfig,
+		WorkloadIdentityPool:    r.WorkloadIdentityPool,
+		GCPProject:              r.GCPProject,
+		GCPProjectNumber:        r.GCPProjectNumber,
+		ACMEClusterIssuer:       r.ACMEClusterIssuer,
+		ACMEDNSZoneName:         r.ACMEDNSZoneName,
+		ACMEServiceAccountEmail: r.ACMEServiceAccountEmail,
+		IdentityBroker:          r.IdentityBroker(),
+		ExtraAttributes: map[string]pulumi.StringOutput{
+			"zone":           r.Zone,
+			"region":         r.Region,
+			"networkName":    r.NetworkName,
+			"subnetworkName": r.SubnetworkName,
+		},
 	}
 }
 

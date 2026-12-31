@@ -16,8 +16,8 @@ import (
 
 // Public API -----------------------------------------------------------------
 
-func TestClusterUnit(t *testing.T) {
-	t.Run("given openbase.NewCluster with gcp.GKE() driver and InternalAuth.OIDCSecret", func(t *testing.T) {
+func TestManagedClusterUnit(t *testing.T) {
+	t.Run("given openbase.NewManagedCluster targeting a gcp.GKECluster with InternalAuth.OIDCSecret", func(t *testing.T) {
 		t.Run("when provisioned on platform, then Helm releases, GatewayClass, ClusterIssuer, Knative, agent-sandbox, and derived OIDC redirect/cookie domain synthesize cleanly", func(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
@@ -36,20 +36,24 @@ func TestClusterUnit(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				cl, err := openbase.NewCluster(ctx, "gcp-shared", &openbase.ClusterArgs{
-					Org:     "cloudvoyant",
-					Default: true,
-					Driver: gcp.GKE(gcpAcc, &gcp.GKEConfig{
-						Zone:            "us-east1-b",
-						ACMEDNSZoneName: "acme.based.cloudvoyant.io",
-						LegacyAlias:     "platform-gke",
-					}),
+				gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
+					Org:             "cloudvoyant",
+					Account:         gcpAcc,
+					Zone:            "us-east1-b",
+					ACMEDNSZoneName: "acme.based.cloudvoyant.io",
+				}, pulumi.Protect(true))
+				if err != nil {
+					return err
+				}
+				cl, err := openbase.NewManagedCluster(ctx, "gcp-shared", &openbase.ManagedClusterArgs{
+					Org:        "cloudvoyant",
+					Default:    true,
+					Target:     gke,
 					BaseDomain: "based.cloudvoyant.io",
 					InternalAuth: &openbase.InternalAuthConfig{
 						OIDCSecret: gcp.Secret(ctx, gcpAcc, "platform-internal-oidc"),
 					},
-					ACMEEmail:      "ops@cloudvoyant.io",
-					LegacyK8sAlias: "k8s",
+					ACMEEmail: "ops@cloudvoyant.io",
 				})
 				if err != nil {
 					return err
@@ -71,14 +75,14 @@ func TestClusterUnit(t *testing.T) {
 			t.Run("then Envoy Gateway and cert-manager are installed as Helm releases with chart values instead of SSA patches", func(t *testing.T) {
 				// Assert.
 				require.Equal(t, 2, mocks.count("kubernetes:helm.sh/v3:Release"))
-				eg, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "k8s-helm-envoy-gateway")
+				eg, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "gcp-shared-helm-envoy-gateway")
 				require.True(t, ok)
 				require.Equal(t, "oci://docker.io/envoyproxy/gateway-helm", eg.inputs["chart"].StringValue())
 				require.Equal(t, openbase.DefaultEnvoyGatewayVersion, eg.inputs["version"].StringValue())
 				egVals := eg.inputs["values"].ObjectValue()["config"].ObjectValue()["envoyGateway"].ObjectValue()
 				require.True(t, egVals["extensionApis"].ObjectValue()["enableBackend"].BoolValue())
 
-				cm, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "k8s-helm-cert-manager")
+				cm, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "gcp-shared-helm-cert-manager")
 				require.True(t, ok)
 				require.Equal(t, "cert-manager", cm.inputs["chart"].StringValue())
 				require.Equal(t, openbase.DefaultCertManagerVersion, cm.inputs["version"].StringValue())
@@ -98,23 +102,23 @@ func TestClusterUnit(t *testing.T) {
 			})
 		})
 
-		t.Run("when duplicate cluster names, multiple Default: true clusters, or missing Driver are configured, then NewCluster fails fast", func(t *testing.T) {
+		t.Run("when duplicate cluster names, multiple Default: true clusters, or missing Target are configured, then NewManagedCluster fails fast", func(t *testing.T) {
 			// Act.
-			errNoDriver := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := openbase.NewCluster(ctx, "bad", &openbase.ClusterArgs{})
+			errNoTarget := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.NewManagedCluster(ctx, "bad", &openbase.ManagedClusterArgs{})
 				return err
 			}, pulumi.WithMocks("openbase", "platform", newOpenBaseMocks()))
 
 			errDupName := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				if _, err := openbase.NewCluster(ctx, "shared", &openbase.ClusterArgs{
-					Driver:     openbase.Kubeconfig(pulumi.String("kube-1")),
+				if _, err := openbase.NewManagedCluster(ctx, "shared", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kube-1")),
 					BaseDomain: "a.example.com",
 					SkipAddons: true,
 				}); err != nil {
 					return err
 				}
-				_, err := openbase.NewCluster(ctx, "shared", &openbase.ClusterArgs{
-					Driver:     openbase.Kubeconfig(pulumi.String("kube-2")),
+				_, err := openbase.NewManagedCluster(ctx, "shared", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kube-2")),
 					BaseDomain: "b.example.com",
 					SkipAddons: true,
 				})
@@ -122,17 +126,17 @@ func TestClusterUnit(t *testing.T) {
 			}, pulumi.WithMocks("openbase", "platform", newOpenBaseMocks()))
 
 			errMultiDefault := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				if _, err := openbase.NewCluster(ctx, "gcp-shared", &openbase.ClusterArgs{
+				if _, err := openbase.NewManagedCluster(ctx, "gcp-shared", &openbase.ManagedClusterArgs{
 					Default:    true,
-					Driver:     openbase.Kubeconfig(pulumi.String("kube-1")),
+					Target:     openbase.Kubeconfig(pulumi.String("kube-1")),
 					BaseDomain: "a.example.com",
 					SkipAddons: true,
 				}); err != nil {
 					return err
 				}
-				_, err := openbase.NewCluster(ctx, "aws-prod", &openbase.ClusterArgs{
+				_, err := openbase.NewManagedCluster(ctx, "aws-prod", &openbase.ManagedClusterArgs{
 					Default:    true,
-					Driver:     openbase.Kubeconfig(pulumi.String("kube-2")),
+					Target:     openbase.Kubeconfig(pulumi.String("kube-2")),
 					BaseDomain: "b.example.com",
 					SkipAddons: true,
 				})
@@ -140,19 +144,19 @@ func TestClusterUnit(t *testing.T) {
 			}, pulumi.WithMocks("openbase", "platform", newOpenBaseMocks()))
 
 			// Assert.
-			require.ErrorIs(t, errNoDriver, openbase.ErrDriverRequired)
+			require.ErrorIs(t, errNoTarget, openbase.ErrTargetRequired)
 			require.ErrorIs(t, errDupName, core.ErrDuplicateClusterName)
 			require.ErrorIs(t, errMultiDefault, core.ErrMultipleDefaultClusters)
 		})
 
-		t.Run("when a dedicated shared cluster reuses a platform cluster name, then NewCluster fails fast with core.ErrDuplicateClusterName", func(t *testing.T) {
+		t.Run("when a dedicated shared cluster reuses a platform cluster name, then NewManagedCluster fails fast with core.ErrDuplicateClusterName", func(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := openbase.NewCluster(ctx, "gcp-shared", &openbase.ClusterArgs{
-					Driver:     openbase.Kubeconfig(pulumi.String("kube-shared")),
+				_, err := openbase.NewManagedCluster(ctx, "gcp-shared", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kube-shared")),
 					BaseDomain: "dedicated.example.com",
 					SkipAddons: true,
 				})

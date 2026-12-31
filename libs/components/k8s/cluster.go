@@ -158,7 +158,7 @@ type ClusterArgs struct {
 	ProviderDependsOn []pulumi.Resource
 	// PreGatewayHook optionally installs cluster add-ons (such as Helm releases) using the created Provider before GatewayNamespace, Certificates, and Gateways are provisioned.
 	PreGatewayHook func(prov *kubernetes.Provider, cluster *Cluster) ([]pulumi.Resource, error)
-	// SkipManifestPublish omits publishing this k8s.Cluster into openbaseManifest when wrapped by a higher-level openbase.Cluster component.
+	// SkipManifestPublish omits publishing this k8s.Cluster into openbaseManifest when wrapped by a higher-level openbase.ManagedCluster component.
 	SkipManifestPublish bool
 	// ExtraLabels appends additional Kubernetes labels to cluster-owned namespaces and resources.
 	ExtraLabels map[string]string
@@ -345,7 +345,7 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	return res, nil
 }
 
-// LookupCluster resolves a k8s.Cluster (or openbase.Cluster) by optional alias name from an infra/platform ScopeRef.
+// LookupCluster resolves a k8s.Cluster (or openbase.ManagedCluster) by optional alias name from an infra/platform ScopeRef.
 // When multiple clusters exist in openbaseManifest and no alias is supplied, resolving outputs fails with core.ErrAmbiguousResource.
 func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	if plat == nil {
@@ -362,7 +362,7 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	})
 }
 
-// LookupClusterByName resolves a k8s.Cluster (or openbase.Cluster) using a dynamic cluster alias Output (for example openbase.Project.DefaultCluster).
+// LookupClusterByName resolves a k8s.Cluster (or openbase.ManagedCluster) using a dynamic cluster alias Output (for example openbase.Project.DefaultCluster).
 func LookupClusterByName(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *ClusterRef {
 	if plat == nil {
 		return nil
@@ -374,7 +374,7 @@ func LookupClusterByName(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *
 	})
 }
 
-// ManifestAttributes returns all cross-stack manifest attributes describing this k8s.Cluster (used by openbase.NewCluster).
+// ManifestAttributes returns all cross-stack manifest attributes describing this k8s.Cluster (used by openbase.NewManagedCluster).
 func (c *Cluster) ManifestAttributes() map[string]pulumi.StringOutput {
 	if c == nil {
 		return nil
