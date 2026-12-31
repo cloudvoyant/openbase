@@ -208,7 +208,7 @@ type ServiceRef struct {
 	remote *core.RemoteResource
 }
 
-// NewService provisions an OpenBase application Service with automatic 4-step cluster placement and auto-brokered Links.
+// NewService provisions an OpenBase application Service with automatic 3-step cluster placement and auto-brokered Links.
 func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pulumi.ResourceOption) (*Service, error) {
 	spec, err := prepareServiceArgs(args)
 	if err != nil {
@@ -367,27 +367,8 @@ func resolveTargetCluster(ctx *pulumi.Context, explicit ManagedClusterInput, clu
 		return LookupManagedCluster(plat, trimmed).openbaseClusterValues(), nil
 	}
 
-	// 3. Check infra/shared for openbase.Project DefaultCluster pin (skip on shared/platform stacks).
-	if !strings.EqualFold(ctx.Stack(), string(core.EnvShared)) && !strings.EqualFold(ctx.Stack(), "platform") {
-		if shared, sErr := core.DefaultShared(ctx); sErr == nil && shared != nil {
-			pinned := LookupProject(shared).DefaultCluster
-			if pulumix.IsSet(pinned) {
-				return lookupDynamicCluster(plat, pinned).openbaseClusterValues(), nil
-			}
-		}
-	}
-
-	// 4. Platform default (sole cluster or unique Default: true; fails fast on ambiguity or multiple defaults).
+	// 3. Platform default (sole cluster or unique Default: true; fails fast on ambiguity or multiple defaults).
 	return LookupManagedCluster(plat).openbaseClusterValues(), nil
-}
-
-func lookupDynamicCluster(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *ManagedClusterRef {
-	kinds := []string{"openbase-cluster", "k8s-cluster"}
-	return buildManagedClusterRef("", "openbase-dynamic", func(key string, fallback ...string) pulumi.StringOutput {
-		return pulumix.Unsecret(plat.ManifestKindsAttrByName(kinds, dynamicName, key, fallback...))
-	}, func(key string, fallback ...string) pulumi.StringOutput {
-		return pulumix.Secret(plat.ManifestKindsAttrByName(kinds, dynamicName, key, fallback...))
-	})
 }
 
 func resolveServiceBrokers(ctx *pulumi.Context, spec ServiceArgs, clusterBroker core.IdentityBroker) []core.IdentityBroker {
@@ -686,9 +667,6 @@ func prepareServiceArgs(args *ServiceArgs) (ServiceArgs, error) {
 	spec.Scale = &scale
 	spec.HealthPath = normalizeProbePath(spec.HealthPath)
 	spec.ReadyPath = normalizeProbePath(spec.ReadyPath)
-	if spec.Auth != nil {
-		spec.Auth = normalizeAuthConfig(spec.Auth, "")
-	}
 	return spec, nil
 }
 

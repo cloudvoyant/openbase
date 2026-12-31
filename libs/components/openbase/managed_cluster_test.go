@@ -102,8 +102,8 @@ func TestManagedClusterIntegration(t *testing.T) {
 // Unit tests (security & robustness) -----------------------------------------
 
 func TestManagedClusterUnit(t *testing.T) {
-	t.Run("given openbase.NewManagedCluster targeting a gcp.GKECluster with InternalAuth.OIDCSecret", func(t *testing.T) {
-		t.Run("when provisioned on platform, then Helm releases, GatewayClass, ClusterIssuer, Knative, agent-sandbox, and derived OIDC redirect/cookie domain synthesize cleanly", func(t *testing.T) {
+	t.Run("given openbase.NewManagedCluster targeting a gcp.GKECluster with InternalAuth.OIDC", func(t *testing.T) {
+		t.Run("when provisioned on platform, then Helm releases, GatewayClass, ClusterIssuer, Knative, agent-sandbox, and OIDC auth synthesize cleanly", func(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
 			gwIPCh := make(chan string, 1)
@@ -136,7 +136,13 @@ func TestManagedClusterUnit(t *testing.T) {
 					Target:     gke,
 					BaseDomain: "based.cloudvoyant.io",
 					InternalAuth: &openbase.AuthConfig{
-						OIDCSecret: gcp.Secret(ctx, gcpAcc, "platform-internal-oidc"),
+						OIDC: &openbase.OIDCAuthConfig{
+							IssuerURL:    pulumi.String("https://accounts.google.com"),
+							ClientID:     pulumi.String("oidc-cid"),
+							ClientSecret: pulumi.String("oidc-csec"),
+							RedirectURL:  pulumi.String("https://auth.based.cloudvoyant.io/oauth2/callback"),
+							CookieDomain: pulumi.String("based.cloudvoyant.io"),
+						},
 					},
 					ACMEEmail: "ops@cloudvoyant.io",
 				})
@@ -489,7 +495,7 @@ type openBaseMocks struct {
 func newOpenBaseMocks() *openBaseMocks {
 	return &openBaseMocks{
 		platformStackOutputs: defaultPlatformManifestOutputs("gcp-shared", true, "aws-prod", false),
-		sharedStackOutputs:   defaultSharedManifestOutputs(""),
+		sharedStackOutputs:   defaultSharedManifestOutputs(),
 	}
 }
 
@@ -643,7 +649,7 @@ func defaultPlatformManifestOutputs(firstName string, firstDef bool, secondName 
 	})
 }
 
-func defaultSharedManifestOutputs(defaultCluster string) resource.PropertyValue {
+func defaultSharedManifestOutputs() resource.PropertyValue {
 	resMap := resource.PropertyMap{
 		"gcp": resource.NewObjectProperty(resource.PropertyMap{
 			"kind": resource.NewStringProperty("gcp-project"),
@@ -652,14 +658,6 @@ func defaultSharedManifestOutputs(defaultCluster string) resource.PropertyValue 
 				"gcpProjectNumber": resource.NewStringProperty("999000111"),
 			}),
 		}),
-	}
-	if defaultCluster != "" {
-		resMap["openbase"] = resource.NewObjectProperty(resource.PropertyMap{
-			"kind": resource.NewStringProperty("openbase-project"),
-			"attributes": resource.NewObjectProperty(resource.PropertyMap{
-				"defaultCluster": resource.NewStringProperty(defaultCluster),
-			}),
-		})
 	}
 	return resource.NewObjectProperty(resource.PropertyMap{
 		core.ManifestOutputKey: resource.NewObjectProperty(resource.PropertyMap{

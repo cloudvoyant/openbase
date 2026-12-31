@@ -430,10 +430,9 @@ func TestServiceUnit(t *testing.T) {
 			)
 		})
 
-		t.Run("when shared openbase.Project pins DefaultCluster to aws-prod, then services inherit aws-prod automatically while ClusterName overrides per service", func(t *testing.T) {
+		t.Run("when ClusterName selects a non-default platform cluster, then that service targets it while omitting ClusterName lands on the default cluster", func(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
-			mocks.sharedStackOutputs = defaultSharedManifestOutputs("aws-prod")
 			defaultClusterCh := make(chan string, 1)
 			overrideClusterCh := make(chan string, 1)
 
@@ -446,7 +445,7 @@ func TestServiceUnit(t *testing.T) {
 					return err
 				}
 				worker, err := openbase.NewService(ctx, "worker", &openbase.ServiceArgs{
-					ClusterName: "gcp-shared",
+					ClusterName: "aws-prod",
 					Image:       pulumi.String("ghcr.io/cloudvoyant/worker:v1"),
 				})
 				if err != nil {
@@ -459,11 +458,11 @@ func TestServiceUnit(t *testing.T) {
 
 			// Assert.
 			require.NoError(t, err)
-			require.Equal(t, "cloudvoyant-aws-prod", <-defaultClusterCh)
-			require.Equal(t, "cloudvoyant-gcp-shared", <-overrideClusterCh)
+			require.Equal(t, "cloudvoyant-gcp-shared", <-defaultClusterCh)
+			require.Equal(t, "cloudvoyant-aws-prod", <-overrideClusterCh)
 		})
 
-		t.Run("when multiple platform clusters exist with no Default: true and no project pin, then NewService fails fast with core.ErrAmbiguousResource", func(t *testing.T) {
+		t.Run("when multiple platform clusters exist with no Default: true, then NewService fails fast with core.ErrAmbiguousResource", func(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
 			mocks.platformStackOutputs = defaultPlatformManifestOutputs("gcp-shared", false, "aws-prod", false)

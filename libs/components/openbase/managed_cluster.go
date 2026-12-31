@@ -1,7 +1,6 @@
 package openbase
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -68,8 +67,6 @@ var (
 	ErrTargetRequired = errors.New("openbase: ManagedClusterArgs.Target is required")
 	// ErrUnsupportedOrchestrator reports a ClusterTarget returning an orchestrator not yet supported by openbase.NewManagedCluster.
 	ErrUnsupportedOrchestrator = errors.New("openbase: unsupported cluster orchestrator")
-	// ErrInvalidOIDCSecret reports malformed JSON or missing clientId/clientSecret in AuthConfig.OIDCSecret.
-	ErrInvalidOIDCSecret = errors.New("openbase: invalid InternalAuth OIDCSecret JSON")
 	// ErrProjectNotAllowed reports deploying a Service or SandboxPool from a project not permitted by ManagedClusterArgs.AllowedProjects.
 	ErrProjectNotAllowed = errors.New("openbase: project is not allowed on this cluster")
 )
@@ -81,9 +78,6 @@ type ManagedClusterInput interface {
 
 // AuthConfig configures Envoy Gateway SecurityPolicy authentication for authenticated, internal, and protected preview services.
 type AuthConfig struct {
-	// OIDCSecret optionally supplies a JSON secret payload (for example from gcp.Secret) containing issuerUrl, clientId, and clientSecret.
-	// RedirectURL ("https://auth.<baseDomain>/oauth2/callback") and CookieDomain ("<baseDomain>") are derived automatically from ManagedClusterArgs.BaseDomain when omitted.
-	OIDCSecret pulumi.StringInput
 	// OIDC configures interactive browser OAuth2/OIDC login (such as Google Workspace Internal OIDC).
 	OIDC *OIDCAuthConfig
 	// JWT configures Bearer JWT validation via remote JWKS (such as Kinde, GitHub Actions OIDC, or M2M tokens).
@@ -311,7 +305,7 @@ func NewManagedCluster(ctx *pulumi.Context, name string, args *ManagedClusterArg
 	parent := pulumi.Parent(res)
 
 	// 1. Optional InternalAuth bypass secret (auto-generated RandomPassword when Secret is omitted).
-	if err := initManagedClusterAuth(ctx, name, spec.InternalAuth, cfg.baseDomainStr, parent, res); err != nil {
+	if err := initManagedClusterAuth(ctx, name, spec.InternalAuth, parent, res); err != nil {
 		return nil, err
 	}
 
@@ -440,10 +434,7 @@ func (r *ManagedClusterRef) IdentityBroker() core.IdentityBroker {
 
 // Private helpers ------------------------------------------------------------
 
-const (
-	defaultGoogleOIDCIssuer = "https://accounts.google.com"
-	knativeLocalServiceName = "knative-local-gateway"
-)
+const knativeLocalServiceName = "knative-local-gateway"
 
 type managedClusterData struct {
 	local                *ManagedCluster
@@ -712,94 +703,13 @@ func buildClusterProviderOpts(parent pulumi.ResourceOption, deps []pulumi.Resour
 	return opts
 }
 
-type internalOIDCPayload struct {
-	IssuerURL    string `json:"issuerUrl"`
-	ClientID     string `json:"clientId"`
-	ClientSecret string `json:"clientSecret"`
-}
-
-func parseOIDCSecretPayload(raw string) (internalOIDCPayload, error) {
-	var p internalOIDCPayload
-	if err := json.Unmarshal([]byte(raw), &p); err != nil {
-		return p, fmt.Errorf("%w: %w", ErrInvalidOIDCSecret, err)
-	}
-	p.IssuerURL = goutils.OrDefault(strings.TrimSpace(p.IssuerURL), defaultGoogleOIDCIssuer)
-	p.ClientID = strings.TrimSpace(p.ClientID)
-	p.ClientSecret = strings.TrimSpace(p.ClientSecret)
-	if p.ClientID == "" || p.ClientSecret == "" {
-		return p, fmt.Errorf("%w: clientId and clientSecret are required", ErrInvalidOIDCSecret)
-	}
-	return p, nil
-}
-
-func normalizeAuthConfig(auth *AuthConfig, baseDomain string) *AuthConfig {
+func initManagedClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, parent pulumi.ResourceOption, res *ManagedCluster) error {
 	if auth == nil {
 		return nil
 	}
-	out := &AuthConfig{
-		JWT:         auth.JWT,
-		Bypass:      auth.Bypass,
-		PublicPaths: auth.PublicPaths,
-	}
-	var oidc *OIDCAuthConfig
-	fromSecret := false
-	if auth.OIDCSecret != nil {
-		fromSecret = true
-		parsed := auth.OIDCSecret.ToStringOutput().ApplyT(func(raw string) (internalOIDCPayload, error) {
-			return parseOIDCSecretPayload(raw)
-		})
-		oidc = &OIDCAuthConfig{
-			IssuerURL:    parsed.ApplyT(func(v any) string { return v.(internalOIDCPayload).IssuerURL }).(pulumi.StringOutput),
-			ClientID:     parsed.ApplyT(func(v any) string { return v.(internalOIDCPayload).ClientID }).(pulumi.StringOutput),
-			ClientSecret: pulumix.Secret(parsed.ApplyT(func(v any) string { return v.(internalOIDCPayload).ClientSecret }).(pulumi.StringOutput)),
-		}
-	}
-	if auth.OIDC != nil {
-		if oidc == nil {
-			cp := *auth.OIDC
-			oidc = &cp
-		} else {
-			overlayOIDCConfig(oidc, auth.OIDC)
-		}
-	}
-	if fromSecret && oidc != nil && baseDomain != "" {
-		if oidc.RedirectURL == nil {
-			oidc.RedirectURL = pulumi.String("https://auth." + baseDomain + "/oauth2/callback")
-		}
-		if oidc.CookieDomain == nil {
-			oidc.CookieDomain = pulumi.String(baseDomain)
-		}
-	}
-	out.OIDC = oidc
-	return out
-}
-
-func overlayOIDCConfig(dst, src *OIDCAuthConfig) {
-	if src.IssuerURL != nil {
-		dst.IssuerURL = src.IssuerURL
-	}
-	if src.ClientID != nil {
-		dst.ClientID = src.ClientID
-	}
-	if src.ClientSecret != nil {
-		dst.ClientSecret = src.ClientSecret
-	}
-	if src.RedirectURL != nil {
-		dst.RedirectURL = src.RedirectURL
-	}
-	if src.CookieDomain != nil {
-		dst.CookieDomain = src.CookieDomain
-	}
-}
-
-func initManagedClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, baseDomain string, parent pulumi.ResourceOption, res *ManagedCluster) error {
-	if auth == nil {
-		return nil
-	}
-	normalizedAuth := normalizeAuthConfig(auth, baseDomain)
-	populateClusterAuthFields(normalizedAuth, res)
-	if normalizedAuth.Bypass != nil && normalizedAuth.Bypass.Secret != nil {
-		res.ProtectionBypassSecret = pulumix.Secret(normalizedAuth.Bypass.Secret.ToStringOutput())
+	populateClusterAuthFields(auth, res)
+	if auth.Bypass != nil && auth.Bypass.Secret != nil {
+		res.ProtectionBypassSecret = pulumix.Secret(auth.Bypass.Secret.ToStringOutput())
 		return nil
 	}
 	pw, err := random.NewRandomPassword(ctx, name+"-bypass-secret", &random.RandomPasswordArgs{

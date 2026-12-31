@@ -1,4 +1,4 @@
-// Package openbase provides portable, cloud-agnostic OpenBase Pulumi IaC components (ManagedCluster, Project, Service, SandboxPool)
+// Package openbase provides portable, cloud-agnostic OpenBase Pulumi IaC components (ManagedCluster, Service, SandboxPool)
 // built on provisioned ClusterTargets and per-context memoized platform/shared stack lookups.
 package openbase
 

@@ -137,7 +137,7 @@ type SandboxPoolRef struct {
 	MaxSandboxes pulumi.StringOutput
 }
 
-// NewSandboxPool provisions an isolated agent sandbox pool with automatic 4-step cluster placement.
+// NewSandboxPool provisions an isolated agent sandbox pool with automatic 3-step cluster placement.
 func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opts ...pulumi.ResourceOption) (*SandboxPool, error) {
 	spec, err := prepareSandboxPoolArgs(args)
 	if err != nil {

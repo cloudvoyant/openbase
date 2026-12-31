@@ -5,7 +5,7 @@ order: 1
 
 # OpenBase (`libs/components/openbase`)
 
-Portable, cloud-agnostic OpenBase Pulumi components for workload clusters, shared project placement, services, and isolated agent sandbox pools.
+Portable, cloud-agnostic OpenBase Pulumi components for managed workload clusters, services, and isolated agent sandbox pools.
 
 ```go
 import "github.com/cloudvoyant/openbase/libs/components/openbase"
@@ -25,7 +25,7 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 | `Default` | `bool` | No | Marks this cluster as the default placement target when multiple clusters exist (at most one `Default: true` allowed per stack). |
 | `Target` | `core.ClusterTarget` | Yes | Provisioned backing cluster target (for example a `*gcp.GKECluster` from `gcp.NewGKECluster` or `openbase.Kubeconfig(...)`). |
 | `BaseDomain` | `string` | No | Wildcard base domain served by `PublicGateway` (for example `"based.cloudvoyant.io"`). |
-| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDCSecret` from `gcp.Secret`, explicit `OIDC`, `JWT`, `Bypass`, `PublicPaths`). When `OIDCSecret` is set, derives `RedirectURL` (`https://auth.<baseDomain>/oauth2/callback`) and `CookieDomain` (`<baseDomain>`) automatically. |
+| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDC`, `JWT`, `Bypass`, `PublicPaths`). |
 | `Gateway` | `*GatewayConfig` | No | Optional Gateway API class, namespace, `InternalGateway`, `ExtraDomains`, or TLS overrides. |
 | `Resources` | `*ResourceLimits` | No | Default container CPU/memory requests and limits. |
 | `AllowedProjects` | `[]string` | No | Restricts which OpenBase projects may deploy onto this cluster (empty allows all projects). |
@@ -35,26 +35,17 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 
 `ManagedCluster` directly exposes `Provider`, `GatewayNamespaceResource`, `PublicGateway`, `InternalGateway`, `WildcardCertificate`, `ExtraCertificates`, `BypassPassword`, and `AddonResources`.
 
-## `NewProject`
-
-```go
-func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pulumi.ResourceOption) (*Project, error)
-```
-
-Pins per-application OpenBase placement defaults in `infra/shared` (for example `DefaultCluster: "aws-prod"`). Enforces `core.RequireSharedStack(ctx)`.
-
 ## `NewService`
 
 ```go
 func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pulumi.ResourceOption) (*Service, error)
 ```
 
-Provisions a portable application service with deterministic 4-step cluster placement and automatic keyless workload identity brokering on `Links`:
+Provisions a portable application service with deterministic 3-step cluster placement and automatic keyless workload identity brokering on `Links`:
 
 1. Explicit `ServiceArgs.Cluster` handle.
 2. Explicit `ServiceArgs.ClusterName` resolved from memoized `DefaultPlatform(ctx)`.
-3. Per-project `openbase.Project.DefaultCluster` resolved from memoized `DefaultShared(ctx)`.
-4. Platform sole cluster or unique `Default: true` cluster (fails fast with `core.ErrAmbiguousResource` or `core.ErrMultipleDefaultClusters` when ambiguous).
+3. Platform sole cluster or unique `Default: true` cluster (fails fast with `core.ErrAmbiguousResource` or `core.ErrMultipleDefaultClusters` when ambiguous).
 
 `Service` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ServiceAccount`, `Secret`, `KnativeService`, `Deployment`, `K8sService`, `HTTPRoute`, and SecurityPolicy handles.
 
@@ -64,11 +55,11 @@ Provisions a portable application service with deterministic 4-step cluster plac
 func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opts ...pulumi.ResourceOption) (*SandboxPool, error)
 ```
 
-Provisions an isolated `kubernetes-sigs/agent-sandbox` pool using the same 4-step cluster placement resolution as `NewService`. `SandboxPool` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ResourceQuota`, `ServiceAccount`, `Role`, `RoleBinding`, `NetworkPolicy`, and `SandboxTemplate`.
+Provisions an isolated `kubernetes-sigs/agent-sandbox` pool using the same 3-step cluster placement resolution as `NewService`. `SandboxPool` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ResourceQuota`, `ServiceAccount`, `Role`, `RoleBinding`, `NetworkPolicy`, and `SandboxTemplate`.
 
 ## Lookup Helpers
 
 - `openbase.LookupPlatform(ctx, stackRef...)` — Memoized per-`*pulumi.Context` platform stack reference (defaults to `<org>/openbase/platform`, overridable via `openbase:platformStack` or `OPENBASE_PLATFORM_STACK`).
 - `openbase.LookupShared(ctx, stackRef...)` — Memoized per-`*pulumi.Context` shared stack reference (`<org>/<project>-shared/shared`).
 - `openbase.LookupEnv(ctx, project, opts...)` — Tier-matched cross-project environment stack lookup (`WithEnv`, `WithStackRef`).
-- `openbase.LookupManagedCluster(scope, name...)`, `openbase.LookupProject(shared, name...)`, `openbase.LookupService(env, name)`, `openbase.LookupSandboxPool(env, name)`.
+- `openbase.LookupManagedCluster(scope, name...)`, `openbase.LookupService(env, name)`, `openbase.LookupSandboxPool(env, name)`.

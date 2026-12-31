@@ -317,11 +317,10 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.ErrorIs(t, err, gcp.ErrInvalidGKEZone)
 		})
 
-		t.Run("when using GKECluster as core.ClusterTarget and gcp.Secret(), then target info exposes kubeconfig/ACME details and Secret returns secret data", func(t *testing.T) {
+		t.Run("when using GKECluster as core.ClusterTarget, then target info exposes kubeconfig and ACME details", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 			cloudCh := make(chan string, 1)
-			secCh := make(chan string, 1)
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -345,17 +344,12 @@ func TestGKEClusterContracts(t *testing.T) {
 				var target core.ClusterTarget = gke
 				info := target.ClusterTargetInfo()
 				cloudCh <- info.Cloud
-				ctx.Export("oidcSecret", gcp.Secret(ctx, acc, "platform-internal-oidc").ApplyT(func(v string) string {
-					secCh <- v
-					return v
-				}))
 				return nil
 			}, pulumi.WithMocks("openbase", "platform", mocks))
 
 			// Assert.
 			require.NoError(t, err)
 			require.Equal(t, "gcp", <-cloudCh)
-			require.Equal(t, `{"clientId":"cid","clientSecret":"csec"}`, <-secCh)
 			require.Equal(t, 1, mocks.count("gcp:container/cluster:Cluster"))
 			require.Equal(t, 1, mocks.count("gcp:dns/managedZone:ManagedZone"))
 		})
