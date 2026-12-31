@@ -8,7 +8,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 )
 
 func main() {
@@ -89,30 +89,32 @@ func main() {
 			return err
 		}
 
-		// Register k8s.Cluster when OPENBASE_E2E_WIRE_K8S=1 (after platform add-ons are installed on the fresh GKE cluster).
+		// Register openbase.ManagedCluster when OPENBASE_E2E_WIRE_K8S=1 (after platform add-ons are installed on the fresh GKE cluster).
 		if os.Getenv("OPENBASE_E2E_WIRE_K8S") == "1" {
-			cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
 				Org:             runID,
-				BaseDomain:      pulumi.String("localtest.me"),
+				Target:          gke,
+				BaseDomain:      "localtest.me",
+				SkipAddons:      true,
 				AllowedProjects: []string{"provider-app", "consumer-app"},
-				Resources: &k8s.ResourceLimits{
+				Resources: &openbase.ResourceLimits{
 					CPURequest:    "15m",
 					MemoryRequest: "32Mi",
 					CPULimit:      "500m",
 					MemoryLimit:   "256Mi",
 				},
-				InternalAuth: &k8s.AuthConfig{
-					OIDC: &k8s.OIDCAuthConfig{
+				InternalAuth: &openbase.AuthConfig{
+					OIDC: &openbase.OIDCAuthConfig{
 						IssuerURL:    pulumi.String(os.Getenv("OPENBASE_E2E_OIDC_ISSUER")),
 						ClientID:     pulumi.String("openbase-staff-client"),
 						ClientSecret: pulumi.String("openbase-staff-secret"),
 					},
-					Bypass: &k8s.BypassAuthConfig{
-						HeaderName: k8s.DefaultBypassHeaderName,
+					Bypass: &openbase.BypassAuthConfig{
+						HeaderName: openbase.DefaultBypassHeaderName,
 						Secret:     pulumi.String(os.Getenv("OPENBASE_E2E_BYPASS_SECRET")),
 					},
 				},
-			}))
+			})
 			if err != nil {
 				return err
 			}

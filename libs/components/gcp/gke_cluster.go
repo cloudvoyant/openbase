@@ -13,7 +13,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
 	"github.com/cloudvoyant/openbase/libs/goutils"
 	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
@@ -419,19 +418,7 @@ func (r *GKEClusterRef) ClusterTargetInfo() core.ClusterTargetInfo {
 	}
 }
 
-// K8sClusterArgs builds a cloud-agnostic k8s.ClusterArgs pre-populated with this GKECluster's Kubeconfig.
-func (g *GKECluster) K8sClusterArgs(overrides *k8s.ClusterArgs) *k8s.ClusterArgs {
-	out := &k8s.ClusterArgs{}
-	if overrides != nil {
-		*out = *overrides
-	}
-	if g != nil && out.Kubeconfig == nil {
-		out.Kubeconfig = g.Kubeconfig
-	}
-	return out
-}
-
-// IdentityBroker returns a core.IdentityBroker that translates k8s.Service Subjects on this GKE cluster into keyless GCP Workload Identity IAM principals.
+// IdentityBroker returns a core.IdentityBroker that translates openbase.Service Subjects on this GKE cluster into keyless GCP Workload Identity IAM principals.
 func (g *GKECluster) IdentityBroker() GKEWorkloadIdentityBroker {
 	if g == nil {
 		return GKEWorkloadIdentityBroker{}

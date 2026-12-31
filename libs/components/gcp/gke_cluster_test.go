@@ -10,7 +10,7 @@ import (
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 )
 
 // Public API -----------------------------------------------------------------
@@ -223,7 +223,7 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, "172.16.0.0/28", priv["masterIpv4CidrBlock"].StringValue())
 		})
 
-		t.Run("when composing k8s.NewCluster via K8sClusterArgs and linking a gcp.Bucket via gke.IdentityBroker", func(t *testing.T) {
+		t.Run("when composing openbase.NewManagedCluster with GKECluster and linking a gcp.Bucket via gke.IdentityBroker", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 
@@ -246,17 +246,19 @@ func TestGKEClusterContracts(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
 					Org:        "cloudvoyant",
-					BaseDomain: acc.BaseDomain,
-					Gateway: &k8s.GatewayConfig{
+					Target:     gke,
+					BaseDomain: "based.cloudvoyant.io",
+					SkipAddons: true,
+					Gateway: &openbase.GatewayConfig{
 						TLSClusterIssuer: gcp.DefaultGKEACMEIssuerName,
 					},
-					Resources: &k8s.ResourceLimits{
+					Resources: &openbase.ResourceLimits{
 						CPURequest:    "100m",
 						MemoryRequest: "256Mi",
 					},
-				}))
+				})
 				if err != nil {
 					return err
 				}
@@ -267,7 +269,7 @@ func TestGKEClusterContracts(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "api", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "api", &openbase.ServiceArgs{
 					Cluster:             cl,
 					ProjectName:         "difflab-io",
 					Environment:         "dev",

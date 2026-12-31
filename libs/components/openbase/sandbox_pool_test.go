@@ -1,15 +1,146 @@
 package openbase_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/openbase"
+	"github.com/cloudvoyant/openbase/libs/testutils"
 )
 
-// Public API -----------------------------------------------------------------
+// Integration tests (live kind — label: "kind") ------------------------------
+
+func TestSandboxPoolIntegration(t *testing.T) {
+	h := testutils.RequireKind(t)
+	ensurePlatformStack(t, h)
+
+	t.Run("given a SandboxPool (MaxSandboxes=2) linked into an openbase.Service on live kind", func(t *testing.T) {
+		// Arrange — deploy a stack provisioning SandboxPool + a linked Service.
+		res := h.UpStack(t, "sandbox-app", "dev", func(ctx *pulumi.Context) error {
+			plat, err := openbase.LookupPlatform(ctx)
+			if err != nil {
+				return err
+			}
+			cluster := openbase.LookupManagedCluster(plat, "k8s")
+
+			pool, err := openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
+				Cluster:      cluster,
+				BaseImage:    pulumi.String(testutils.KindAppImage),
+				Command:      []string{"/bin/sh", "-c", "sleep 3600"},
+				MaxSandboxes: 2,
+				IdleTTLSecs:  300,
+				Resources: &openbase.ResourceLimits{
+					CPURequest:    "25m",
+					MemoryRequest: "32Mi",
+					CPULimit:      "200m",
+					MemoryLimit:   "128Mi",
+				},
+			})
+			if err != nil {
+				return err
+			}
+			runnerAPI, err := openbase.NewService(ctx, "runner-api", &openbase.ServiceArgs{
+				Cluster:        cluster,
+				Image:          pulumi.String(testutils.KindAppImage),
+				Port:           8080,
+				Visibility:     openbase.VisibilityPrivate,
+				DisableKnative: true,
+				Links:          []core.Resource{pool},
+				Env: map[string]pulumi.StringInput{
+					"APP_MODE":    pulumi.String("provider"),
+					"APP_SERVICE": pulumi.String("runner-api"),
+				},
+			})
+			if err != nil {
+				return err
+			}
+			ctx.Export("sandboxNamespace", pulumi.String(pool.Namespace))
+			ctx.Export("sandboxTemplateName", pool.TemplateName)
+			ctx.Export("sandboxServiceAccount", pool.ServiceAccountName)
+			ctx.Export("boundSandboxNs", runnerAPI.ResolvedEnv["SANDBOX_NAMESPACE"])
+			ctx.Export("boundSandboxTemplate", runnerAPI.ResolvedEnv["SANDBOX_TEMPLATE_NAME"])
+			ctx.Export("runnerInternalUrl", runnerAPI.InternalURL)
+			return nil
+		})
+		h.WaitDeploymentReady(t, "sandbox-app-dev", "runner-api")
+
+		sbNS := testutils.OutputStr(res.Outputs, "sandboxNamespace")
+		sbSA := testutils.OutputStr(res.Outputs, "sandboxServiceAccount")
+		runnerURL := testutils.OutputStr(res.Outputs, "runnerInternalUrl")
+		var transcript strings.Builder
+
+		t.Run("when provisioned", func(t *testing.T) {
+			t.Run("then an isolated sandbox Namespace and SandboxTemplate exist", func(t *testing.T) {
+				out := h.Kubectl(t, "get", "ns", sbNS) + "\n" +
+					h.Kubectl(t, "get", "sandboxtemplate,resourcequota,networkpolicy", "-n", sbNS)
+				require.Contains(t, out, sbNS)
+				require.Contains(t, out, "sandbox-quota")
+				require.Contains(t, out, "sandbox-isolation")
+			})
+
+			t.Run("then the linked service receives SANDBOX_NAMESPACE and SANDBOX_TEMPLATE_NAME", func(t *testing.T) {
+				require.Equal(t, sbNS, testutils.OutputStr(res.Outputs, "boundSandboxNs"))
+				require.Equal(t, testutils.OutputStr(res.Outputs, "sandboxTemplateName"), testutils.OutputStr(res.Outputs, "boundSandboxTemplate"))
+			})
+		})
+
+		t.Run("when a live Sandbox is created", func(t *testing.T) {
+			podName := createLiveSandboxPod(t, h, sbNS, sbSA)
+			t.Cleanup(func() {
+				_, _ = h.KubectlCombined("delete", "sandbox", "int-smoke-01", "-n", sbNS, "--ignore-not-found=true", "--wait=true")
+				_, _ = h.KubectlCombined("delete", "pod", "quota-fill-2", "-n", sbNS, "--ignore-not-found=true")
+			})
+
+			t.Run("then its pod runs under agent-sandbox-controller", func(t *testing.T) {
+				sbList := h.Kubectl(t, "get", "sandboxtemplate,sandbox,pods", "-n", sbNS, "-o", "wide")
+				transcript.WriteString("$ kubectl get sandboxtemplate,sandbox,pods -n " + sbNS + " -o wide\n" + sbList + "\n")
+				require.Contains(t, sbList, "int-smoke-01")
+				require.Contains(t, sbList, "Running")
+			})
+
+			t.Run("then curling 169.254.169.254 times out under egress NetworkPolicy", func(t *testing.T) {
+				out, err := h.KubectlCombined("exec", "-n", sbNS, podName, "--", "curl", "-sS", "--max-time", "3", "http://169.254.169.254/computeMetadata/v1/")
+				transcript.WriteString("$ curl 169.254.169.254 -> " + strings.TrimSpace(out) + "\n")
+				require.Error(t, err, "expected metadata IP to time out, got: %s", out)
+			})
+
+			t.Run("then curling an internal service namespace times out under egress NetworkPolicy", func(t *testing.T) {
+				out, err := h.KubectlCombined("exec", "-n", sbNS, podName, "--", "curl", "-sS", "--max-time", "3", runnerURL+"/")
+				transcript.WriteString("$ curl " + runnerURL + "/ -> " + strings.TrimSpace(out) + "\n")
+				require.Error(t, err, "expected internal service to time out, got: %s", out)
+			})
+
+			t.Run("then kubectl auth can-i denies listing secrets across namespaces", func(t *testing.T) {
+				out, _ := h.KubectlCombined("auth", "can-i", "list", "secrets", "--all-namespaces", "--as=system:serviceaccount:"+sbNS+":"+sbSA)
+				transcript.WriteString("$ kubectl auth can-i list secrets -A -> " + strings.TrimSpace(out) + "\n")
+				require.Equal(t, "no", strings.TrimSpace(out))
+			})
+
+			t.Run("when creating a pod exceeding MaxSandboxes=2, then ResourceQuota rejects it as Forbidden", func(t *testing.T) {
+				quotaOut := assertSandboxQuotaCap(t, h, sbNS, sbSA)
+				transcript.WriteString("$ apply over-quota pod -> " + strings.TrimSpace(quotaOut) + "\n")
+				require.Contains(t, quotaOut, "exceeded quota")
+			})
+		})
+
+		h.WriteArtifact(t, "sandbox-isolation.txt", transcript.String())
+		h.LogEvent(t, "INFO", "k8s.sandbox.verified", map[string]any{
+			"namespace":        sbNS,
+			"metadata_blocked": true,
+			"internal_blocked": true,
+			"rbac_secrets":     "no",
+			"quota_enforced":   true,
+		})
+	})
+}
+
+// Unit tests (security & robustness) -----------------------------------------
 
 func TestSandboxPoolUnit(t *testing.T) {
 	t.Run("given openbase.NewSandboxPool with automatic cluster placement", func(t *testing.T) {
@@ -17,7 +148,7 @@ func TestSandboxPoolUnit(t *testing.T) {
 			// Arrange.
 			mocks := newOpenBaseMocks()
 			tmplCh := make(chan string, 1)
-			var hasK8sEscapeHatch bool
+			var hasSandboxTemplate bool
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -29,17 +160,159 @@ func TestSandboxPoolUnit(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				hasK8sEscapeHatch = pool.K8s() != nil && pool.K8s().SandboxTemplate != nil
+				hasSandboxTemplate = pool.SandboxTemplate != nil
 				pool.TemplateName.ApplyT(func(v string) string { tmplCh <- v; return v })
 				return nil
 			}, pulumi.WithMocks("difflab-io", "dev", mocks))
 
 			// Assert.
 			require.NoError(t, err)
-			require.True(t, hasK8sEscapeHatch)
+			require.True(t, hasSandboxTemplate)
 			require.Equal(t, "difflab-io-dev-agents", <-tmplCh)
 			require.Equal(t, 1, mocks.count("kubernetes:extensions.agents.x-k8s.io/v1beta1:SandboxTemplate"))
 			require.Equal(t, 1, mocks.count("kubernetes:networking.k8s.io/v1:NetworkPolicy"))
 		})
 	})
+
+	t.Run("given invalid SandboxPoolArgs", func(t *testing.T) {
+		t.Run("when BaseImage is missing, then it fails with ErrImageRequired", func(t *testing.T) {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{Cluster: cl})
+				return err
+			}, pulumi.WithMocks("premise-io", "dev", testutils.NewPulumiMocks()))
+			require.ErrorIs(t, err, openbase.ErrImageRequired)
+		})
+	})
+
+	t.Run("given isolated RuntimeClassName, NodeSelector, and Tolerations", func(t *testing.T) {
+		// Arrange.
+		mocks := testutils.NewPulumiMocks()
+
+		// Act.
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Org:        "cloudvoyant",
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				SkipAddons: true,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
+				Cluster:          cl,
+				RuntimeClassName: "gvisor",
+				NodeSelector:     map[string]string{"sandbox-runtime": "gvisor"},
+				Tolerations: []openbase.Toleration{
+					{Key: "sandbox-runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
+				},
+				BaseImage:    pulumi.String("ghcr.io/cloudvoyant/agent-sandbox:v1"),
+				MaxSandboxes: 5,
+				IdleTTLSecs:  600,
+			})
+			return err
+		}, pulumi.WithMocks("premise-io", "dev", mocks))
+		require.NoError(t, err)
+
+		tmpls := mocks.Find("kubernetes:extensions.agents.x-k8s.io/v1beta1:SandboxTemplate")
+		require.Len(t, tmpls, 1)
+		podSpec := tmpls[0].Inputs["spec"].ObjectValue()["podTemplate"].ObjectValue()["spec"].ObjectValue()
+
+		// Assert.
+		t.Run("then SandboxTemplate renders runtimeClassName gvisor", func(t *testing.T) {
+			require.Equal(t, "gvisor", podSpec["runtimeClassName"].StringValue())
+		})
+
+		t.Run("then SandboxTemplate disables automountServiceAccountToken", func(t *testing.T) {
+			require.False(t, podSpec["automountServiceAccountToken"].BoolValue())
+		})
+
+		t.Run("then SandboxTemplate renders the configured nodeSelector and tolerations", func(t *testing.T) {
+			require.Equal(t, "gvisor", podSpec["nodeSelector"].ObjectValue()["sandbox-runtime"].StringValue())
+			tols := podSpec["tolerations"].ArrayValue()
+			require.Len(t, tols, 1)
+			require.Equal(t, "sandbox-runtime", tols[0].ObjectValue()["key"].StringValue())
+		})
+	})
+}
+
+// Private helpers ------------------------------------------------------------
+
+func createLiveSandboxPod(t *testing.T, h *testutils.KindHarness, sbNS, sbSA string) string {
+	t.Helper()
+	h.ApplyInlineManifest(t, fmt.Sprintf(`apiVersion: agents.x-k8s.io/v1beta1
+kind: Sandbox
+metadata:
+  name: int-smoke-01
+  namespace: %s
+spec:
+  podTemplate:
+    metadata:
+      labels:
+        openbase-sandbox: int-smoke-01
+    spec:
+      serviceAccountName: %s
+      automountServiceAccountToken: false
+      containers:
+      - name: sandbox
+        image: %s
+        imagePullPolicy: Never
+        command: ["/bin/sh", "-c", "sleep 3600"]
+`, sbNS, sbSA, testutils.KindAppImage))
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) {
+		pod, err := h.KubectlCombined("get", "pod", "-n", sbNS, "-l", "openbase-sandbox=int-smoke-01", "-o", "jsonpath={.items[0].metadata.name}")
+		pod = strings.TrimSpace(pod)
+		if err == nil && pod != "" {
+			phase, _ := h.KubectlCombined("get", "pod", pod, "-n", sbNS, "-o", "jsonpath={.status.phase}")
+			if strings.TrimSpace(phase) == "Running" {
+				return pod
+			}
+		}
+		time.Sleep(2 * time.Second)
+	}
+	out, _ := h.KubectlCombined("get", "sandbox,pods", "-n", sbNS, "-o", "wide")
+	t.Fatalf("Sandbox pod in %s did not reach Running:\n%s", sbNS, out)
+	return ""
+}
+
+func assertSandboxQuotaCap(t *testing.T, h *testutils.KindHarness, sbNS, sbSA string) string {
+	t.Helper()
+	h.ApplyInlineManifest(t, fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: quota-fill-2
+  namespace: %s
+spec:
+  serviceAccountName: %s
+  automountServiceAccountToken: false
+  containers:
+  - name: sandbox
+    image: %s
+    imagePullPolicy: Never
+    command: ["/bin/sh", "-c", "sleep 3600"]
+`, sbNS, sbSA, testutils.KindAppImage))
+	overPath := h.WriteTempManifest(t, "over-quota-pod.yaml", fmt.Sprintf(`apiVersion: v1
+kind: Pod
+metadata:
+  name: over-quota-pod-3
+  namespace: %s
+spec:
+  serviceAccountName: %s
+  automountServiceAccountToken: false
+  containers:
+  - name: sandbox
+    image: %s
+    imagePullPolicy: Never
+    command: ["/bin/sh", "-c", "sleep 3600"]
+`, sbNS, sbSA, testutils.KindAppImage))
+	out, err := h.KubectlCombined("apply", "-f", overPath)
+	require.Error(t, err, "expected over-quota pod to be rejected by ResourceQuota, got: %s", out)
+	return out
 }

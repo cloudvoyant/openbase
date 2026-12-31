@@ -25,17 +25,15 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 | `Default` | `bool` | No | Marks this cluster as the default placement target when multiple clusters exist (at most one `Default: true` allowed per stack). |
 | `Target` | `core.ClusterTarget` | Yes | Provisioned backing cluster target (for example a `*gcp.GKECluster` from `gcp.NewGKECluster` or `openbase.Kubeconfig(...)`). |
 | `BaseDomain` | `string` | No | Wildcard base domain served by `PublicGateway` (for example `"based.cloudvoyant.io"`). |
-| `InternalAuth` | `*InternalAuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDCSecret` from `gcp.Secret`, explicit `OIDC`, `JWT`, `Bypass`, `PublicPaths`). Derives `RedirectURL` (`https://auth.<baseDomain>/oauth2/callback`) and `CookieDomain` (`<baseDomain>`) automatically. |
-| `Gateway` | `*k8s.GatewayConfig` | No | Optional Gateway API class, namespace, `InternalGateway`, `ExtraDomains`, or TLS overrides. |
-| `Resources` | `*k8s.ResourceLimits` | No | Default container CPU/memory requests and limits. |
+| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDCSecret` from `gcp.Secret`, explicit `OIDC`, `JWT`, `Bypass`, `PublicPaths`). When `OIDCSecret` is set, derives `RedirectURL` (`https://auth.<baseDomain>/oauth2/callback`) and `CookieDomain` (`<baseDomain>`) automatically. |
+| `Gateway` | `*GatewayConfig` | No | Optional Gateway API class, namespace, `InternalGateway`, `ExtraDomains`, or TLS overrides. |
+| `Resources` | `*ResourceLimits` | No | Default container CPU/memory requests and limits. |
 | `AllowedProjects` | `[]string` | No | Restricts which OpenBase projects may deploy onto this cluster (empty allows all projects). |
 | `ACMEEmail` | `string` | No | Let's Encrypt registration email for `ClusterIssuer` (defaults to `ops@<baseDomain>`). |
 | `SkipAddons` | `bool` | No | Disables installing cluster controllers (useful for pre-bootstrapped BYO clusters). |
 | `ExtraLabels` | `map[string]string` | No | Additional labels applied to cluster-owned Kubernetes resources. |
 
-### Escape Hatch
-
-Call `cluster.K8s()` to access the underlying `*k8s.Cluster` (`Provider`, `PublicGateway`, `WildcardCertificate`) on Kubernetes-backed targets.
+`ManagedCluster` directly exposes `Provider`, `GatewayNamespaceResource`, `PublicGateway`, `InternalGateway`, `WildcardCertificate`, `ExtraCertificates`, `BypassPassword`, and `AddonResources`.
 
 ## `NewProject`
 
@@ -58,7 +56,7 @@ Provisions a portable application service with deterministic 4-step cluster plac
 3. Per-project `openbase.Project.DefaultCluster` resolved from memoized `DefaultShared(ctx)`.
 4. Platform sole cluster or unique `Default: true` cluster (fails fast with `core.ErrAmbiguousResource` or `core.ErrMultipleDefaultClusters` when ambiguous).
 
-Call `svc.K8s()` for the underlying `*k8s.Service` escape hatch (`Provider`, `KnativeService`, `HTTPRoute`, `Namespace`).
+`Service` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ServiceAccount`, `Secret`, `KnativeService`, `Deployment`, `K8sService`, `HTTPRoute`, and SecurityPolicy handles.
 
 ## `NewSandboxPool`
 
@@ -66,7 +64,7 @@ Call `svc.K8s()` for the underlying `*k8s.Service` escape hatch (`Provider`, `Kn
 func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opts ...pulumi.ResourceOption) (*SandboxPool, error)
 ```
 
-Provisions an isolated `kubernetes-sigs/agent-sandbox` pool using the same 4-step cluster placement resolution as `NewService`. Call `pool.K8s()` for the underlying `*k8s.SandboxPool` escape hatch.
+Provisions an isolated `kubernetes-sigs/agent-sandbox` pool using the same 4-step cluster placement resolution as `NewService`. `SandboxPool` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ResourceQuota`, `ServiceAccount`, `Role`, `RoleBinding`, `NetworkPolicy`, and `SandboxTemplate`.
 
 ## Lookup Helpers
 

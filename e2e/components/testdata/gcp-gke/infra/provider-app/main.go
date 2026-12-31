@@ -5,9 +5,8 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	openbase "github.com/cloudvoyant/openbase/libs/components"
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 )
 
 func main() {
@@ -16,7 +15,7 @@ func main() {
 		if err != nil {
 			return err
 		}
-		cluster := k8s.LookupCluster(plat, "k8s")
+		cluster := openbase.LookupManagedCluster(plat, "k8s")
 		image := os.Getenv("OPENBASE_E2E_IMAGE")
 		rev := os.Getenv("OPENBASE_E2E_PROVIDER_REV")
 		if rev == "" {
@@ -25,18 +24,18 @@ func main() {
 
 		var links []core.Resource
 		if ctx.Stack() == "dev" {
-			pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
+			pool, err := openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
 				Cluster:          cluster,
 				RuntimeClassName: "gvisor",
 				NodeSelector:     map[string]string{"openbase.io/pool": "sandbox"},
-				Tolerations: []k8s.Toleration{
+				Tolerations: []openbase.Toleration{
 					{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
 				},
 				BaseImage:    pulumi.String(image),
 				Command:      []string{"/bin/sh", "-c", "sleep 3600"},
 				MaxSandboxes: 2,
 				IdleTTLSecs:  300,
-				Resources: &k8s.ResourceLimits{
+				Resources: &openbase.ResourceLimits{
 					CPURequest:    "25m",
 					MemoryRequest: "32Mi",
 					CPULimit:      "200m",
@@ -51,12 +50,12 @@ func main() {
 			ctx.Export("sandboxTemplateName", pool.TemplateName)
 			ctx.Export("sandboxServiceAccount", pool.ServiceAccountName)
 
-			ops, err := k8s.NewService(ctx, "ops-internal", &k8s.ServiceArgs{
+			ops, err := openbase.NewService(ctx, "ops-internal", &openbase.ServiceArgs{
 				Cluster:    cluster,
 				Image:      pulumi.String(image),
 				Port:       8080,
-				Visibility: k8s.VisibilityInternal,
-				Auth: &k8s.AuthConfig{
+				Visibility: openbase.VisibilityInternal,
+				Auth: &openbase.AuthConfig{
 					PublicPaths: []string{"/healthz"},
 				},
 				Env: map[string]pulumi.StringInput{
@@ -72,11 +71,11 @@ func main() {
 			ctx.Export("opsInternalUrl", ops.URL)
 			ctx.Export("opsInternalHost", ops.Hostname)
 
-			priv, err := k8s.NewService(ctx, "worker-private", &k8s.ServiceArgs{
+			priv, err := openbase.NewService(ctx, "worker-private", &openbase.ServiceArgs{
 				Cluster:    cluster,
 				Image:      pulumi.String(image),
 				Port:       8080,
-				Visibility: k8s.VisibilityPrivate,
+				Visibility: openbase.VisibilityPrivate,
 				Env: map[string]pulumi.StringInput{
 					"APP_MODE":    pulumi.String("provider"),
 					"APP_SERVICE": pulumi.String("worker-private"),
@@ -90,11 +89,11 @@ func main() {
 			ctx.Export("workerPrivateUrl", priv.URL)
 		}
 
-		api, err := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
+		api, err := openbase.NewService(ctx, "provider-api", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(image),
 			Port:       8080,
-			Visibility: k8s.VisibilityPublic,
+			Visibility: openbase.VisibilityPublic,
 			Links:      links,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
