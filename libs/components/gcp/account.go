@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/artifactregistry"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/bigquery"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/billing"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/iam"
@@ -41,6 +42,18 @@ type BillingConfig struct {
 	ImportExportDatasetID string
 }
 
+// ArtifactRegistryConfig configures an optional shared platform-level Docker Artifact Registry repository on gcp.Account.
+type ArtifactRegistryConfig struct {
+	// RepositoryID overrides the Docker Artifact Registry repository ID (defaults to ImportRepositoryID basename or bounded "<org>-docker-registry").
+	RepositoryID string
+	// Location overrides the Artifact Registry region (defaults to AccountArgs.Location, e.g. "us-east1").
+	Location string
+	// Description overrides the Artifact Registry repository description.
+	Description string
+	// ImportRepositoryID adopts an existing Docker Artifact Registry repository (either a bare repository ID or full "projects/<project>/locations/<location>/repositories/<id>" resource name) via pulumi.Import guarded with Protect(true) and RetainOnDelete(true).
+	ImportRepositoryID string
+}
+
 // AccountArgs configures account-level GCP prerequisites (APIs, Workload Identity Pool, linked OIDC issuers, KMS, optional billing export, and wildcard Load Balancer).
 type AccountArgs struct {
 	Org        string
@@ -54,7 +67,9 @@ type AccountArgs struct {
 	// Billing optionally configures GCP billing account inheritance and a protected BigQuery Cloud Billing export dataset.
 	Billing *BillingConfig
 	// Budgets optionally configures monthly Google Cloud Billing alert budgets (50%/80%/100% CURRENT_SPEND by default) on Billing.AccountID.
-	Budgets                      []BudgetSpec
+	Budgets []BudgetSpec
+	// ArtifactRegistry optionally provisions or adopts a shared platform-level Docker Artifact Registry repository guarded with Protect(true) and RetainOnDelete(true).
+	ArtifactRegistry             *ArtifactRegistryConfig
 	Location                     string
 	PoolSuffix                   string
 	Links                        []core.OIDCProviderSource
@@ -80,7 +95,9 @@ type Account struct {
 	// BillingExportDataset is the optional protected BigQuery dataset for Cloud Billing and GKE Cost Allocation export (nil when BillingExportDatasetID is unset).
 	BillingExportDataset *bigquery.Dataset
 	// Budgets lists the optional monthly Google Cloud Billing budgets provisioned by AccountArgs.Budgets.
-	Budgets          []*billing.Budget
+	Budgets []*billing.Budget
+	// ArtifactRegistry is the optional shared platform-level Docker Artifact Registry repository (nil when AccountArgs.ArtifactRegistry is nil).
+	ArtifactRegistry *artifactregistry.Repository
 	LoadBalancer     *CloudLoadBalancer
 	GCPProject       pulumi.StringOutput
 	GCPProjectNumber pulumi.StringOutput
@@ -96,6 +113,12 @@ type Account struct {
 	Location                 pulumi.StringOutput
 	WorkloadIdentityPoolName pulumi.StringOutput
 	KeyRingID                pulumi.StringOutput
+	// RepositoryID is the shared platform Docker Artifact Registry repository ID (empty when ArtifactRegistry is nil).
+	RepositoryID pulumi.StringOutput
+	// RepositoryURL is the full shared platform Docker registry URL (<location>-docker.pkg.dev/<project>/<repo>; empty when ArtifactRegistry is nil).
+	RepositoryURL pulumi.StringOutput
+	// RepositoryLocation is the GCP region hosting the shared platform Docker Artifact Registry (empty when ArtifactRegistry is nil).
+	RepositoryLocation pulumi.StringOutput
 }
 
 // AccountRef provides typed cross-stack access to a gcp.Account exported in infra/platform.
@@ -114,6 +137,12 @@ type AccountRef struct {
 	BaseDomain               pulumi.StringOutput
 	WorkloadIdentityPoolName pulumi.StringOutput
 	KeyRingID                pulumi.StringOutput
+	// RepositoryID is the looked-up shared platform Docker Artifact Registry repository ID from the platform manifest.
+	RepositoryID pulumi.StringOutput
+	// RepositoryURL is the looked-up shared platform Docker registry URL from the platform manifest.
+	RepositoryURL pulumi.StringOutput
+	// RepositoryLocation is the looked-up shared platform Docker registry region from the platform manifest.
+	RepositoryLocation pulumi.StringOutput
 
 	plat *core.ScopeRef
 	name []string
@@ -135,6 +164,9 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		BillingAccount:         pulumi.String(accountBillingID(*args)).ToStringOutput(),
 		BillingExportDatasetID: pulumi.String("").ToStringOutput(),
 		BillingExportSetupURL:  pulumi.String("").ToStringOutput(),
+		RepositoryID:           pulumi.String("").ToStringOutput(),
+		RepositoryURL:          pulumi.String("").ToStringOutput(),
+		RepositoryLocation:     pulumi.String("").ToStringOutput(),
 	}
 	info, err := core.InitAccount(ctx, "openbase:gcp:Account", "gcp-account", res, &res.AccountMeta, core.AccountSpec{
 		Name: name,
@@ -167,6 +199,9 @@ func LookupAccount(plat *core.ScopeRef, name string) *AccountRef {
 		BaseDomain:               plat.ManifestAttr("gcp-account", alias, "baseDomain", "gcpBaseDomain"),
 		WorkloadIdentityPoolName: plat.ManifestAttr("gcp-account", alias, "workloadIdentityPoolName"),
 		KeyRingID:                plat.ManifestAttr("gcp-account", alias, "keyRingId"),
+		RepositoryID:             plat.ManifestAttr("gcp-account", alias, "repositoryId"),
+		RepositoryURL:            plat.ManifestAttr("gcp-account", alias, "repositoryUrl"),
+		RepositoryLocation:       plat.ManifestAttr("gcp-account", alias, "repositoryLocation"),
 		plat:                     plat,
 		name:                     alias,
 	}
@@ -231,6 +266,8 @@ type gcpAccountData struct {
 	billingAccount   pulumi.StringOutput
 	baseDomain       pulumi.StringOutput
 	poolName         pulumi.StringOutput
+	repositoryID     pulumi.StringOutput
+	repositoryURL    pulumi.StringOutput
 	oidcProvider     func(id string) pulumi.StringOutput
 }
 
@@ -246,6 +283,8 @@ func (a *Account) gcpAccountValues() gcpAccountData {
 		billingAccount:   a.BillingAccount,
 		baseDomain:       a.BaseDomain,
 		poolName:         a.WorkloadIdentityPoolName,
+		repositoryID:     a.RepositoryID,
+		repositoryURL:    a.RepositoryURL,
 		oidcProvider:     a.OIDCProviderName,
 	}
 }
@@ -261,6 +300,8 @@ func (r *AccountRef) gcpAccountValues() gcpAccountData {
 		billingAccount:   r.BillingAccount,
 		baseDomain:       r.BaseDomain,
 		poolName:         r.WorkloadIdentityPoolName,
+		repositoryID:     r.RepositoryID,
+		repositoryURL:    r.RepositoryURL,
 		oidcProvider:     r.OIDCProviderName,
 	}
 }
@@ -314,6 +355,9 @@ func provisionGCPAccount(
 		return err
 	}
 	if err := createOptionalAccountBudgets(ctx, name, spec, res); err != nil {
+		return err
+	}
+	if err := createOptionalAccountArtifactRegistry(ctx, name, orgScope, location, info, spec, res); err != nil {
 		return err
 	}
 	return createOptionalAccountLB(ctx, name, orgScope, location, spec, res)
@@ -572,6 +616,76 @@ func accountServiceResources(svcs []*projects.Service) []pulumi.Resource {
 	return deps
 }
 
+func createOptionalAccountArtifactRegistry(
+	ctx *pulumi.Context,
+	name, orgScope, defaultLocation string,
+	info core.AccountInfo,
+	spec AccountArgs,
+	res *Account,
+) error {
+	if spec.ArtifactRegistry == nil {
+		return nil
+	}
+	cfg := *spec.ArtifactRegistry
+	arLoc := defaultStr(strings.TrimSpace(cfg.Location), defaultLocation)
+	importPath, importedRepoID := normalizeArtifactRegistryImportID(cfg.ImportRepositoryID)
+	repoID := defaultStr(strings.TrimSpace(cfg.RepositoryID), defaultStr(importedRepoID, core.BoundedName(orgScope+"-docker-registry", 63)))
+	desc := defaultStr(strings.TrimSpace(cfg.Description), fmt.Sprintf("Shared Docker Artifact Registry for %s projects", orgScope))
+
+	repoOpts := []pulumi.ResourceOption{
+		pulumi.Parent(res),
+		pulumi.DependsOn(accountServiceResources(res.EnabledServices)),
+		pulumi.Protect(true),
+		pulumi.RetainOnDelete(true),
+	}
+	if importPath != "" {
+		repoOpts = append(repoOpts,
+			pulumi.Import(resolveArtifactRegistryImportID(importPath, arLoc, spec.GCPProject)),
+			pulumi.IgnoreChanges([]string{"labels", "description", "cleanupPolicyDryRun"}),
+		)
+	}
+	repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
+		Project:      spec.GCPProject,
+		Location:     pulumi.String(arLoc),
+		RepositoryId: pulumi.String(repoID),
+		Format:       pulumi.String("DOCKER"),
+		Description:  pulumi.String(desc),
+		Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
+	}, repoOpts...)
+	if err != nil {
+		return err
+	}
+	res.ArtifactRegistry = repo
+	res.RepositoryID = repo.RepositoryId
+	res.RepositoryLocation = pulumi.String(arLoc).ToStringOutput()
+	res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", arLoc, repo.Project, repo.RepositoryId)
+	return nil
+}
+
+func normalizeArtifactRegistryImportID(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", ""
+	}
+	if strings.Contains(trimmed, "/repositories/") {
+		parts := strings.Split(trimmed, "/repositories/")
+		return trimmed, strings.TrimSpace(parts[len(parts)-1])
+	}
+	return trimmed, trimmed
+}
+
+func resolveArtifactRegistryImportID(importPath, location string, gcpProject pulumi.StringPtrInput) pulumi.IDInput {
+	if strings.HasPrefix(importPath, "projects/") || gcpProject == nil {
+		return pulumi.ID(importPath)
+	}
+	return gcpProject.ToStringPtrOutput().ApplyT(func(p *string) pulumi.ID {
+		if p == nil || strings.TrimSpace(*p) == "" {
+			return pulumi.ID(importPath)
+		}
+		return pulumi.ID(fmt.Sprintf("projects/%s/locations/%s/repositories/%s", strings.TrimSpace(*p), location, importPath))
+	}).(pulumi.IDOutput)
+}
+
 func createOptionalAccountLB(
 	ctx *pulumi.Context,
 	name, orgScope, location string,
@@ -608,6 +722,9 @@ func buildGCPAccountLink(info core.AccountInfo, spec AccountArgs, res *Account) 
 		"baseDomain":               res.BaseDomain,
 		"workloadIdentityPoolName": res.WorkloadIdentityPoolName,
 		"keyRingId":                res.KeyRingID,
+		"repositoryId":             res.RepositoryID,
+		"repositoryUrl":            res.RepositoryURL,
+		"repositoryLocation":       res.RepositoryLocation,
 	}
 	exports := collectGCPAccountExports(spec, res)
 	for id, provName := range res.OIDCProviderNames {
@@ -629,6 +746,9 @@ func collectGCPAccountExports(spec AccountArgs, res *Account) map[string]pulumi.
 		"gcpBaseDomain":            res.BaseDomain,
 		"workloadIdentityPoolName": res.WorkloadIdentityPoolName,
 		"keyRingId":                res.KeyRingID,
+		"repositoryId":             res.RepositoryID,
+		"repositoryUrl":            res.RepositoryURL,
+		"repositoryLocation":       res.RepositoryLocation,
 	}
 	if spec.GCPProject != nil {
 		exports["gcpProject"] = spec.GCPProject
@@ -647,6 +767,11 @@ func collectGCPAccountExports(spec AccountArgs, res *Account) map[string]pulumi.
 		if accountBillingID(spec) != "" {
 			exports["billingExportSetupUrl"] = res.BillingExportSetupURL
 		}
+	}
+	if res.ArtifactRegistry != nil {
+		exports["artifactRegistryId"] = res.RepositoryID
+		exports["artifactRegistryUrl"] = res.RepositoryURL
+		exports["artifactRegistryLocation"] = res.RepositoryLocation
 	}
 	if res.LoadBalancer != nil {
 		exports["loadBalancerIp"] = res.LoadBalancer.IPAddress
@@ -668,6 +793,9 @@ func registerAccountOutputs(ctx *pulumi.Context, spec AccountArgs, res *Account)
 		"gcpBaseDomain":            res.BaseDomain,
 		"workloadIdentityPoolName": res.WorkloadIdentityPoolName,
 		"keyRingId":                res.KeyRingID,
+		"repositoryId":             res.RepositoryID,
+		"repositoryUrl":            res.RepositoryURL,
+		"repositoryLocation":       res.RepositoryLocation,
 	}
 	for id, provName := range res.OIDCProviderNames {
 		outs[id+"OidcProviderName"] = provName

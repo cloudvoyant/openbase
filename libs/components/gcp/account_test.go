@@ -336,5 +336,101 @@ func TestAccountUnit(t *testing.T) {
 			_, hasAllUpdates := bRec.inputs["allUpdatesRule"]
 			require.False(t, hasAllUpdates)
 		})
+
+		t.Run("when ArtifactRegistry is configured on NewAccount, then a protected shared DOCKER repository is provisioned or imported and resolved via LookupAccount", func(t *testing.T) {
+			// Arrange.
+			platMocks := newGCPMocks()
+			importMocks := newGCPMocks()
+			consumerMocks := newGCPMocksWithStackOutputs(resource.PropertyMap{
+				"openbaseManifest": resource.NewObjectProperty(resource.PropertyMap{
+					"resources": resource.NewObjectProperty(resource.PropertyMap{
+						"gcp": resource.NewObjectProperty(resource.PropertyMap{
+							"kind": resource.NewStringProperty("gcp-account"),
+							"attributes": resource.NewObjectProperty(resource.PropertyMap{
+								"gcpProject":         resource.NewStringProperty("devops-466002"),
+								"repositoryId":       resource.NewStringProperty("cloudvoyant-docker-registry"),
+								"repositoryUrl":      resource.NewStringProperty("us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry"),
+								"repositoryLocation": resource.NewStringProperty("us-east1"),
+							}),
+						}),
+					}),
+				}),
+			})
+			accIDCh := make(chan string, 1)
+			accURLCh := make(chan string, 1)
+			accLocCh := make(chan string, 1)
+			refIDCh := make(chan string, 1)
+			refURLCh := make(chan string, 1)
+			refLocCh := make(chan string, 1)
+
+			// Act.
+			errCreate := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:              "cloudvoyant",
+					GCPProject:       pulumi.String("devops-466002"),
+					Location:         "us-east1",
+					ArtifactRegistry: &gcp.ArtifactRegistryConfig{},
+				})
+				if err != nil {
+					return err
+				}
+				acc.RepositoryID.ApplyT(func(v string) string { accIDCh <- v; return v })
+				acc.RepositoryURL.ApplyT(func(v string) string { accURLCh <- v; return v })
+				acc.RepositoryLocation.ApplyT(func(v string) string { accLocCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("platform", "platform", platMocks))
+
+			errImport := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Location:   "us-east1",
+					ArtifactRegistry: &gcp.ArtifactRegistryConfig{
+						ImportRepositoryID: "cloudvoyant-docker-registry",
+						Description:        "Docker registry for all cloudvoyant projects",
+					},
+				})
+				return err
+			}, pulumi.WithMocks("platform", "platform", importMocks))
+
+			errLookup := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				plat, err := openbase.LookupPlatform(ctx)
+				if err != nil {
+					return err
+				}
+				ref := gcp.LookupAccount(plat, "gcp")
+				ref.RepositoryID.ApplyT(func(v string) string { refIDCh <- v; return v })
+				ref.RepositoryURL.ApplyT(func(v string) string { refURLCh <- v; return v })
+				ref.RepositoryLocation.ApplyT(func(v string) string { refLocCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io-shared", "shared", consumerMocks))
+
+			// Assert.
+			require.NoError(t, errCreate)
+			require.NoError(t, errImport)
+			require.NoError(t, errLookup)
+			require.Equal(t, "cloudvoyant-docker-registry", <-accIDCh)
+			require.Equal(t, "us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry", <-accURLCh)
+			require.Equal(t, "us-east1", <-accLocCh)
+			require.Equal(t, "cloudvoyant-docker-registry", <-refIDCh)
+			require.Equal(t, "us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry", <-refURLCh)
+			require.Equal(t, "us-east1", <-refLocCh)
+
+			createRec, ok := platMocks.findFirst("gcp:artifactregistry/repository:Repository")
+			require.True(t, ok)
+			require.True(t, createRec.protect)
+			require.True(t, createRec.retainOnDelete)
+			require.Empty(t, createRec.importID)
+			require.Equal(t, "DOCKER", createRec.inputs["format"].StringValue())
+			require.Equal(t, "us-east1", createRec.inputs["location"].StringValue())
+			require.Equal(t, "cloudvoyant-docker-registry", createRec.inputs["repositoryId"].StringValue())
+
+			importRec, ok := importMocks.findFirst("gcp:artifactregistry/repository:Repository")
+			require.True(t, ok)
+			require.True(t, importRec.protect)
+			require.True(t, importRec.retainOnDelete)
+			require.Equal(t, "projects/devops-466002/locations/us-east1/repositories/cloudvoyant-docker-registry", importRec.importID)
+			require.Equal(t, "cloudvoyant-docker-registry", importRec.inputs["repositoryId"].StringValue())
+		})
 	})
 }

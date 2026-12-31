@@ -75,6 +75,8 @@ type ProjectArgs struct {
 	BaseDomain string
 	// ImportRepositoryID imports an existing Artifact Registry repository instead of creating a new one.
 	ImportRepositoryID string
+	// SkipArtifactRegistry skips creating a per-product Docker Artifact Registry repository and inherits the shared platform Artifact Registry (RepositoryID/RepositoryURL) from Account when configured.
+	SkipArtifactRegistry bool
 	// ManagedProject opts in to provisioning or adopting a dedicated per-product GCP project (organizations.Project) guarded with Protect(true) and RetainOnDelete(true).
 	ManagedProject *ManagedProjectConfig
 	// ClusterLogs enables a host-project Cloud Logging sink, target roles/logging.bucketWriter IAM binding, and host exclusion filter routing <project>-* K8s container logs into this product's GCP project at $0/mo.
@@ -92,7 +94,7 @@ type Project struct {
 	ManagedProject *organizations.Project
 	// EnabledServices lists GCP APIs enabled on the product project via projects.Service.
 	EnabledServices []*projects.Service
-	// Repository is the application's shared Docker Artifact Registry repository.
+	// Repository is the application's shared Docker Artifact Registry repository (nil when ProjectArgs.SkipArtifactRegistry is true).
 	Repository *artifactregistry.Repository
 	// LogSink is the host-project Cloud Logging sink routing <project>-* K8s container logs into this product project (nil unless ClusterLogs is set).
 	LogSink *logging.ProjectSink
@@ -224,6 +226,8 @@ type resolvedProjectAccount struct {
 	gcpProjectNumber pulumi.StringOutput
 	orgID            pulumi.StringOutput
 	billingAccount   pulumi.StringOutput
+	repositoryID     pulumi.StringOutput
+	repositoryURL    pulumi.StringOutput
 	deps             []pulumi.Resource
 }
 
@@ -236,7 +240,7 @@ func provisionGCPProject(ctx *pulumi.Context, name string, meta core.ResourceMet
 	if err != nil {
 		return err
 	}
-	svcList := resolveManagedProjectServices(spec.ManagedProject)
+	svcList := resolveManagedProjectServices(spec)
 	svcs, err := enableProductProjectServices(ctx, name, gcpProj, svcList, deps, res)
 	if err != nil {
 		return err
@@ -246,14 +250,10 @@ func provisionGCPProject(ctx *pulumi.Context, name string, meta core.ResourceMet
 		deps = append(deps, svc)
 	}
 
-	repo, err := createProductArtifactRegistry(ctx, name, location, meta, spec, gcpProj, deps, res)
-	if err != nil {
+	if err := provisionProjectArtifactRegistry(ctx, name, location, meta, spec, acc, gcpProj, deps, res); err != nil {
 		return err
 	}
-	res.Repository = repo
-	res.RepositoryID = repo.RepositoryId
-	res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", location, repo.Project, repo.RepositoryId)
-	res.GCPProject = resolveEffectiveProjectIDOutput(gcpProj, res.ManagedProject, repo)
+	res.GCPProject = resolveEffectiveProjectIDOutput(gcpProj, res.ManagedProject, res.Repository)
 	res.GCPProjectNumber = projNumber
 
 	return provisionOptionalClusterLogRouting(ctx, name, meta, spec, acc, deps, res)
@@ -365,14 +365,23 @@ func resolveManagedProjectLabels(meta core.ResourceMeta, spec ProjectArgs, impor
 	return core.GCPLabels(meta, spec.ExtraLabels)
 }
 
-func resolveManagedProjectServices(cfg *ManagedProjectConfig) []string {
-	if cfg == nil {
+func resolveManagedProjectServices(spec ProjectArgs) []string {
+	if spec.ManagedProject == nil {
 		return nil
 	}
-	if len(cfg.Services) > 0 {
-		return cfg.Services
+	if len(spec.ManagedProject.Services) > 0 {
+		return spec.ManagedProject.Services
 	}
-	return defaultManagedProjectServices
+	if !spec.SkipArtifactRegistry {
+		return defaultManagedProjectServices
+	}
+	out := make([]string, 0, len(defaultManagedProjectServices))
+	for _, svc := range defaultManagedProjectServices {
+		if svc != "artifactregistry.googleapis.com" {
+			out = append(out, svc)
+		}
+	}
+	return out
 }
 
 func enableProductProjectServices(
@@ -415,6 +424,31 @@ func normalizeGCPServiceName(raw string) string {
 	return trimmed + ".googleapis.com"
 }
 
+func provisionProjectArtifactRegistry(
+	ctx *pulumi.Context,
+	name, location string,
+	meta core.ResourceMeta,
+	spec ProjectArgs,
+	acc resolvedProjectAccount,
+	gcpProj pulumi.StringPtrInput,
+	deps []pulumi.Resource,
+	res *Project,
+) error {
+	if spec.SkipArtifactRegistry {
+		res.RepositoryID = acc.repositoryID
+		res.RepositoryURL = acc.repositoryURL
+		return nil
+	}
+	repo, err := createProductArtifactRegistry(ctx, name, location, meta, spec, gcpProj, deps, res)
+	if err != nil {
+		return err
+	}
+	res.Repository = repo
+	res.RepositoryID = repo.RepositoryId
+	res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", location, repo.Project, repo.RepositoryId)
+	return nil
+}
+
 func createProductArtifactRegistry(
 	ctx *pulumi.Context,
 	name, location string,
@@ -448,7 +482,10 @@ func resolveEffectiveProjectIDOutput(
 	if gcpProj != nil {
 		return ptrInputToStringOutput(gcpProj)
 	}
-	return repo.Project
+	if repo != nil {
+		return repo.Project
+	}
+	return pulumi.String("").ToStringOutput()
 }
 
 func provisionOptionalClusterLogRouting(
@@ -562,7 +599,9 @@ func resolveLogSourceProject(spec ProjectArgs, acc resolvedProjectAccount) (pulu
 
 func resolveProjectAccountInputs(spec ProjectArgs) resolvedProjectAccount {
 	out := resolvedProjectAccount{
-		baseDomain: pulumi.String(core.NormalizeDomain(spec.BaseDomain)).ToStringOutput(),
+		baseDomain:    pulumi.String(core.NormalizeDomain(spec.BaseDomain)).ToStringOutput(),
+		repositoryID:  pulumi.String("").ToStringOutput(),
+		repositoryURL: pulumi.String("").ToStringOutput(),
 	}
 	if spec.Account == nil {
 		return out
@@ -579,6 +618,12 @@ func resolveProjectAccountInputs(spec ProjectArgs) resolvedProjectAccount {
 	out.gcpProjectNumber = acc.gcpProjectNumber
 	out.orgID = acc.orgID
 	out.billingAccount = acc.billingAccount
+	if pulumix.IsSet(acc.repositoryID) {
+		out.repositoryID = acc.repositoryID
+	}
+	if pulumix.IsSet(acc.repositoryURL) {
+		out.repositoryURL = acc.repositoryURL
+	}
 	if core.NormalizeDomain(spec.BaseDomain) == "" && pulumix.IsSet(acc.baseDomain) {
 		out.baseDomain = acc.baseDomain
 	}
