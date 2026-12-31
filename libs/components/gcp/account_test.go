@@ -294,8 +294,8 @@ func TestAccountUnit(t *testing.T) {
 					GCPProject: pulumi.String("devops-466002"),
 					Billing:    &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
 					Budgets: []gcp.BudgetSpec{
-						{ProjectID: "devops-466002", DisplayName: "Platform", MonthlyUSD: 150, LegacyTopLevelAlias: "budget-devops-466002"},
-						{ProjectID: "difflab-io", DisplayName: "Difflab", MonthlyUSD: 100, LegacyTopLevelAlias: "budget-difflab-io"},
+						{ProjectID: "devops-466002", DisplayName: "Platform", MonthlyUSD: 150},
+						{ProjectID: "difflab-io", DisplayName: "Difflab", MonthlyUSD: 100},
 					},
 				})
 				return err
@@ -324,6 +324,10 @@ func TestAccountUnit(t *testing.T) {
 			require.NoError(t, err)
 			require.ErrorIs(t, errNoBilling, gcp.ErrBillingAccountRequired)
 			require.ErrorIs(t, errBadAmt, gcp.ErrInvalidBudgetAmount)
+			mocks.assertCount(t, "gcp:projects/service:Service", 9)
+			budgetAPI, ok := mocks.findByName("gcp:projects/service:Service", "gcp-api-billingbudgets")
+			require.True(t, ok)
+			require.Equal(t, "billingbudgets.googleapis.com", budgetAPI.inputs["service"].StringValue())
 			mocks.assertCount(t, "gcp:billing/budget:Budget", 2)
 			mocks.assertCount(t, "pulumi:providers:gcp", 1)
 			provRec, ok := mocks.findFirst("pulumi:providers:gcp")

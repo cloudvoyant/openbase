@@ -2,9 +2,12 @@
 package gcp
 
 import (
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
+	gcppkg "github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/artifactregistry"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/bigquery"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/billing"
@@ -23,6 +26,11 @@ var (
 	_ core.AccountResource = (*Account)(nil)
 	_ AccountInput         = (*Account)(nil)
 	_ AccountInput         = (*AccountRef)(nil)
+
+	// ErrBillingAccountRequired reports Budgets configured on gcp.Account without Billing.AccountID.
+	ErrBillingAccountRequired = errors.New("gcp: Billing.AccountID is required when Budgets are configured")
+	// ErrInvalidBudgetAmount reports a non-positive MonthlyUSD value on a BudgetSpec.
+	ErrInvalidBudgetAmount = errors.New("gcp: BudgetSpec MonthlyUSD must be greater than zero")
 )
 
 // AccountInput is satisfied by in-memory *Account handles and cross-stack *AccountRef lookups.
@@ -42,6 +50,20 @@ type BillingConfig struct {
 	ImportExportDatasetID string
 }
 
+// BudgetSpec configures a monthly Google Cloud Billing budget alert scoped to a single GCP project.
+type BudgetSpec struct {
+	// Name optionally overrides the Pulumi logical resource name (defaults to "<account>-budget-<ProjectID>").
+	Name string
+	// ProjectID sets the GCP project ID whose spend is monitored (defaults to the Account's GCPProject).
+	ProjectID string
+	// DisplayName sets the budget display name in Google Cloud Billing (defaults to ProjectID).
+	DisplayName string
+	// MonthlyUSD sets the monthly USD budget limit (must be > 0).
+	MonthlyUSD int
+	// Thresholds overrides the default CURRENT_SPEND alert percentages (defaults to 0.5, 0.8, 1.0).
+	Thresholds []float64
+}
+
 // ArtifactRegistryConfig configures an optional shared platform-level Docker Artifact Registry repository on gcp.Account.
 type ArtifactRegistryConfig struct {
 	// RepositoryID overrides the Docker Artifact Registry repository ID (defaults to ImportRepositoryID basename or bounded "<org>-docker-registry").
@@ -54,7 +76,7 @@ type ArtifactRegistryConfig struct {
 	ImportRepositoryID string
 }
 
-// AccountArgs configures account-level GCP prerequisites (APIs, Workload Identity Pool, linked OIDC issuers, KMS, optional billing export, and wildcard Load Balancer).
+// AccountArgs configures account-level GCP prerequisites (APIs, Workload Identity Pool, linked OIDC issuers, KMS, optional billing export/budgets, shared Artifact Registry, and wildcard Load Balancer).
 type AccountArgs struct {
 	Org        string
 	GCPProject pulumi.StringPtrInput
@@ -82,7 +104,7 @@ type AccountArgs struct {
 	ExtraLabels                  map[string]string
 }
 
-// Account holds account-level enabled GCP APIs, Workload Identity Pool, linked OIDC providers, KMS KeyRing, and optional LoadBalancer.
+// Account holds account-level enabled GCP APIs, Workload Identity Pool, linked OIDC providers, KMS KeyRing, optional billing resources, Artifact Registry, and LoadBalancer.
 type Account struct {
 	pulumi.ResourceState
 	core.AccountMeta
@@ -150,24 +172,11 @@ type AccountRef struct {
 
 // NewAccount provisions account-level GCP prerequisites and attaches any linked OIDC issuers.
 func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pulumi.ResourceOption) (*Account, error) {
-	if args == nil {
-		args = &AccountArgs{}
+	spec, name, orgScope, location, err := prepareAccountSpec(ctx, name, args)
+	if err != nil {
+		return nil, err
 	}
-	name = defaultStr(name, "gcp")
-	orgScope := core.OrgScope(args.Org, ctx.Organization())
-	res := &Account{
-		OIDCProviders:          map[string]*iam.WorkloadIdentityPoolProvider{},
-		OIDCProviderNames:      map[string]pulumi.StringOutput{},
-		GCPProject:             ptrInputToStringOutput(args.GCPProject),
-		GCPProjectNumber:       resolveAccountProjectNumber(ctx, *args),
-		OrgID:                  pulumi.String(strings.TrimSpace(args.OrgID)).ToStringOutput(),
-		BillingAccount:         pulumi.String(accountBillingID(*args)).ToStringOutput(),
-		BillingExportDatasetID: pulumi.String("").ToStringOutput(),
-		BillingExportSetupURL:  pulumi.String("").ToStringOutput(),
-		RepositoryID:           pulumi.String("").ToStringOutput(),
-		RepositoryURL:          pulumi.String("").ToStringOutput(),
-		RepositoryLocation:     pulumi.String("").ToStringOutput(),
-	}
+	res := initAccountState(ctx, spec, location)
 	info, err := core.InitAccount(ctx, "openbase:gcp:Account", "gcp-account", res, &res.AccountMeta, core.AccountSpec{
 		Name: name,
 		Org:  orgScope,
@@ -175,11 +184,168 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 	if err != nil {
 		return nil, err
 	}
-	if err := provisionGCPAccount(ctx, name, orgScope, info, *args, res); err != nil {
+	parent := pulumi.Parent(res)
+
+	// 1. Account-level GCP service APIs (plus bigquery/billingbudgets when Billing features are configured).
+	for _, api := range resolveAccountServicesList(spec) {
+		short := strings.TrimSuffix(api, ".googleapis.com")
+		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, short), &projects.ServiceArgs{
+			Project:                  spec.GCPProject,
+			Service:                  pulumi.String(api),
+			DisableOnDestroy:         pulumi.Bool(false),
+			DisableDependentServices: pulumi.Bool(false),
+		}, parent)
+		if err != nil {
+			return nil, err
+		}
+		res.EnabledServices = append(res.EnabledServices, svc)
+	}
+	svcDeps := pulumi.DependsOn(accountServiceResources(res.EnabledServices))
+
+	// 2. Workload Identity Pool and linked OIDC federation providers.
+	pool, err := iam.NewWorkloadIdentityPool(ctx, name+"-wif-pool", &iam.WorkloadIdentityPoolArgs{
+		Project:                spec.GCPProject,
+		WorkloadIdentityPoolId: pulumi.String(resolveAccountPoolID(orgScope, spec.PoolSuffix)),
+		DisplayName:            pulumi.String(core.BoundedName(orgScope+" OIDC Pool", 32)),
+	}, withOptionalImport(spec.ImportWorkloadIdentityPoolID, parent)...)
+	if err != nil {
 		return nil, err
 	}
-	res.PublishLink(ctx, buildGCPAccountLink(info, *args, res))
-	return res, registerAccountOutputs(ctx, *args, res)
+	res.WorkloadIdentityPool = pool
+	res.WorkloadIdentityPoolName = pool.Name
+
+	for _, issuer := range collectAccountOIDCIssuers(spec.Links) {
+		provID := normalizeOIDCProviderID(issuer.ID)
+		prov, err := iam.NewWorkloadIdentityPoolProvider(ctx, name+"-"+provID, &iam.WorkloadIdentityPoolProviderArgs{
+			Project:                        spec.GCPProject,
+			WorkloadIdentityPoolId:         pool.WorkloadIdentityPoolId,
+			WorkloadIdentityPoolProviderId: pulumi.String(core.BoundedName(provID, 32)),
+			DisplayName:                    pulumi.String(core.BoundedName(defaultStr(issuer.DisplayName, issuer.ID), 32)),
+			AttributeCondition:             optionalCondition(issuer.AttributeCondition),
+			AttributeMapping:               buildGCPAttributeMapping(issuer),
+			Oidc: &iam.WorkloadIdentityPoolProviderOidcArgs{
+				IssuerUri:        pulumi.String(issuer.IssuerURI),
+				AllowedAudiences: toStringArrayOrNil(issuer.AllowedAudiences),
+			},
+		}, parent)
+		if err != nil {
+			return nil, err
+		}
+		res.OIDCProviders[issuer.ID] = prov
+		res.OIDCProviderNames[issuer.ID] = prov.Name
+	}
+
+	// 3. Optional account KMS KeyRing.
+	if !spec.SkipKeyRing {
+		kr, err := kms.NewKeyRing(ctx, name+"-kr", &kms.KeyRingArgs{
+			Project:  spec.GCPProject,
+			Location: pulumi.String(location),
+			Name:     pulumi.String(core.BoundedName(info.CanonicalName+"-kr", 63)),
+		}, withOptionalImport(spec.ImportKeyRingID, parent)...)
+		if err != nil {
+			return nil, err
+		}
+		res.KeyRing = kr
+		res.KeyRingID = kr.ID().ToStringOutput()
+	}
+
+	// 4. Optional protected BigQuery Cloud Billing export dataset.
+	if hasBillingExportDataset(spec) {
+		dsCfg := resolveBillingExportConfig(spec)
+		ds, err := bigquery.NewDataset(ctx, name+"-billing-export", &bigquery.DatasetArgs{
+			Project:      spec.GCPProject,
+			DatasetId:    pulumi.String(dsCfg.datasetID),
+			Location:     pulumi.String(dsCfg.location),
+			FriendlyName: pulumi.String(fmt.Sprintf("%s Cloud Billing Export", orgScope)),
+			Description:  pulumi.String("OpenBase managed BigQuery dataset for Google Cloud Billing and GKE Cost Allocation export"),
+			Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
+		}, withOptionalImport(dsCfg.importID, parent, pulumi.Protect(true), pulumi.RetainOnDelete(true), svcDeps)...)
+		if err != nil {
+			return nil, err
+		}
+		res.BillingExportDataset = ds
+		res.BillingExportDatasetID = ds.DatasetId
+		res.BillingExportSetupURL = billingExportSetupURL(accountBillingID(spec))
+	}
+
+	// 5. Optional monthly Google Cloud Billing alert budgets (via explicit quota-project GCP provider).
+	var billingProv *gcppkg.Provider
+	if len(spec.Budgets) > 0 {
+		// Billing Budgets API requires an explicit quota/billing project header so local ADC quota defaults never trigger USER_PROJECT_DENIED.
+		billingProv, err = gcppkg.NewProvider(ctx, name+"-billing-budgets-provider", &gcppkg.ProviderArgs{
+			Project:             spec.GCPProject,
+			BillingProject:      spec.GCPProject,
+			UserProjectOverride: pulumi.Bool(true),
+		}, parent)
+		if err != nil {
+			return nil, err
+		}
+	}
+	billingAccountID := accountBillingID(spec)
+	for idx, b := range spec.Budgets {
+		projID := strings.TrimSpace(b.ProjectID)
+		logicalName := resolveBudgetLogicalName(name, idx, b, projID)
+		displayName := defaultStr(strings.TrimSpace(b.DisplayName), defaultStr(projID, logicalName))
+		// Omit AllUpdatesRule so Google Cloud Billing sends alerts to Billing Account Admins/Users by default without requiring a Pub/Sub topic or Monitoring channel.
+		budget, err := billing.NewBudget(ctx, logicalName, &billing.BudgetArgs{
+			BillingAccount: pulumi.String(billingAccountID),
+			DisplayName:    pulumi.String(displayName),
+			BudgetFilter: &billing.BudgetBudgetFilterArgs{
+				CalendarPeriod: pulumi.String("MONTH"),
+				Projects:       pulumi.StringArray{pulumi.Sprintf("projects/%s", resolveBudgetProjectNumber(ctx, projID, spec, res))},
+			},
+			Amount: &billing.BudgetAmountArgs{
+				SpecifiedAmount: &billing.BudgetAmountSpecifiedAmountArgs{
+					CurrencyCode: pulumi.String("USD"),
+					Units:        pulumi.String(strconv.Itoa(b.MonthlyUSD)),
+				},
+			},
+			ThresholdRules: buildBudgetThresholdRules(b.Thresholds),
+		}, parent, pulumi.Provider(billingProv), svcDeps)
+		if err != nil {
+			return nil, err
+		}
+		res.Budgets = append(res.Budgets, budget)
+	}
+
+	// 6. Optional protected shared Docker Artifact Registry repository.
+	if spec.ArtifactRegistry != nil {
+		arCfg := resolveAccountArtifactRegistryConfig(orgScope, location, spec)
+		repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
+			Project:      spec.GCPProject,
+			Location:     pulumi.String(arCfg.location),
+			RepositoryId: pulumi.String(arCfg.repoID),
+			Format:       pulumi.String("DOCKER"),
+			Description:  pulumi.String(arCfg.description),
+			Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
+		}, buildAccountArtifactRegistryOpts(arCfg, spec.GCPProject, parent, svcDeps)...)
+		if err != nil {
+			return nil, err
+		}
+		res.ArtifactRegistry = repo
+		res.RepositoryID = repo.RepositoryId
+		res.RepositoryLocation = pulumi.String(arCfg.location).ToStringOutput()
+		res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", arCfg.location, repo.Project, repo.RepositoryId)
+	}
+
+	// 7. Optional wildcard Cloud Load Balancer.
+	if hasAccountLoadBalancer(spec) {
+		lb, err := NewCloudLoadBalancer(ctx, name+"-lb", &CloudLoadBalancerArgs{
+			ProjectName: orgScope,
+			Environment: string(core.EnvShared),
+			GCPProject:  spec.GCPProject,
+			Location:    location,
+			BaseDomain:  spec.BaseDomain,
+			ExtraLabels: spec.ExtraLabels,
+		}, parent)
+		if err != nil {
+			return nil, err
+		}
+		res.LoadBalancer = lb
+	}
+
+	res.PublishLink(ctx, buildGCPAccountLink(info, spec, res))
+	return res, registerAccountOutputs(ctx, spec, res)
 }
 
 // LookupAccount resolves a gcp.Account by alias name from an infra/platform ScopeRef.
@@ -317,6 +483,49 @@ var defaultAccountServices = []string{
 	"cloudkms.googleapis.com",
 }
 
+var defaultBudgetThresholds = []float64{0.5, 0.8, 1.0}
+
+func prepareAccountSpec(ctx *pulumi.Context, name string, args *AccountArgs) (AccountArgs, string, string, string, error) {
+	if args == nil {
+		args = &AccountArgs{}
+	}
+	spec := *args
+	if len(spec.Budgets) > 0 {
+		if accountBillingID(spec) == "" {
+			return AccountArgs{}, "", "", "", ErrBillingAccountRequired
+		}
+		for _, b := range spec.Budgets {
+			if b.MonthlyUSD <= 0 {
+				return AccountArgs{}, "", "", "", fmt.Errorf("%w: project %q has MonthlyUSD=%d", ErrInvalidBudgetAmount, b.ProjectID, b.MonthlyUSD)
+			}
+		}
+	}
+	name = defaultStr(name, "gcp")
+	orgScope := core.OrgScope(spec.Org, ctx.Organization())
+	location := defaultStr(spec.Location, "us-central1")
+	return spec, name, orgScope, location, nil
+}
+
+func initAccountState(ctx *pulumi.Context, spec AccountArgs, location string) *Account {
+	empty := pulumi.String("").ToStringOutput()
+	return &Account{
+		OIDCProviders:          map[string]*iam.WorkloadIdentityPoolProvider{},
+		OIDCProviderNames:      map[string]pulumi.StringOutput{},
+		GCPProject:             ptrInputToStringOutput(spec.GCPProject),
+		GCPProjectNumber:       resolveAccountProjectNumber(ctx, spec),
+		OrgID:                  pulumi.String(strings.TrimSpace(spec.OrgID)).ToStringOutput(),
+		BillingAccount:         pulumi.String(accountBillingID(spec)).ToStringOutput(),
+		BillingExportDatasetID: empty,
+		BillingExportSetupURL:  empty,
+		BaseDomain:             pulumi.String(core.NormalizeDomain(spec.BaseDomain)).ToStringOutput(),
+		Location:               pulumi.String(location).ToStringOutput(),
+		KeyRingID:              empty,
+		RepositoryID:           empty,
+		RepositoryURL:          empty,
+		RepositoryLocation:     empty,
+	}
+}
+
 func ptrInputToStringOutput(in pulumi.StringPtrInput) pulumi.StringOutput {
 	if in == nil {
 		return pulumi.String("").ToStringOutput()
@@ -329,59 +538,6 @@ func ptrInputToStringOutput(in pulumi.StringPtrInput) pulumi.StringOutput {
 	}).(pulumi.StringOutput)
 }
 
-func provisionGCPAccount(
-	ctx *pulumi.Context,
-	name, orgScope string,
-	info core.AccountInfo,
-	spec AccountArgs,
-	res *Account,
-) error {
-	location := defaultStr(spec.Location, "us-central1")
-	res.Location = pulumi.String(location).ToStringOutput()
-	res.BaseDomain = pulumi.String(core.NormalizeDomain(spec.BaseDomain)).ToStringOutput()
-
-	svcs, err := enableProjectServices(ctx, name, spec, res)
-	if err != nil {
-		return err
-	}
-	res.EnabledServices = svcs
-	if err := createIdentityFederation(ctx, name, orgScope, spec, res); err != nil {
-		return err
-	}
-	if err := createOptionalKeyRing(ctx, name, location, info, spec, res); err != nil {
-		return err
-	}
-	if err := createOptionalBillingExportDataset(ctx, name, orgScope, info, spec, res); err != nil {
-		return err
-	}
-	if err := createOptionalAccountBudgets(ctx, name, spec, res); err != nil {
-		return err
-	}
-	if err := createOptionalAccountArtifactRegistry(ctx, name, orgScope, location, info, spec, res); err != nil {
-		return err
-	}
-	return createOptionalAccountLB(ctx, name, orgScope, location, spec, res)
-}
-
-func enableProjectServices(ctx *pulumi.Context, name string, spec AccountArgs, parent pulumi.Resource) ([]*projects.Service, error) {
-	list := resolveAccountServicesList(spec)
-	out := make([]*projects.Service, 0, len(list))
-	for _, api := range list {
-		short := strings.TrimSuffix(api, ".googleapis.com")
-		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, short), &projects.ServiceArgs{
-			Project:                  spec.GCPProject,
-			Service:                  pulumi.String(api),
-			DisableOnDestroy:         pulumi.Bool(false),
-			DisableDependentServices: pulumi.Bool(false),
-		}, pulumi.Parent(parent))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, svc)
-	}
-	return out, nil
-}
-
 func resolveAccountServicesList(spec AccountArgs) []string {
 	base := spec.Services
 	if len(base) == 0 {
@@ -390,6 +546,9 @@ func resolveAccountServicesList(spec AccountArgs) []string {
 	list := append([]string(nil), base...)
 	if hasBillingExportDataset(spec) && !containsService(list, "bigquery.googleapis.com") {
 		list = append(list, "bigquery.googleapis.com")
+	}
+	if len(spec.Budgets) > 0 && !containsService(list, "billingbudgets.googleapis.com") {
+		list = append(list, "billingbudgets.googleapis.com")
 	}
 	return list
 }
@@ -420,6 +579,10 @@ func hasBillingExportDataset(spec AccountArgs) bool {
 	return strings.TrimSpace(spec.Billing.ExportDatasetID) != "" || strings.TrimSpace(spec.Billing.ImportExportDatasetID) != ""
 }
 
+func hasAccountLoadBalancer(spec AccountArgs) bool {
+	return spec.EnableLoadBalancer && core.NormalizeDomain(spec.BaseDomain) != ""
+}
+
 func containsService(list []string, target string) bool {
 	for _, api := range list {
 		if normalizeGCPServiceName(api) == target {
@@ -429,76 +592,40 @@ func containsService(list []string, target string) bool {
 	return false
 }
 
-func createIdentityFederation(
-	ctx *pulumi.Context,
-	name, orgScope string,
-	spec AccountArgs,
-	res *Account,
-) error {
-	rawPool := "ob-" + orgScope + "-pool"
-	if spec.PoolSuffix != "" {
-		rawPool = fmt.Sprintf("ob-%s-%s", orgScope, spec.PoolSuffix)
+func resolveAccountPoolID(orgScope, poolSuffix string) string {
+	raw := "ob-" + orgScope + "-pool"
+	if poolSuffix != "" {
+		raw = fmt.Sprintf("ob-%s-%s", orgScope, poolSuffix)
 	}
-	poolID := core.BoundedName(rawPool, 32)
-	poolOpts := []pulumi.ResourceOption{pulumi.Parent(res)}
-	if spec.ImportWorkloadIdentityPoolID != "" {
-		poolOpts = append(poolOpts, pulumi.Import(pulumi.ID(spec.ImportWorkloadIdentityPoolID)))
-	}
-	pool, err := iam.NewWorkloadIdentityPool(ctx, name+"-wif-pool", &iam.WorkloadIdentityPoolArgs{
-		Project:                spec.GCPProject,
-		WorkloadIdentityPoolId: pulumi.String(poolID),
-		DisplayName:            pulumi.String(core.BoundedName(orgScope+" OIDC Pool", 32)),
-	}, poolOpts...)
-	if err != nil {
-		return err
-	}
-	res.WorkloadIdentityPool = pool
-	res.WorkloadIdentityPoolName = pool.Name
-	for _, src := range spec.Links {
-		if err := attachLinkedOIDCProvider(ctx, name, spec.GCPProject, pool, src, res); err != nil {
-			return err
-		}
-	}
-	return nil
+	return core.BoundedName(raw, 32)
 }
 
-func attachLinkedOIDCProvider(
-	ctx *pulumi.Context,
-	name string,
-	gcpProject pulumi.StringPtrInput,
-	pool *iam.WorkloadIdentityPool,
-	src core.OIDCProviderSource,
-	res *Account,
-) error {
-	if src == nil {
-		return nil
+func collectAccountOIDCIssuers(links []core.OIDCProviderSource) []core.OIDCIssuer {
+	issuers := make([]core.OIDCIssuer, 0, len(links))
+	for _, src := range links {
+		if src == nil {
+			continue
+		}
+		if issuer, ok := src.OIDCIssuerSpec(); ok {
+			issuers = append(issuers, issuer)
+		}
 	}
-	issuer, ok := src.OIDCIssuerSpec()
-	if !ok {
-		return nil
+	return issuers
+}
+
+func normalizeOIDCProviderID(id string) string {
+	if !strings.HasSuffix(id, "-oidc") {
+		return id + "-oidc"
 	}
-	provID := issuer.ID
-	if !strings.HasSuffix(provID, "-oidc") {
-		provID += "-oidc"
+	return id
+}
+
+func withOptionalImport(importID string, base ...pulumi.ResourceOption) []pulumi.ResourceOption {
+	opts := append([]pulumi.ResourceOption(nil), base...)
+	if importID != "" {
+		opts = append(opts, pulumi.Import(pulumi.ID(importID)))
 	}
-	prov, err := iam.NewWorkloadIdentityPoolProvider(ctx, name+"-"+provID, &iam.WorkloadIdentityPoolProviderArgs{
-		Project:                        gcpProject,
-		WorkloadIdentityPoolId:         pool.WorkloadIdentityPoolId,
-		WorkloadIdentityPoolProviderId: pulumi.String(core.BoundedName(provID, 32)),
-		DisplayName:                    pulumi.String(core.BoundedName(defaultStr(issuer.DisplayName, issuer.ID), 32)),
-		AttributeCondition:             optionalCondition(issuer.AttributeCondition),
-		AttributeMapping:               buildGCPAttributeMapping(issuer),
-		Oidc: &iam.WorkloadIdentityPoolProviderOidcArgs{
-			IssuerUri:        pulumi.String(issuer.IssuerURI),
-			AllowedAudiences: toStringArrayOrNil(issuer.AllowedAudiences),
-		},
-	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	res.OIDCProviders[issuer.ID] = prov
-	res.OIDCProviderNames[issuer.ID] = prov.Name
-	return nil
+	return opts
 }
 
 func buildGCPAttributeMapping(issuer core.OIDCIssuer) pulumi.StringMap {
@@ -518,76 +645,27 @@ func optionalCondition(cond string) pulumi.StringPtrInput {
 	return pulumi.String(cond)
 }
 
-func createOptionalKeyRing(
-	ctx *pulumi.Context,
-	name, location string,
-	info core.AccountInfo,
-	spec AccountArgs,
-	res *Account,
-) error {
-	if spec.SkipKeyRing {
-		res.KeyRingID = pulumi.String("").ToStringOutput()
-		return nil
-	}
-	ringName := core.BoundedName(info.CanonicalName+"-kr", 63)
-	krOpts := []pulumi.ResourceOption{pulumi.Parent(res)}
-	if spec.ImportKeyRingID != "" {
-		krOpts = append(krOpts, pulumi.Import(pulumi.ID(spec.ImportKeyRingID)))
-	}
-	kr, err := kms.NewKeyRing(ctx, name+"-kr", &kms.KeyRingArgs{
-		Project:  spec.GCPProject,
-		Location: pulumi.String(location),
-		Name:     pulumi.String(ringName),
-	}, krOpts...)
-	if err != nil {
-		return err
-	}
-	res.KeyRing = kr
-	res.KeyRingID = kr.ID().ToStringOutput()
-	return nil
+type billingExportConfig struct {
+	datasetID string
+	location  string
+	importID  string
 }
 
-func createOptionalBillingExportDataset(
-	ctx *pulumi.Context,
-	name, orgScope string,
-	info core.AccountInfo,
-	spec AccountArgs,
-	res *Account,
-) error {
-	if !hasBillingExportDataset(spec) {
-		return nil
-	}
+func resolveBillingExportConfig(spec AccountArgs) billingExportConfig {
 	importID, inferredID := normalizeBillingExportImportID(spec.Billing.ImportExportDatasetID)
-	datasetID := strings.TrimSpace(spec.Billing.ExportDatasetID)
-	if datasetID == "" {
-		datasetID = inferredID
+	datasetID := defaultStr(strings.TrimSpace(spec.Billing.ExportDatasetID), inferredID)
+	return billingExportConfig{
+		datasetID: datasetID,
+		location:  defaultStr(strings.TrimSpace(spec.Billing.ExportLocation), "US"),
+		importID:  importID,
 	}
-	dsOpts := []pulumi.ResourceOption{
-		pulumi.Parent(res),
-		pulumi.Protect(true),
-		pulumi.RetainOnDelete(true),
-		pulumi.DependsOn(accountServiceResources(res.EnabledServices)),
+}
+
+func billingExportSetupURL(billingAccountID string) pulumi.StringOutput {
+	if billingAccountID == "" {
+		return pulumi.String("").ToStringOutput()
 	}
-	if importID != "" {
-		dsOpts = append(dsOpts, pulumi.Import(pulumi.ID(importID)))
-	}
-	ds, err := bigquery.NewDataset(ctx, name+"-billing-export", &bigquery.DatasetArgs{
-		Project:      spec.GCPProject,
-		DatasetId:    pulumi.String(datasetID),
-		Location:     pulumi.String(defaultStr(strings.TrimSpace(spec.Billing.ExportLocation), "US")),
-		FriendlyName: pulumi.String(fmt.Sprintf("%s Cloud Billing Export", orgScope)),
-		Description:  pulumi.String("OpenBase managed BigQuery dataset for Google Cloud Billing and GKE Cost Allocation export"),
-		Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
-	}, dsOpts...)
-	if err != nil {
-		return err
-	}
-	res.BillingExportDataset = ds
-	res.BillingExportDatasetID = ds.DatasetId
-	if billingAcc := accountBillingID(spec); billingAcc != "" {
-		res.BillingExportSetupURL = pulumi.String(fmt.Sprintf("https://console.cloud.google.com/billing/%s/export", billingAcc)).ToStringOutput()
-	}
-	return nil
+	return pulumi.String(fmt.Sprintf("https://console.cloud.google.com/billing/%s/export", billingAccountID)).ToStringOutput()
 }
 
 func normalizeBillingExportImportID(raw string) (string, string) {
@@ -616,50 +694,87 @@ func accountServiceResources(svcs []*projects.Service) []pulumi.Resource {
 	return deps
 }
 
-func createOptionalAccountArtifactRegistry(
+func resolveBudgetProjectNumber(
 	ctx *pulumi.Context,
-	name, orgScope, defaultLocation string,
-	info core.AccountInfo,
+	projID string,
 	spec AccountArgs,
 	res *Account,
-) error {
-	if spec.ArtifactRegistry == nil {
-		return nil
+) pulumi.StringOutput {
+	if projID == "" {
+		return res.GCPProjectNumber
 	}
+	if staticAccProj, ok := staticStringPtrValue(spec.GCPProject); ok && staticAccProj == projID {
+		return res.GCPProjectNumber
+	}
+	return organizations.LookupProjectOutput(ctx, organizations.LookupProjectOutputArgs{
+		ProjectId: pulumi.String(projID),
+	}).Number()
+}
+
+func resolveBudgetLogicalName(accountName string, idx int, b BudgetSpec, projID string) string {
+	if n := strings.TrimSpace(b.Name); n != "" {
+		return n
+	}
+	if projID != "" {
+		return core.BoundedName(accountName+"-budget-"+projID, 63)
+	}
+	return fmt.Sprintf("%s-budget-%d", accountName, idx)
+}
+
+func buildBudgetThresholdRules(thresholds []float64) billing.BudgetThresholdRuleArray {
+	list := thresholds
+	if len(list) == 0 {
+		list = defaultBudgetThresholds
+	}
+	rules := make(billing.BudgetThresholdRuleArray, 0, len(list))
+	for _, pct := range list {
+		rules = append(rules, &billing.BudgetThresholdRuleArgs{
+			ThresholdPercent: pulumi.Float64(pct),
+			SpendBasis:       pulumi.String("CURRENT_SPEND"),
+		})
+	}
+	return rules
+}
+
+type accountArtifactRegistryConfig struct {
+	repoID      string
+	location    string
+	description string
+	importPath  string
+}
+
+func resolveAccountArtifactRegistryConfig(orgScope, defaultLocation string, spec AccountArgs) accountArtifactRegistryConfig {
 	cfg := *spec.ArtifactRegistry
 	arLoc := defaultStr(strings.TrimSpace(cfg.Location), defaultLocation)
 	importPath, importedRepoID := normalizeArtifactRegistryImportID(cfg.ImportRepositoryID)
 	repoID := defaultStr(strings.TrimSpace(cfg.RepositoryID), defaultStr(importedRepoID, core.BoundedName(orgScope+"-docker-registry", 63)))
 	desc := defaultStr(strings.TrimSpace(cfg.Description), fmt.Sprintf("Shared Docker Artifact Registry for %s projects", orgScope))
+	return accountArtifactRegistryConfig{
+		repoID:      repoID,
+		location:    arLoc,
+		description: desc,
+		importPath:  importPath,
+	}
+}
 
-	repoOpts := []pulumi.ResourceOption{
-		pulumi.Parent(res),
-		pulumi.DependsOn(accountServiceResources(res.EnabledServices)),
+func buildAccountArtifactRegistryOpts(
+	cfg accountArtifactRegistryConfig,
+	gcpProject pulumi.StringPtrInput,
+	parent, svcDeps pulumi.ResourceOption,
+) []pulumi.ResourceOption {
+	opts := []pulumi.ResourceOption{
+		parent,
+		svcDeps,
 		pulumi.Protect(true),
 		pulumi.RetainOnDelete(true),
 	}
-	if importPath != "" {
-		repoOpts = append(repoOpts,
-			pulumi.Import(resolveArtifactRegistryImportID(importPath, arLoc, spec.GCPProject)),
+	if cfg.importPath != "" {
+		opts = append(opts,
+			pulumi.Import(resolveArtifactRegistryImportID(cfg.importPath, cfg.location, gcpProject)),
 			pulumi.IgnoreChanges([]string{"labels", "description", "cleanupPolicyDryRun", "dockerConfig"}),
 		)
 	}
-	repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
-		Project:      spec.GCPProject,
-		Location:     pulumi.String(arLoc),
-		RepositoryId: pulumi.String(repoID),
-		Format:       pulumi.String("DOCKER"),
-		Description:  pulumi.String(desc),
-		Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
-	}, repoOpts...)
-	if err != nil {
-		return err
-	}
-	res.ArtifactRegistry = repo
-	res.RepositoryID = repo.RepositoryId
-	res.RepositoryLocation = pulumi.String(arLoc).ToStringOutput()
-	res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", arLoc, repo.Project, repo.RepositoryId)
-	return nil
+	return opts
 }
 
 func normalizeArtifactRegistryImportID(raw string) (string, string) {
@@ -684,30 +799,6 @@ func resolveArtifactRegistryImportID(importPath, location string, gcpProject pul
 		}
 		return pulumi.ID(fmt.Sprintf("projects/%s/locations/%s/repositories/%s", strings.TrimSpace(*p), location, importPath))
 	}).(pulumi.IDOutput)
-}
-
-func createOptionalAccountLB(
-	ctx *pulumi.Context,
-	name, orgScope, location string,
-	spec AccountArgs,
-	res *Account,
-) error {
-	if !spec.EnableLoadBalancer || core.NormalizeDomain(spec.BaseDomain) == "" {
-		return nil
-	}
-	lb, err := NewCloudLoadBalancer(ctx, name+"-lb", &CloudLoadBalancerArgs{
-		ProjectName: orgScope,
-		Environment: string(core.EnvShared),
-		GCPProject:  spec.GCPProject,
-		Location:    location,
-		BaseDomain:  spec.BaseDomain,
-		ExtraLabels: spec.ExtraLabels,
-	}, pulumi.Parent(res))
-	if err != nil {
-		return err
-	}
-	res.LoadBalancer = lb
-	return nil
 }
 
 func buildGCPAccountLink(info core.AccountInfo, spec AccountArgs, res *Account) core.LinkDescriptor {
