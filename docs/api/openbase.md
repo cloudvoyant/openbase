@@ -57,6 +57,19 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 
 Provisions an isolated `kubernetes-sigs/agent-sandbox` pool using the same 3-step cluster placement resolution as `NewService`. `SandboxPool` directly exposes `Provider`, `Namespace`, `NamespaceResource`, `LimitRange`, `ResourceQuota`, `ServiceAccount`, `Role`, `RoleBinding`, `NetworkPolicy`, and `SandboxTemplate`.
 
+| Field (`SandboxPoolArgs`) | Type | Required | Description |
+| --- | --- | --- | --- |
+| `Cluster` / `ClusterName` | `ManagedClusterInput` / `string` | No | Optional target cluster override (defaults to platform's sole or `Default: true` cluster). |
+| `BaseImage` | `pulumi.StringInput` | Yes | Container image used in `SandboxTemplate` (prefer Debian Slim / glibc images when running `mise install` inside sandboxes). |
+| `Command` / `ContainerArgs` | `[]string` | No | Optional container entrypoint and arguments. |
+| `Env` | `map[string]pulumi.StringInput` | No | Non-secret environment variables injected into the `SandboxTemplate` container (for example `MISE_YES: "1"` and `MISE_TRUSTED_CONFIG_PATHS: "/workspace"`). |
+| `RuntimeClassName` | `string` | No | Sandbox isolation runtime (`"gvisor"`, `"kata"`, or `""`). |
+| `NodeSelector` / `Tolerations` | `map[string]string` / `[]Toleration` | No | Node pool scheduling constraints (for example tainted Spot gVisor pools). |
+| `MaxSandboxes` | `int` | No | `ResourceQuota` pod limit inside the isolated sandbox Namespace (defaults to `10`). |
+| `IdleTTLSecs` | `int` | No | Idle hibernation/cleanup TTL annotation recorded on `SandboxTemplate` (defaults to `900`). |
+| `Resources` | `*ResourceLimits` | No | Optional sandbox pod CPU, memory, and ephemeral-storage requests and limits (defaults to `250m`/`512Mi` requests and `2`/`4Gi` limits for toolchain bootstrapping; supports `EphemeralStorageRequest` and `EphemeralStorageLimit`). |
+| `EgressAllowCIDRs` | `[]string` | No | Allowed external egress CIDRs (defaults to `0.0.0.0/0` excluding `169.254.0.0/16` and RFC1918/CGNAT ranges; always excludes `169.254.169.254/32`). |
+
 ## Lookup Helpers
 
 - `openbase.LookupPlatform(ctx, stackRef...)` — Memoized per-`*pulumi.Context` platform stack reference (defaults to `<org>/openbase/platform`, overridable via `openbase:platformStack` or `OPENBASE_PLATFORM_STACK`).

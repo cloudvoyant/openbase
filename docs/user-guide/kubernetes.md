@@ -238,25 +238,32 @@ web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
 - `openbase.LookupEnv` maps `prod -> prod`, `stage -> stage`, `dev -> dev`, and `preview-* -> dev` by default (with `openbase.WithEnv("preview-pr-99")` for coordinated cross-repo preview testing).
 - When both services share a cluster, `Links` binds cluster-local DNS (`http://<name>.<namespace>.svc.cluster.local`); across different clusters, `Links` binds the external Gateway URL and rejects `VisibilityPrivate` targets with `ErrCrossClusterPrivateLink`.
 
-## 5. Isolated agent sandbox pools (`k8s.NewSandboxPool`)
+## 5. Isolated agent sandbox pools (`openbase.NewSandboxPool`)
 
 Provision isolated agent execution namespaces backed by `kubernetes-sigs/agent-sandbox`:
 
 ```go
-pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
-	Cluster:          cluster,
+pool, err := openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
 	RuntimeClassName: "gvisor",
 	NodeSelector:     map[string]string{"openbase.io/pool": "sandbox"},
-	Tolerations: []k8s.Toleration{
+	Tolerations: []openbase.Toleration{
 		{Key: "sandbox.gke.io/runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
 	},
-	BaseImage:    pulumi.String("ghcr.io/cloudvoyant/agent-sandbox:v1"),
+	BaseImage: pulumi.String("us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry/sandbox-runner:latest"),
+	Env: map[string]pulumi.StringInput{
+		"MISE_YES":                  pulumi.String("1"),
+		"MISE_TRUSTED_CONFIG_PATHS": pulumi.String("/workspace"),
+	},
+	Resources: &openbase.ResourceLimits{
+		EphemeralStorageRequest: "2Gi",
+		EphemeralStorageLimit:   "10Gi",
+	},
 	MaxSandboxes: 10,
 	IdleTTLSecs:  900,
 })
 ```
 
-Each `SandboxPool` bundles an isolated `Namespace`, `LimitRange`, `ResourceQuota` (`pods: <MaxSandboxes>`), least-privilege `sandbox-runner` `ServiceAccount` (`automountServiceAccountToken: false`, zero access to `secrets`), default-deny ingress + egress-restricted `NetworkPolicy` blocking `169.254.0.0/16` (`169.254.169.254`) and RFC1918 cluster CIDRs, and an `extensions.agents.x-k8s.io/v1beta1` `SandboxTemplate`. Linking `pool` into a service binds `SANDBOX_NAMESPACE`, `SANDBOX_TEMPLATE_NAME`, `SANDBOX_IDLE_TTL_SECS`, and `SANDBOX_MAX_COUNT`.
+Each `SandboxPool` bundles an isolated `Namespace`, `LimitRange` (defaulting to `250m`/`512Mi` requests and `2`/`4Gi` limits for toolchain bootstrapping), `ResourceQuota` (`pods: <MaxSandboxes>`), least-privilege `sandbox-runner` `ServiceAccount` (`automountServiceAccountToken: false`, zero access to `secrets`), default-deny ingress + egress-restricted `NetworkPolicy` blocking `169.254.0.0/16` (`169.254.169.254`) and RFC1918 cluster CIDRs while permitting public HTTPS egress, and an `extensions.agents.x-k8s.io/v1beta1` `SandboxTemplate`. Linking `pool` into a service binds `SANDBOX_NAMESPACE`, `SANDBOX_TEMPLATE_NAME`, `SANDBOX_IDLE_TTL_SECS`, and `SANDBOX_MAX_COUNT`. For `mise`-bootstrapped repositories, build `BaseImage` on a Debian Slim (`glibc`) image with `mise` preinstalled so downloaded tool binaries execute cleanly under gVisor without Alpine `musl` incompatibilities.
 
 ## 6. Per-product GCP isolation and shared-cluster log routing
 

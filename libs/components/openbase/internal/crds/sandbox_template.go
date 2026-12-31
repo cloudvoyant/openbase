@@ -1,6 +1,7 @@
 package crds
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -29,10 +30,11 @@ type SandboxTemplateArgs struct {
 	Labels pulumi.StringMap
 	// IdleTTLSecs and MaxSandboxes are recorded as OpenBase policy annotations.
 	IdleTTLSecs, MaxSandboxes int
-	// BaseImage, Command, ContainerArgs configure the default sandbox container.
+	// BaseImage, Command, ContainerArgs, and Env configure the default sandbox container.
 	BaseImage     pulumi.StringInput
 	Command       []string
 	ContainerArgs []string
+	Env           map[string]pulumi.StringOutput
 	// ServiceAccountName is the least-privilege ServiceAccount assigned to sandbox pods.
 	ServiceAccountName string
 	// RuntimeClassName optionally selects the sandbox isolation runtime (such as "gvisor" or "kata").
@@ -40,8 +42,9 @@ type SandboxTemplateArgs struct {
 	// NodeSelector and Tolerations constrain scheduling onto dedicated sandbox node pools.
 	NodeSelector map[string]string
 	Tolerations  []Toleration
-	// CPURequest, MemoryRequest, CPULimit, MemoryLimit set sandbox container requests and limits.
+	// CPURequest, MemoryRequest, CPULimit, MemoryLimit, and optional EphemeralStorage bounds set sandbox container resources.
 	CPURequest, MemoryRequest, CPULimit, MemoryLimit pulumi.StringOutput
+	EphemeralStorageRequest, EphemeralStorageLimit   string
 }
 
 // NewSandboxTemplate creates an extensions.agents.x-k8s.io/v1beta1 SandboxTemplate resource.
@@ -51,13 +54,18 @@ func NewSandboxTemplate(
 	args SandboxTemplateArgs,
 	opts ...pulumi.ResourceOption,
 ) (*apiextensions.CustomResource, error) {
+	requests := map[string]any{"cpu": args.CPURequest, "memory": args.MemoryRequest}
+	limits := map[string]any{"cpu": args.CPULimit, "memory": args.MemoryLimit}
+	if req := strings.TrimSpace(args.EphemeralStorageRequest); req != "" {
+		requests["ephemeral-storage"] = req
+	}
+	if lim := strings.TrimSpace(args.EphemeralStorageLimit); lim != "" {
+		limits["ephemeral-storage"] = lim
+	}
 	container := map[string]any{
-		"name":  "sandbox",
-		"image": args.BaseImage,
-		"resources": map[string]any{
-			"requests": map[string]any{"cpu": args.CPURequest, "memory": args.MemoryRequest},
-			"limits":   map[string]any{"cpu": args.CPULimit, "memory": args.MemoryLimit},
-		},
+		"name":            "sandbox",
+		"image":           args.BaseImage,
+		"resources":       map[string]any{"requests": requests, "limits": limits},
 		"securityContext": map[string]any{"allowPrivilegeEscalation": false, "capabilities": map[string]any{"drop": []string{"ALL"}}},
 	}
 	if len(args.Command) > 0 {
@@ -65,6 +73,18 @@ func NewSandboxTemplate(
 	}
 	if len(args.ContainerArgs) > 0 {
 		container["args"] = args.ContainerArgs
+	}
+	if len(args.Env) > 0 {
+		keys := make([]string, 0, len(args.Env))
+		for k := range args.Env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		envList := make([]map[string]any, 0, len(keys))
+		for _, k := range keys {
+			envList = append(envList, map[string]any{"name": k, "value": args.Env[k]})
+		}
+		container["env"] = envList
 	}
 	podSpec := map[string]any{
 		"serviceAccountName":           args.ServiceAccountName,

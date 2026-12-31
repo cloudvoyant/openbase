@@ -156,6 +156,14 @@ func TestSandboxPoolUnit(t *testing.T) {
 					BaseImage:        pulumi.String("ghcr.io/cloudvoyant/agent:v1"),
 					RuntimeClassName: "gvisor",
 					MaxSandboxes:     5,
+					Env: map[string]pulumi.StringInput{
+						"MISE_YES":                  pulumi.String("1"),
+						"MISE_TRUSTED_CONFIG_PATHS": pulumi.String("/workspace"),
+					},
+					Resources: &openbase.ResourceLimits{
+						EphemeralStorageRequest: "2Gi",
+						EphemeralStorageLimit:   "10Gi",
+					},
 				})
 				if err != nil {
 					return err
@@ -238,6 +246,81 @@ func TestSandboxPoolUnit(t *testing.T) {
 			tols := podSpec["tolerations"].ArrayValue()
 			require.Len(t, tols, 1)
 			require.Equal(t, "sandbox-runtime", tols[0].ObjectValue()["key"].StringValue())
+		})
+
+		t.Run("then SandboxTemplate and LimitRange apply sandbox-sized CPU and memory defaults when Resources is omitted", func(t *testing.T) {
+			containers := podSpec["containers"].ArrayValue()
+			require.Len(t, containers, 1)
+			resources := containers[0].ObjectValue()["resources"].ObjectValue()
+			reqs := resources["requests"].ObjectValue()
+			lims := resources["limits"].ObjectValue()
+			require.Equal(t, openbase.DefaultSandboxCPURequest, reqs["cpu"].StringValue())
+			require.Equal(t, openbase.DefaultSandboxMemoryRequest, reqs["memory"].StringValue())
+			require.Equal(t, openbase.DefaultSandboxCPULimit, lims["cpu"].StringValue())
+			require.Equal(t, openbase.DefaultSandboxMemoryLimit, lims["memory"].StringValue())
+		})
+	})
+
+	t.Run("given SandboxPoolArgs with mise Env bindings and ephemeral-storage bounds", func(t *testing.T) {
+		// Arrange.
+		mocks := testutils.NewPulumiMocks()
+
+		// Act.
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Org:        "cloudvoyant",
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				SkipAddons: true,
+			})
+			if err != nil {
+				return err
+			}
+			_, err = openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
+				Cluster:   cl,
+				BaseImage: pulumi.String("us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry/difflab-sandbox-runner:latest"),
+				Env: map[string]pulumi.StringInput{
+					"MISE_YES":                  pulumi.String("1"),
+					"MISE_TRUSTED_CONFIG_PATHS": pulumi.String("/workspace"),
+				},
+				Resources: &openbase.ResourceLimits{
+					CPURequest:              "500m",
+					MemoryRequest:           "1Gi",
+					CPULimit:                "2",
+					MemoryLimit:             "4Gi",
+					EphemeralStorageRequest: "2Gi",
+					EphemeralStorageLimit:   "10Gi",
+				},
+			})
+			return err
+		}, pulumi.WithMocks("difflab-io", "dev", mocks))
+		require.NoError(t, err)
+
+		tmpls := mocks.Find("kubernetes:extensions.agents.x-k8s.io/v1beta1:SandboxTemplate")
+		require.Len(t, tmpls, 1)
+		containers := tmpls[0].Inputs["spec"].ObjectValue()["podTemplate"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()
+		require.Len(t, containers, 1)
+		container := containers[0].ObjectValue()
+		envList := container["env"].ArrayValue()
+		resources := container["resources"].ObjectValue()
+
+		lrs := mocks.Find("kubernetes:core/v1:LimitRange")
+		require.Len(t, lrs, 1)
+		lrLimits := lrs[0].Inputs["spec"].ObjectValue()["limits"].ArrayValue()[0].ObjectValue()
+
+		// Assert.
+		t.Run("then SandboxTemplate renders sorted Env entries for mise bootstrapping", func(t *testing.T) {
+			require.Len(t, envList, 2)
+			require.Equal(t, "MISE_TRUSTED_CONFIG_PATHS", envList[0].ObjectValue()["name"].StringValue())
+			require.Equal(t, "/workspace", envList[0].ObjectValue()["value"].StringValue())
+			require.Equal(t, "MISE_YES", envList[1].ObjectValue()["name"].StringValue())
+			require.Equal(t, "1", envList[1].ObjectValue()["value"].StringValue())
+		})
+
+		t.Run("then SandboxTemplate and LimitRange include ephemeral-storage requests and limits", func(t *testing.T) {
+			require.Equal(t, "2Gi", resources["requests"].ObjectValue()["ephemeral-storage"].StringValue())
+			require.Equal(t, "10Gi", resources["limits"].ObjectValue()["ephemeral-storage"].StringValue())
+			require.Equal(t, "2Gi", lrLimits["defaultRequest"].ObjectValue()["ephemeral-storage"].StringValue())
+			require.Equal(t, "10Gi", lrLimits["default"].ObjectValue()["ephemeral-storage"].StringValue())
 		})
 	})
 }
