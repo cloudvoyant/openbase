@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
@@ -33,6 +34,43 @@ type PrincipalGrant struct {
 type IdentityBroker interface {
 	BrokerProvider() string
 	ResolvePrincipal(ctx *pulumi.Context, consumer ResourceMeta, sub Subject) (PrincipalGrant, error)
+}
+
+// PlatformBrokerFactory builds default IdentityBroker instances from a platform ScopeRef for a consumer subject provider (e.g. "vercel", "k8s").
+type PlatformBrokerFactory func(ctx *pulumi.Context, plat *ScopeRef, subjectProvider string) []IdentityBroker
+
+// RegisterPlatformBrokerFactory registers a provider's platform IdentityBroker factory (called in provider init()).
+func RegisterPlatformBrokerFactory(name string, fn PlatformBrokerFactory) {
+	if strings.TrimSpace(name) == "" || fn == nil {
+		return
+	}
+	brokerFactoryMu.Lock()
+	defer brokerFactoryMu.Unlock()
+	platformBrokerFactories[name] = fn
+}
+
+// AutoPlatformBrokers resolves all registered default IdentityBrokers from plat for subjectProvider in deterministic order.
+func AutoPlatformBrokers(ctx *pulumi.Context, plat *ScopeRef, subjectProvider string) []IdentityBroker {
+	if ctx == nil || plat == nil || strings.TrimSpace(subjectProvider) == "" {
+		return nil
+	}
+	brokerFactoryMu.RLock()
+	names := make([]string, 0, len(platformBrokerFactories))
+	for k := range platformBrokerFactories {
+		names = append(names, k)
+	}
+	slices.Sort(names)
+	fns := make([]PlatformBrokerFactory, 0, len(names))
+	for _, k := range names {
+		fns = append(fns, platformBrokerFactories[k])
+	}
+	brokerFactoryMu.RUnlock()
+
+	var out []IdentityBroker
+	for _, fn := range fns {
+		out = append(out, fn(ctx, plat, subjectProvider)...)
+	}
+	return out
 }
 
 // LinkGrantContext supplies consumer identity details and brokered cloud principals to linked resources.
@@ -129,6 +167,11 @@ func PeerServiceBindings(name string, url pulumi.StringOutput) LinkBindings {
 }
 
 // Private helpers ------------------------------------------------------------
+
+var (
+	brokerFactoryMu         sync.RWMutex
+	platformBrokerFactories = map[string]PlatformBrokerFactory{}
+)
 
 func applySingleLink(
 	grantCtx LinkGrantContext,

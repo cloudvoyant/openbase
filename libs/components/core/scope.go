@@ -3,20 +3,112 @@ package core
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi/config"
 )
 
 // Public API -----------------------------------------------------------------
 
-// ManifestOutputKey is the structured stack output key written by OpenBase components on a stack.
-const ManifestOutputKey = "openbaseManifest"
+const (
+	// ManifestOutputKey is the structured stack output key written by OpenBase components on a stack.
+	ManifestOutputKey = "openbaseManifest"
+	// DefaultPlatformProject is the default Pulumi project name for the organization platform stack (<org>/openbase/platform).
+	DefaultPlatformProject = "openbase"
+	// DefaultPlatformStack is the default Pulumi stack name for the organization platform stack (<org>/openbase/platform).
+	DefaultPlatformStack = "platform"
+	// PlatformStackEnvVar overrides the default platform stack coordinate ("<org>/<project>/<stack>") via environment variable.
+	PlatformStackEnvVar = "OPENBASE_PLATFORM_STACK"
+	// DefaultPlatformStackRefName is the logical Pulumi resource name of the memoized platform StackReference.
+	DefaultPlatformStackRefName = "openbase-platform-ref"
+	// DefaultSharedStackRefName is the logical Pulumi resource name of the memoized shared StackReference.
+	DefaultSharedStackRefName = "openbase-shared-ref"
+)
 
-// ErrAmbiguousResource reports multiple manifest entries of the same kind when no explicit name was passed to Lookup.
-var ErrAmbiguousResource = errors.New("core: ambiguous manifest resource")
+var (
+	// ErrAmbiguousResource reports multiple manifest entries of the same kind when no explicit name or single Default was found.
+	ErrAmbiguousResource = errors.New("core: ambiguous manifest resource")
+	// ErrDuplicateClusterName reports two clusters registered with the same name within a stack or across platform and shared tiers.
+	ErrDuplicateClusterName = errors.New("core: duplicate cluster name")
+	// ErrMultipleDefaultClusters reports more than one cluster marked Default: true within a stack or manifest.
+	ErrMultipleDefaultClusters = errors.New("core: multiple default clusters")
+)
+
+// DefaultPlatform returns the per-ctx memoized ScopeRef for the organization platform stack (defaulting to "<org>/openbase/platform").
+// Override via stackRef[0], Pulumi config "openbase:platformStack", or env OPENBASE_PLATFORM_STACK.
+func DefaultPlatform(ctx *pulumi.Context, stackRef ...string) (*ScopeRef, error) {
+	if ctx == nil {
+		return nil, nil
+	}
+	explicit := firstNonEmpty(stackRef)
+	ref := resolveDefaultPlatformStack(ctx, explicit)
+	return memoizedScopeRef(ctx, "platform", ref, DefaultPlatformStackRefName)
+}
+
+// DefaultShared returns the per-ctx memoized ScopeRef for the current project's shared stack (defaulting to "<org>/<project>-shared/shared").
+func DefaultShared(ctx *pulumi.Context, stackRef ...string) (*ScopeRef, error) {
+	if ctx == nil {
+		return nil, nil
+	}
+	explicit := firstNonEmpty(stackRef)
+	ref := resolveDefaultSharedStack(ctx, explicit)
+	return memoizedScopeRef(ctx, "shared", ref, DefaultSharedStackRefName)
+}
+
+// RegisterLocalPlatform binds an in-memory ScopeRef as the memoized DefaultPlatform for ctx (for single-process tests and composition).
+func RegisterLocalPlatform(ctx *pulumi.Context, scope *ScopeRef) {
+	registerLocalScope(ctx, "platform", scope)
+}
+
+// RegisterLocalShared binds an in-memory ScopeRef as the memoized DefaultShared for ctx (for single-process tests and composition).
+func RegisterLocalShared(ctx *pulumi.Context, scope *ScopeRef) {
+	registerLocalScope(ctx, "shared", scope)
+}
+
+// RecordClusterRegistration enforces fail-fast uniqueness for cluster names and Default: true markers within a single stack run.
+func RecordClusterRegistration(ctx *pulumi.Context, name string, isDefault bool) error {
+	if ctx == nil || strings.TrimSpace(name) == "" {
+		return nil
+	}
+	clusterRegMu.Lock()
+	defer clusterRegMu.Unlock()
+	reg, ok := clusterRegistries[ctx]
+	if !ok {
+		reg = &ctxClusterRegistry{names: map[string]bool{}}
+		clusterRegistries[ctx] = reg
+	}
+	if reg.names[name] {
+		return fmt.Errorf("%w: cluster %q is already registered in this stack", ErrDuplicateClusterName, name)
+	}
+	if isDefault && reg.defaultName != "" {
+		return fmt.Errorf("%w: both %q and %q are marked Default: true in this stack", ErrMultipleDefaultClusters, reg.defaultName, name)
+	}
+	reg.names[name] = true
+	if isDefault {
+		reg.defaultName = name
+	}
+	return nil
+}
+
+// CheckCrossTierClusterConflict fails fast when a dedicated cluster in shared uses the same name as a cluster exported in platform.
+func CheckCrossTierClusterConflict(plat *ScopeRef, clusterName string, passThrough pulumi.StringOutput) pulumi.StringOutput {
+	if plat == nil || strings.TrimSpace(clusterName) == "" {
+		return passThrough
+	}
+	existing := plat.ManifestKindsAttr([]string{"openbase-cluster", "k8s-cluster"}, []string{clusterName}, "clusterId", "")
+	return pulumi.All(existing, passThrough).ApplyT(func(vals []any) (string, error) {
+		platClusterID, _ := vals[0].(string)
+		val, _ := vals[1].(string)
+		if strings.TrimSpace(platClusterID) != "" {
+			return "", fmt.Errorf("%w: dedicated shared cluster %q collides with platform cluster %q; pick a distinct name", ErrDuplicateClusterName, clusterName, clusterName)
+		}
+		return val, nil
+	}).(pulumi.StringOutput)
+}
 
 // DefaultBranchFrom returns the conventional parent branch ("prod" on stage when stageFromProd is true, "dev" on preview-*).
 func DefaultBranchFrom(env Environment, explicit string, stageFromProd bool) string {
@@ -74,7 +166,7 @@ func RecordStackExports(ctx *pulumi.Context, desc LinkDescriptor) {
 
 	org := OrgScope(ctx.Organization())
 	project := strings.TrimSuffix(ctx.Project(), "-shared")
-	if project == "platform" {
+	if project == "platform" || (project == DefaultPlatformProject && ctx.Stack() == DefaultPlatformStack) {
 		project = ""
 	}
 	ctx.Export(ManifestOutputKey, BuildManifestMap(org, project, "", descriptors))
@@ -167,29 +259,64 @@ func (r *ScopeRef) Output(key string) pulumi.StringOutput {
 	if r == nil || r.sr == nil {
 		return pulumi.String("").ToStringOutput()
 	}
-	return r.sr.Outputs.ApplyT(func(outs map[string]any) string {
-		if s, ok := outs[key].(string); ok {
+	return r.sr.GetOutput(pulumi.String(key)).ApplyT(func(v any) string {
+		if s, ok := v.(string); ok {
 			return s
 		}
 		return ""
 	}).(pulumi.StringOutput)
 }
 
-// ManifestAttr resolves attrKey for a manifest resource matching explicit name[0] or unique kind,
+// ManifestAttr resolves attrKey for a manifest resource matching explicit name[0] or unique/default kind,
 // falling back to fallbackTopKey when the stack has no manifest entries for kind.
 func (r *ScopeRef) ManifestAttr(kind string, name []string, attrKey string, fallbackTopKey ...string) pulumi.StringOutput {
+	return r.ManifestKindsAttr([]string{kind}, name, attrKey, fallbackTopKey...)
+}
+
+// ManifestKindsAttr resolves attrKey across one or more compatible manifest kinds (such as "openbase-cluster" and "k8s-cluster"),
+// honoring explicit name[0], single match, or a unique Default: true entry while failing fast on ambiguity or multiple defaults.
+func (r *ScopeRef) ManifestKindsAttr(kinds []string, name []string, attrKey string, fallbackTopKey ...string) pulumi.StringOutput {
 	if r == nil {
 		return pulumi.String("").ToStringOutput()
 	}
 	explicitName := firstNonEmpty(name)
 	topKey := firstNonEmpty(fallbackTopKey)
-	if topKey == "" {
+	if len(fallbackTopKey) == 0 {
 		topKey = attrKey
 	}
 	if r.sr == nil {
-		return r.resolveLocalManifestAttr(kind, explicitName, attrKey)
+		return r.resolveLocalManifestAttr(kinds, explicitName, attrKey)
 	}
-	return r.resolveRemoteManifestAttr(kind, explicitName, attrKey, topKey)
+	return r.resolveRemoteManifestAttr(kinds, explicitName, attrKey, topKey)
+}
+
+// ManifestKindsAttrByName resolves attrKey across kinds using a dynamic cluster/resource name Output (falling back to sole/Default:true when dynamicName resolves to "").
+func (r *ScopeRef) ManifestKindsAttrByName(kinds []string, dynamicName pulumi.StringOutput, attrKey string, fallbackTopKey ...string) pulumi.StringOutput {
+	if r == nil {
+		return pulumi.String("").ToStringOutput()
+	}
+	if !isStringOutputSet(dynamicName) {
+		return r.ManifestKindsAttr(kinds, nil, attrKey, fallbackTopKey...)
+	}
+	topKey := firstNonEmpty(fallbackTopKey)
+	if len(fallbackTopKey) == 0 {
+		topKey = attrKey
+	}
+	if r.sr == nil {
+		return dynamicName.ApplyT(func(name string) (any, error) {
+			return r.resolveLocalManifestAttr(kinds, strings.TrimSpace(name), attrKey), nil
+		}).(pulumi.StringOutput)
+	}
+	manifestOut := r.sr.GetOutput(pulumi.String(ManifestOutputKey))
+	fallbackOut := pulumi.String("").ToStringOutput()
+	if topKey != "" {
+		fallbackOut = r.Output(topKey)
+	}
+	return pulumi.All(dynamicName, manifestOut, fallbackOut).ApplyT(func(vals []any) (string, error) {
+		name, _ := vals[0].(string)
+		fallback, _ := vals[2].(string)
+		return extractRemoteAttrValue(vals[1], kinds, strings.TrimSpace(name), attrKey, fallback)
+	}).(pulumi.StringOutput)
 }
 
 // Resource returns a linkable RemoteResource handle for a named resource in the referenced stack.
@@ -298,13 +425,120 @@ type ctxExportTracker struct {
 	descriptors []LinkDescriptor
 }
 
+type ctxClusterRegistry struct {
+	names       map[string]bool
+	defaultName string
+}
+
 var (
 	exportTrackersMu sync.Mutex
 	exportTrackers   = map[*pulumi.Context]*ctxExportTracker{}
 
+	scopeMemoMu   sync.Mutex
+	memoScopeRefs = map[*pulumi.Context]map[string]*ScopeRef{}
+
+	clusterRegMu      sync.Mutex
+	clusterRegistries = map[*pulumi.Context]*ctxClusterRegistry{}
+
 	remoteGrantMu       sync.RWMutex
 	remoteGrantHandlers = map[string]RemoteGrantHandler{}
 )
+
+func resolveDefaultPlatformStack(ctx *pulumi.Context, explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	if cfgVal := strings.TrimSpace(config.New(ctx, "openbase").Get("platformStack")); cfgVal != "" {
+		return cfgVal
+	}
+	if cfgVal := strings.TrimSpace(config.New(ctx, "").Get("platformStack")); cfgVal != "" {
+		return cfgVal
+	}
+	if envVal := strings.TrimSpace(os.Getenv(PlatformStackEnvVar)); envVal != "" {
+		return envVal
+	}
+	stackOrg := strings.TrimSpace(ctx.Organization())
+	if stackOrg == "" {
+		stackOrg = "organization"
+	}
+	return fmt.Sprintf("%s/%s/%s", stackOrg, DefaultPlatformProject, DefaultPlatformStack)
+}
+
+func resolveDefaultSharedStack(ctx *pulumi.Context, explicit string) string {
+	if strings.TrimSpace(explicit) != "" {
+		return strings.TrimSpace(explicit)
+	}
+	stackOrg := strings.TrimSpace(ctx.Organization())
+	if stackOrg == "" {
+		stackOrg = "organization"
+	}
+	proj := ResolveProject(ctx, "")
+	return fmt.Sprintf("%s/%s-shared/shared", stackOrg, proj)
+}
+
+func registerLocalScope(ctx *pulumi.Context, tier string, scope *ScopeRef) {
+	if ctx == nil || scope == nil {
+		return
+	}
+	scopeMemoMu.Lock()
+	defer scopeMemoMu.Unlock()
+	byKey, ok := memoScopeRefs[ctx]
+	if !ok {
+		byKey = map[string]*ScopeRef{}
+		memoScopeRefs[ctx] = byKey
+	}
+	byKey[tier+":local"] = scope
+}
+
+func memoizedScopeRef(ctx *pulumi.Context, tier, stackName, logicalName string) (*ScopeRef, error) {
+	scopeMemoMu.Lock()
+	byKey, ok := memoScopeRefs[ctx]
+	if !ok {
+		byKey = map[string]*ScopeRef{}
+		memoScopeRefs[ctx] = byKey
+	}
+	if local, hasLocal := byKey[tier+":local"]; hasLocal {
+		scopeMemoMu.Unlock()
+		return local, nil
+	}
+	cacheKey := tier + ":" + stackName
+	if existing, found := byKey[cacheKey]; found {
+		scopeMemoMu.Unlock()
+		return existing, nil
+	}
+	// If another default ref for the same tier already exists with a different stackName, give the extra StackReference a distinct logical name.
+	resName := logicalName
+	if hasTierRef(byKey, tier) {
+		resName = BoundedName(logicalName+"-"+sanitizeScopeRefName(stackName), 63)
+	}
+	scopeMemoMu.Unlock()
+
+	sr, err := pulumi.NewStackReference(ctx, resName, &pulumi.StackReferenceArgs{
+		Name: pulumi.String(stackName),
+	})
+	if err != nil {
+		return nil, err
+	}
+	scope := NewStackScopeRef(stackName, sr)
+	scopeMemoMu.Lock()
+	memoScopeRefs[ctx][cacheKey] = scope
+	scopeMemoMu.Unlock()
+	return scope, nil
+}
+
+func hasTierRef(byKey map[string]*ScopeRef, tier string) bool {
+	prefix := tier + ":"
+	for k := range byKey {
+		if strings.HasPrefix(k, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeScopeRefName(ref string) string {
+	return strings.NewReplacer("/", "-", ":", "-", "_", "-").Replace(strings.ToLower(ref))
+}
 
 func firstNonEmpty(vals []string) string {
 	for _, v := range vals {
@@ -315,8 +549,8 @@ func firstNonEmpty(vals []string) string {
 	return ""
 }
 
-func (r *ScopeRef) resolveLocalManifestAttr(kind, explicitName, attrKey string) pulumi.StringOutput {
-	desc, err := r.selectLocalDescriptor(kind, explicitName)
+func (r *ScopeRef) resolveLocalManifestAttr(kinds []string, explicitName, attrKey string) pulumi.StringOutput {
+	desc, err := r.selectLocalDescriptor(kinds, explicitName)
 	if err != nil {
 		return pulumi.String("").ToStringOutput().ApplyT(func(string) (string, error) {
 			return "", err
@@ -328,7 +562,7 @@ func (r *ScopeRef) resolveLocalManifestAttr(kind, explicitName, attrKey string) 
 	return pulumi.String("").ToStringOutput()
 }
 
-func (r *ScopeRef) selectLocalDescriptor(kind, explicitName string) (LinkDescriptor, error) {
+func (r *ScopeRef) selectLocalDescriptor(kinds []string, explicitName string) (LinkDescriptor, error) {
 	if explicitName != "" {
 		if acc, ok := r.localAcc[explicitName]; ok {
 			return acc.Link(), nil
@@ -338,36 +572,69 @@ func (r *ScopeRef) selectLocalDescriptor(kind, explicitName string) (LinkDescrip
 		}
 		return LinkDescriptor{}, nil
 	}
-	matches, names := r.collectLocalDescriptorsByKind(kind)
-	if len(matches) > 1 {
-		return LinkDescriptor{}, fmt.Errorf("%w: multiple %s entries (%s); pass explicit name", ErrAmbiguousResource, kind, strings.Join(names, ", "))
-	}
+	matches, names := r.collectLocalDescriptorsByKinds(kinds)
 	if len(matches) == 1 {
 		return matches[0], nil
+	}
+	if len(matches) > 1 {
+		return selectDefaultLocalDescriptor(kinds[0], matches, names)
 	}
 	return LinkDescriptor{}, nil
 }
 
-func (r *ScopeRef) collectLocalDescriptorsByKind(kind string) ([]LinkDescriptor, []string) {
-	var matches []LinkDescriptor
-	var names []string
+func selectDefaultLocalDescriptor(kindLabel string, matches []LinkDescriptor, names []string) (LinkDescriptor, error) {
+	var defaults []LinkDescriptor
+	var defaultNames []string
+	for i, d := range matches {
+		if isLocalDescriptorDefault(d) {
+			defaults = append(defaults, d)
+			defaultNames = append(defaultNames, names[i])
+		}
+	}
+	if len(defaults) == 1 {
+		return defaults[0], nil
+	}
+	if len(defaults) > 1 {
+		return LinkDescriptor{}, fmt.Errorf("%w: multiple default %s entries (%s)", ErrMultipleDefaultClusters, kindLabel, strings.Join(defaultNames, ", "))
+	}
+	return LinkDescriptor{}, fmt.Errorf("%w: multiple %s entries (%s); pass explicit name", ErrAmbiguousResource, kindLabel, strings.Join(names, ", "))
+}
+
+func isLocalDescriptorDefault(d LinkDescriptor) bool {
+	if out, ok := d.Attributes["default"]; ok && isStringOutputSet(out) {
+		// Local descriptors in tests typically wrap literal pulumi.String("true").
+		return strings.Contains(fmt.Sprintf("%v", out), "true")
+	}
+	return false
+}
+
+func (r *ScopeRef) collectLocalDescriptorsByKinds(kinds []string) ([]LinkDescriptor, []string) {
+	type namedDesc struct {
+		name string
+		desc LinkDescriptor
+	}
+	var items []namedDesc
 	for k, acc := range r.localAcc {
-		if d := acc.Link(); d.Kind == kind {
-			matches = append(matches, d)
-			names = append(names, k)
+		if d := acc.Link(); slices.Contains(kinds, d.Kind) {
+			items = append(items, namedDesc{name: k, desc: d})
 		}
 	}
 	for k, res := range r.localRes {
-		if d := res.Link(); d.Kind == kind {
-			matches = append(matches, d)
-			names = append(names, k)
+		if d := res.Link(); slices.Contains(kinds, d.Kind) {
+			items = append(items, namedDesc{name: k, desc: d})
 		}
 	}
-	slices.Sort(names)
+	slices.SortFunc(items, func(a, b namedDesc) int { return strings.Compare(a.name, b.name) })
+	matches := make([]LinkDescriptor, len(items))
+	names := make([]string, len(items))
+	for i, it := range items {
+		matches[i] = it.desc
+		names[i] = it.name
+	}
 	return matches, names
 }
 
-func (r *ScopeRef) resolveRemoteManifestAttr(kind, explicitName, attrKey, topKey string) pulumi.StringOutput {
+func (r *ScopeRef) resolveRemoteManifestAttr(kinds []string, explicitName, attrKey, topKey string) pulumi.StringOutput {
 	manifestOut := r.sr.GetOutput(pulumi.String(ManifestOutputKey))
 	fallbackOut := pulumi.String("").ToStringOutput()
 	if topKey != "" {
@@ -375,13 +642,13 @@ func (r *ScopeRef) resolveRemoteManifestAttr(kind, explicitName, attrKey, topKey
 	}
 	return pulumi.All(manifestOut, fallbackOut).ApplyT(func(vals []any) (string, error) {
 		fallback, _ := vals[1].(string)
-		return extractRemoteAttrValue(vals[0], kind, explicitName, attrKey, fallback)
+		return extractRemoteAttrValue(vals[0], kinds, explicitName, attrKey, fallback)
 	}).(pulumi.StringOutput)
 }
 
-func extractRemoteAttrValue(manifestRoot any, kind, explicitName, attrKey, fallback string) (string, error) {
+func extractRemoteAttrValue(manifestRoot any, kinds []string, explicitName, attrKey, fallback string) (string, error) {
 	resources := extractManifestResourcesMap(manifestRoot)
-	matches, names := filterManifestEntriesByKind(resources, kind)
+	matches, names := filterManifestEntriesByKinds(resources, kinds)
 	if explicitName != "" {
 		if entry, ok := resources[explicitName].(map[string]any); ok {
 			if v := readManifestEntryAttr(entry, attrKey); v != "" {
@@ -398,7 +665,14 @@ func extractRemoteAttrValue(manifestRoot any, kind, explicitName, attrKey, fallb
 		return "", nil
 	}
 	if len(matches) > 1 {
-		return "", fmt.Errorf("%w: multiple %s entries in manifest (%s); pass explicit name", ErrAmbiguousResource, kind, strings.Join(names, ", "))
+		selected, err := selectDefaultRemoteEntry(kinds[0], matches, names)
+		if err != nil {
+			return "", err
+		}
+		if v := readManifestEntryAttr(selected, attrKey); v != "" {
+			return v, nil
+		}
+		return fallback, nil
 	}
 	if len(matches) == 1 {
 		if v := readManifestEntryAttr(matches[0], attrKey); v != "" {
@@ -406,6 +680,24 @@ func extractRemoteAttrValue(manifestRoot any, kind, explicitName, attrKey, fallb
 		}
 	}
 	return fallback, nil
+}
+
+func selectDefaultRemoteEntry(kindLabel string, matches []map[string]any, names []string) (map[string]any, error) {
+	var defaults []map[string]any
+	var defaultNames []string
+	for i, entry := range matches {
+		if strings.EqualFold(strings.TrimSpace(readManifestEntryAttr(entry, "default")), "true") {
+			defaults = append(defaults, entry)
+			defaultNames = append(defaultNames, names[i])
+		}
+	}
+	if len(defaults) == 1 {
+		return defaults[0], nil
+	}
+	if len(defaults) > 1 {
+		return nil, fmt.Errorf("%w: multiple default %s entries in manifest (%s)", ErrMultipleDefaultClusters, kindLabel, strings.Join(defaultNames, ", "))
+	}
+	return nil, fmt.Errorf("%w: multiple %s entries in manifest (%s); pass explicit name", ErrAmbiguousResource, kindLabel, strings.Join(names, ", "))
 }
 
 func extractManifestResourcesMap(root any) map[string]any {
@@ -417,20 +709,28 @@ func extractManifestResourcesMap(root any) map[string]any {
 	return resources
 }
 
-func filterManifestEntriesByKind(resources map[string]any, kind string) ([]map[string]any, []string) {
-	var matches []map[string]any
-	var names []string
+func filterManifestEntriesByKinds(resources map[string]any, kinds []string) ([]map[string]any, []string) {
+	type namedEntry struct {
+		name  string
+		entry map[string]any
+	}
+	var items []namedEntry
 	for resName, raw := range resources {
 		entry, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		if entryKind, _ := entry["kind"].(string); entryKind == kind {
-			matches = append(matches, entry)
-			names = append(names, resName)
+		if entryKind, _ := entry["kind"].(string); slices.Contains(kinds, entryKind) {
+			items = append(items, namedEntry{name: resName, entry: entry})
 		}
 	}
-	slices.Sort(names)
+	slices.SortFunc(items, func(a, b namedEntry) int { return strings.Compare(a.name, b.name) })
+	matches := make([]map[string]any, len(items))
+	names := make([]string, len(items))
+	for i, it := range items {
+		matches[i] = it.entry
+		names[i] = it.name
+	}
 	return matches, names
 }
 

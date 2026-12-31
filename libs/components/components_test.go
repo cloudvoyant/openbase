@@ -617,7 +617,7 @@ func populateScopeMockOutputs(a pulumi.MockResourceArgs, outs resource.PropertyM
 }
 
 func mockStackReferenceOutputs(stackName string, multiAccount bool) resource.PropertyValue {
-	if strings.HasSuffix(stackName, "/platform/platform") {
+	if strings.HasSuffix(stackName, "/openbase/platform") || strings.HasSuffix(stackName, "/platform/platform") {
 		return mockPlatformStackOutputs(multiAccount)
 	}
 	return mockSharedStackOutputs()
