@@ -141,7 +141,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	}
 	spec := *args
 	branchCfg := resolveBucketBranchConfig(ctx, spec)
-	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+	spec.GCPProject, _ = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 	res := &Bucket{}
 	meta, err := core.InitStateful(ctx, "openbase:gcp:Bucket", "gcp-bucket", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,

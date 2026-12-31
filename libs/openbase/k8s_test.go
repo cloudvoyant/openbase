@@ -38,6 +38,25 @@ func TestK8sHelpers(t *testing.T) {
 		})
 	})
 
+	t.Run("given a platform manifest with multiple openbase-cluster entries where one is marked default=true", func(t *testing.T) {
+		manifest := Manifest{
+			Resources: map[string]ManifestResource{
+				"gcp-shared": {Kind: "openbase-cluster", Attributes: map[string]string{"clusterId": "org-gcp-shared", "default": "true", "kubeconfig": "kc-gcp"}},
+				"aws-prod":   {Kind: "openbase-cluster", Attributes: map[string]string{"clusterId": "org-aws-prod", "default": "false", "kubeconfig": "kc-aws"}},
+			},
+		}
+
+		t.Run("when selecting without alias, then the unique default=true openbase-cluster is returned", func(t *testing.T) {
+			// Act
+			cl, err := SelectClusterFromManifest(manifest, "", "")
+
+			// Assert
+			require.NoError(t, err)
+			require.Equal(t, "gcp-shared", cl.Name)
+			require.Equal(t, "kc-gcp", cl.Attributes["kubeconfig"])
+		})
+	})
+
 	t.Run("given a non-Kubernetes platform manifest with only GCP and Vercel accounts", func(t *testing.T) {
 		manifest := Manifest{
 			Resources: map[string]ManifestResource{

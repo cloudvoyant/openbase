@@ -188,16 +188,22 @@ func TestNeonDatabase(t *testing.T) {
 			}
 		})
 
-		t.Run("when Project and ProjectID are omitted, then NewDatabase returns ErrProjectIDRequired", func(t *testing.T) {
+		t.Run("when Project and ProjectID are omitted, then NewDatabase resolves DefaultShared automatically and fails with ErrProjectIDRequired if shared has no neon project", func(t *testing.T) {
 			// Arrange / Act.
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			errAuto := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, e := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{})
 				return e
 			}, pulumi.WithMocks("storefront", "dev", newNeonMocks()))
 
+			errMissing := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, e := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{})
+				return e
+			}, pulumi.WithMocks("storefront", "dev", &emptyStackRefNeonMocks{}))
+
 			// Assert.
-			if !errors.Is(err, neon.ErrProjectIDRequired) {
-				t.Fatalf("expected ErrProjectIDRequired, got %v", err)
+			requireNeonNoErr(t, errAuto)
+			if !errors.Is(errMissing, neon.ErrProjectIDRequired) {
+				t.Fatalf("expected ErrProjectIDRequired when shared stack has no neonProjectId, got %v", errMissing)
 			}
 		})
 	})
@@ -319,4 +325,18 @@ func requireNeonNoErr(t *testing.T, err error) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
+}
+
+type emptyStackRefNeonMocks struct{}
+
+func (*emptyStackRefNeonMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	outs := a.Inputs.Copy()
+	if a.TypeToken == "pulumi:pulumi:StackReference" {
+		outs["outputs"] = resource.NewObjectProperty(resource.PropertyMap{})
+	}
+	return a.Name + "_id", outs, nil
+}
+
+func (*emptyStackRefNeonMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	return a.Args, nil
 }

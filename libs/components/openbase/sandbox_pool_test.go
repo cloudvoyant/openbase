@@ -1,4 +1,4 @@
-package k8s_test
+package openbase_test
 
 import (
 	"fmt"
@@ -9,9 +9,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	openbase "github.com/cloudvoyant/openbase/libs/components"
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 	"github.com/cloudvoyant/openbase/libs/testutils"
 )
 
@@ -21,22 +20,22 @@ func TestSandboxPoolIntegration(t *testing.T) {
 	h := testutils.RequireKind(t)
 	ensurePlatformStack(t, h)
 
-	t.Run("given a SandboxPool (MaxSandboxes=2) linked into a k8s.Service on live kind", func(t *testing.T) {
-		// Arrange — deploy a stack provisioning SandboxPool + a linked Service + an internal target service in another namespace.
+	t.Run("given a SandboxPool (MaxSandboxes=2) linked into an openbase.Service on live kind", func(t *testing.T) {
+		// Arrange — deploy a stack provisioning SandboxPool + a linked Service.
 		res := h.UpStack(t, "sandbox-app", "dev", func(ctx *pulumi.Context) error {
 			plat, err := openbase.LookupPlatform(ctx)
 			if err != nil {
 				return err
 			}
-			cluster := k8s.LookupCluster(plat, "k8s")
+			cluster := openbase.LookupManagedCluster(plat, "k8s")
 
-			pool, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
+			pool, err := openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
 				Cluster:      cluster,
 				BaseImage:    pulumi.String(testutils.KindAppImage),
 				Command:      []string{"/bin/sh", "-c", "sleep 3600"},
 				MaxSandboxes: 2,
 				IdleTTLSecs:  300,
-				Resources: &k8s.ResourceLimits{
+				Resources: &openbase.ResourceLimits{
 					CPURequest:    "25m",
 					MemoryRequest: "32Mi",
 					CPULimit:      "200m",
@@ -46,11 +45,11 @@ func TestSandboxPoolIntegration(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			runnerAPI, err := k8s.NewService(ctx, "runner-api", &k8s.ServiceArgs{
+			runnerAPI, err := openbase.NewService(ctx, "runner-api", &openbase.ServiceArgs{
 				Cluster:        cluster,
 				Image:          pulumi.String(testutils.KindAppImage),
 				Port:           8080,
-				Visibility:     k8s.VisibilityPrivate,
+				Visibility:     openbase.VisibilityPrivate,
 				DisableKnative: true,
 				Links:          []core.Resource{pool},
 				Env: map[string]pulumi.StringInput{
@@ -144,27 +143,51 @@ func TestSandboxPoolIntegration(t *testing.T) {
 // Unit tests (security & robustness) -----------------------------------------
 
 func TestSandboxPoolUnit(t *testing.T) {
-	t.Run("given invalid SandboxPoolArgs", func(t *testing.T) {
-		t.Run("when Cluster is missing, then it fails with ErrClusterRequired", func(t *testing.T) {
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
-					BaseImage: pulumi.String("ghcr.io/cloudvoyant/sandbox:latest"),
-				})
-				return err
-			}, pulumi.WithMocks("premise-io", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrClusterRequired)
-		})
+	t.Run("given openbase.NewSandboxPool with automatic cluster placement", func(t *testing.T) {
+		t.Run("when Cluster is omitted on a platform with Default: true, then SandboxPool provisions namespace, quota, network policy, and SandboxTemplate cleanly", func(t *testing.T) {
+			// Arrange.
+			mocks := newOpenBaseMocks()
+			tmplCh := make(chan string, 1)
+			var hasSandboxTemplate bool
 
-		t.Run("when BaseImage is missing, then it fails with ErrImageRequired", func(t *testing.T) {
+			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				pool, err := openbase.NewSandboxPool(ctx, "agents", &openbase.SandboxPoolArgs{
+					BaseImage:        pulumi.String("ghcr.io/cloudvoyant/agent:v1"),
+					RuntimeClassName: "gvisor",
+					MaxSandboxes:     5,
+				})
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{Cluster: cl})
+				hasSandboxTemplate = pool.SandboxTemplate != nil
+				pool.TemplateName.ApplyT(func(v string) string { tmplCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.True(t, hasSandboxTemplate)
+			require.Equal(t, "difflab-io-dev-agents", <-tmplCh)
+			require.Equal(t, 1, mocks.count("kubernetes:extensions.agents.x-k8s.io/v1beta1:SandboxTemplate"))
+			require.Equal(t, 1, mocks.count("kubernetes:networking.k8s.io/v1:NetworkPolicy"))
+		})
+	})
+
+	t.Run("given invalid SandboxPoolArgs", func(t *testing.T) {
+		t.Run("when BaseImage is missing, then it fails with ErrImageRequired", func(t *testing.T) {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{Cluster: cl})
 				return err
 			}, pulumi.WithMocks("premise-io", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrImageRequired)
+			require.ErrorIs(t, err, openbase.ErrImageRequired)
 		})
 	})
 
@@ -174,15 +197,19 @@ func TestSandboxPoolUnit(t *testing.T) {
 
 		// Act.
 		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-			cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Org: "cloudvoyant", Kubeconfig: pulumi.String("kc")})
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Org:        "cloudvoyant",
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				SkipAddons: true,
+			})
 			if err != nil {
 				return err
 			}
-			_, err = k8s.NewSandboxPool(ctx, "sandboxes", &k8s.SandboxPoolArgs{
+			_, err = openbase.NewSandboxPool(ctx, "sandboxes", &openbase.SandboxPoolArgs{
 				Cluster:          cl,
 				RuntimeClassName: "gvisor",
 				NodeSelector:     map[string]string{"sandbox-runtime": "gvisor"},
-				Tolerations: []k8s.Toleration{
+				Tolerations: []openbase.Toleration{
 					{Key: "sandbox-runtime", Operator: "Equal", Value: "gvisor", Effect: "NoSchedule"},
 				},
 				BaseImage:    pulumi.String("ghcr.io/cloudvoyant/agent-sandbox:v1"),

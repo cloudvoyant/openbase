@@ -5,10 +5,9 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
-	openbase "github.com/cloudvoyant/openbase/libs/components"
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 )
 
 func main() {
@@ -17,14 +16,14 @@ func main() {
 		if err != nil {
 			return err
 		}
-		cluster := k8s.LookupCluster(plat, "k8s")
+		cluster := openbase.LookupManagedCluster(plat, "k8s")
 		gcpAcc := gcp.LookupAccount(plat, "gcp")
 		gkeCluster := gcp.LookupGKECluster(plat, "platform-gke")
 		providerEnv, err := openbase.LookupEnv(ctx, "provider-app", openbase.WithEnv(os.Getenv("OPENBASE_E2E_PROVIDER_ENV")))
 		if err != nil {
 			return err
 		}
-		providerAPI := k8s.LookupService(providerEnv, "provider-api")
+		providerAPI := openbase.LookupService(providerEnv, "provider-api")
 
 		links := []core.Resource{providerAPI}
 		if ctx.Stack() == "dev" {
@@ -46,17 +45,17 @@ func main() {
 			ctx.Export("bucketName", bkt.BucketName)
 		}
 
-		var scale *k8s.ScaleConfig
+		var scale *openbase.ScaleConfig
 		if ctx.Stack() != "dev" {
-			scale = &k8s.ScaleConfig{IdleDownSecs: 15}
+			scale = &openbase.ScaleConfig{IdleDownSecs: 15}
 		}
-		web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+		web, err := openbase.NewService(ctx, "web", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(os.Getenv("OPENBASE_E2E_IMAGE")),
 			Port:       8080,
-			Visibility: k8s.VisibilityPublic,
+			Visibility: openbase.VisibilityPublic,
 			Scale:      scale,
-			Auth: &k8s.AuthConfig{
+			Auth: &openbase.AuthConfig{
 				PublicPaths: []string{"/healthz"},
 			},
 			IdentityFederations: []core.IdentityBroker{gkeCluster.IdentityBroker()},

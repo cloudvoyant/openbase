@@ -61,18 +61,21 @@ type GatewaySummary struct {
 	Programmed bool `json:"programmed"`
 }
 
-// SelectClusterFromManifest selects a k8s-cluster entry by alias or clusterId, failing on ambiguity.
+// SelectClusterFromManifest selects an openbase-cluster or legacy k8s-cluster entry by alias, clusterId, or unique default=true, failing on ambiguity.
 func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*K8sCluster, error) {
+	isClusterKind := func(kind string) bool {
+		return kind == "openbase-cluster" || kind == "k8s-cluster"
+	}
 	if alias != "" {
 		res, ok := m.Resources[alias]
-		if !ok || res.Kind != "k8s-cluster" {
+		if !ok || !isClusterKind(res.Kind) {
 			return nil, fmt.Errorf("%w: cluster %q in platform stack", ErrResourceNotFound, alias)
 		}
 		return newK8sCluster(nil, alias, res.Attributes), nil
 	}
 	var matches []*K8sCluster
 	for name, res := range m.Resources {
-		if res.Kind != "k8s-cluster" {
+		if !isClusterKind(res.Kind) {
 			continue
 		}
 		if clusterID != "" && res.Attributes["clusterId"] != clusterID {
@@ -82,14 +85,23 @@ func SelectClusterFromManifest(m Manifest, alias, clusterID string) (*K8sCluster
 	}
 	slices.SortFunc(matches, func(a, b *K8sCluster) int { return strings.Compare(a.Name, b.Name) })
 	if len(matches) == 0 {
-		return nil, fmt.Errorf("%w: no k8s-cluster entry in platform stack", ErrResourceNotFound)
+		return nil, fmt.Errorf("%w: no openbase-cluster or k8s-cluster entry in platform stack", ErrResourceNotFound)
 	}
 	if len(matches) > 1 {
+		var defaults []*K8sCluster
+		for _, c := range matches {
+			if strings.EqualFold(strings.TrimSpace(c.Attributes["default"]), "true") {
+				defaults = append(defaults, c)
+			}
+		}
+		if len(defaults) == 1 {
+			return defaults[0], nil
+		}
 		names := make([]string, len(matches))
 		for i, c := range matches {
 			names[i] = c.Name
 		}
-		return nil, fmt.Errorf("%w: multiple k8s-cluster entries (%s); pass --cluster <alias>", ErrAmbiguousResource, strings.Join(names, ", "))
+		return nil, fmt.Errorf("%w: multiple cluster entries (%s); pass --cluster <alias>", ErrAmbiguousResource, strings.Join(names, ", "))
 	}
 	return matches[0], nil
 }

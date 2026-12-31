@@ -10,7 +10,7 @@ import (
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 )
 
 // Public API -----------------------------------------------------------------
@@ -223,7 +223,7 @@ func TestGKEClusterContracts(t *testing.T) {
 			require.Equal(t, "172.16.0.0/28", priv["masterIpv4CidrBlock"].StringValue())
 		})
 
-		t.Run("when composing k8s.NewCluster via K8sClusterArgs and linking a gcp.Bucket via gke.IdentityBroker", func(t *testing.T) {
+		t.Run("when composing openbase.NewManagedCluster with GKECluster and linking a gcp.Bucket via gke.IdentityBroker", func(t *testing.T) {
 			// Arrange.
 			mocks := &gkeTestMocks{}
 
@@ -246,17 +246,19 @@ func TestGKEClusterContracts(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				cl, err := k8s.NewCluster(ctx, "k8s", gke.K8sClusterArgs(&k8s.ClusterArgs{
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
 					Org:        "cloudvoyant",
-					BaseDomain: acc.BaseDomain,
-					Gateway: &k8s.GatewayConfig{
+					Target:     gke,
+					BaseDomain: "based.cloudvoyant.io",
+					SkipAddons: true,
+					Gateway: &openbase.GatewayConfig{
 						TLSClusterIssuer: gcp.DefaultGKEACMEIssuerName,
 					},
-					Resources: &k8s.ResourceLimits{
+					Resources: &openbase.ResourceLimits{
 						CPURequest:    "100m",
 						MemoryRequest: "256Mi",
 					},
-				}))
+				})
 				if err != nil {
 					return err
 				}
@@ -267,7 +269,7 @@ func TestGKEClusterContracts(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "api", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "api", &openbase.ServiceArgs{
 					Cluster:             cl,
 					ProjectName:         "difflab-io",
 					Environment:         "dev",
@@ -313,6 +315,43 @@ func TestGKEClusterContracts(t *testing.T) {
 
 			// Assert.
 			require.ErrorIs(t, err, gcp.ErrInvalidGKEZone)
+		})
+
+		t.Run("when using GKECluster as core.ClusterTarget, then target info exposes kubeconfig and ACME details", func(t *testing.T) {
+			// Arrange.
+			mocks := &gkeTestMocks{}
+			cloudCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:         "cloudvoyant",
+					GCPProject:  pulumi.String("cloudvoyant-openbase"),
+					SkipKeyRing: true,
+				})
+				if err != nil {
+					return err
+				}
+				gke, err := gcp.NewGKECluster(ctx, "platform-gke", &gcp.GKEClusterArgs{
+					Org:             "cloudvoyant",
+					Account:         acc,
+					Zone:            "us-east1-b",
+					ACMEDNSZoneName: "acme.based.cloudvoyant.io",
+				})
+				if err != nil {
+					return err
+				}
+				var target core.ClusterTarget = gke
+				info := target.ClusterTargetInfo()
+				cloudCh <- info.Cloud
+				return nil
+			}, pulumi.WithMocks("openbase", "platform", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "gcp", <-cloudCh)
+			require.Equal(t, 1, mocks.count("gcp:container/cluster:Cluster"))
+			require.Equal(t, 1, mocks.count("gcp:dns/managedZone:ManagedZone"))
 		})
 	})
 }
@@ -364,6 +403,9 @@ func (*gkeTestMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	outs := a.Args.Copy()
 	if a.Token == "gcp:organizations/getProject:getProject" {
 		outs["number"] = resource.NewStringProperty("785485436615")
+	}
+	if a.Token == "gcp:secretmanager/getSecretVersion:getSecretVersion" {
+		outs["secretData"] = resource.NewStringProperty(`{"clientId":"cid","clientSecret":"csec"}`)
 	}
 	return outs, nil
 }

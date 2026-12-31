@@ -1,4 +1,4 @@
-package k8s
+package openbase
 
 import (
 	"cmp"
@@ -14,7 +14,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s/internal/crds"
+	"github.com/cloudvoyant/openbase/libs/components/openbase/internal/crds"
 )
 
 // Public API -----------------------------------------------------------------
@@ -45,17 +45,19 @@ type Toleration struct {
 	Effect string
 }
 
-// SandboxPoolArgs configures an isolated agent sandbox pool backed by kubernetes-sigs/agent-sandbox.
+// SandboxPoolArgs configures an isolated agent sandbox pool backed by kubernetes-sigs/agent-sandbox with automatic cluster placement.
 type SandboxPoolArgs struct {
-	// Cluster supplies the target *k8s.Cluster or *k8s.ClusterRef from k8s.LookupCluster.
-	Cluster ClusterInput
+	// Cluster optionally overrides the target *openbase.ManagedCluster or *openbase.ManagedClusterRef directly (highest placement precedence).
+	Cluster ManagedClusterInput
+	// ClusterName optionally selects a named cluster from DefaultPlatform(ctx).
+	ClusterName string
 	// ProjectName overrides ctx.Project() in canonical naming, namespace naming, and OpenBase labels.
 	ProjectName string
 	// Repo records the source repository slug in canonical OpenBase labels.
 	Repo string
 	// Environment overrides ctx.Stack() when resolving the deployment tier (dev, stage, prod, preview-*).
 	Environment string
-	// Kind overrides the default "k8s-sandbox-pool" kind stored in openbaseManifest.
+	// Kind overrides the default "openbase-sandbox-pool" kind stored in openbaseManifest.
 	Kind string
 	// RuntimeClassName selects the sandbox isolation runtime ("gvisor", "kata", or "" for default containerd in local kind).
 	RuntimeClassName string
@@ -73,7 +75,7 @@ type SandboxPoolArgs struct {
 	MaxSandboxes int
 	// IdleTTLSecs records the idle hibernation/cleanup TTL in seconds on the SandboxTemplate (defaults to 900).
 	IdleTTLSecs int
-	// Resources optionally overrides per-sandbox pod CPU/memory requests and limits (defaults to Cluster policy).
+	// Resources optionally overrides per-sandbox pod CPU/memory requests and limits (defaults to cluster policy).
 	Resources *ResourceLimits
 	// EgressAllowCIDRs overrides allowed external egress CIDRs (defaults to public internet excluding RFC1918 and 169.254.0.0/16).
 	EgressAllowCIDRs []string
@@ -86,7 +88,7 @@ type SandboxPool struct {
 	pulumi.ResourceState
 	core.StatelessMeta
 
-	// Provider is the Pulumi Kubernetes provider escape hatch targeting the owning cluster.
+	// Provider is the Pulumi Kubernetes provider targeting the owning cluster.
 	Provider *kubernetes.Provider
 	// Namespace is the isolated sandbox Kubernetes Namespace name ("<project>-<env>-<name>").
 	Namespace string
@@ -119,7 +121,7 @@ type SandboxPool struct {
 	IdleTTLSecs int
 }
 
-// SandboxPoolRef provides typed, linkable cross-stack access to a k8s.SandboxPool exported in openbaseManifest.
+// SandboxPoolRef provides typed, linkable cross-stack access to an openbase.SandboxPool (or legacy k8s.SandboxPool) exported in openbaseManifest.
 type SandboxPoolRef struct {
 	pulumi.ResourceState
 
@@ -135,15 +137,18 @@ type SandboxPoolRef struct {
 	MaxSandboxes pulumi.StringOutput
 }
 
-// NewSandboxPool provisions an isolated Kubernetes sandbox pool satisfying core.StatelessResource.
+// NewSandboxPool provisions an isolated agent sandbox pool with automatic 3-step cluster placement.
 func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opts ...pulumi.ResourceOption) (*SandboxPool, error) {
 	spec, err := prepareSandboxPoolArgs(args)
 	if err != nil {
 		return nil, err
 	}
-	clusterData := spec.Cluster.k8sClusterValues()
+	clusterData, err := resolveTargetCluster(ctx, spec.Cluster, spec.ClusterName)
+	if err != nil {
+		return nil, err
+	}
 	res := &SandboxPool{MaxSandboxes: spec.MaxSandboxes, IdleTTLSecs: spec.IdleTTLSecs}
-	meta, err := core.InitStateless(ctx, "openbase:k8s:SandboxPool", "k8s-sandbox-pool", res, &res.StatelessMeta, core.StatelessSpec{
+	meta, err := core.InitStateless(ctx, "openbase:openbase:SandboxPool", "openbase-sandbox-pool", res, &res.StatelessMeta, core.StatelessSpec{
 		Name: name, Project: spec.ProjectName, Repo: spec.Repo, Environment: spec.Environment, Kind: spec.Kind,
 	}, opts...)
 	if err != nil {
@@ -246,16 +251,12 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	}
 
 	// 8. agent-sandbox SandboxTemplate (extensions.agents.x-k8s.io/v1beta1).
-	tols := make([]crds.Toleration, len(spec.Tolerations))
-	for i, t := range spec.Tolerations {
-		tols[i] = crds.Toleration(t)
-	}
 	tmpl, err := crds.NewSandboxTemplate(ctx, name+"-template", crds.SandboxTemplateArgs{
 		Name: meta.CanonicalName, Namespace: nsName, Labels: labels,
 		IdleTTLSecs: spec.IdleTTLSecs, MaxSandboxes: spec.MaxSandboxes,
 		BaseImage: spec.BaseImage, Command: spec.Command, ContainerArgs: spec.ContainerArgs,
 		ServiceAccountName: DefaultSandboxServiceAccount, RuntimeClassName: spec.RuntimeClassName,
-		NodeSelector: spec.NodeSelector, Tolerations: tols,
+		NodeSelector: spec.NodeSelector, Tolerations: convertSandboxTolerations(spec.Tolerations),
 		CPURequest: r.cpuReq, MemoryRequest: r.memReq, CPULimit: r.cpuLim, MemoryLimit: r.memLim,
 	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns, sa, np}))
 	if err != nil {
@@ -271,22 +272,10 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	res.RuntimeClassName = pulumi.String(spec.RuntimeClassName).ToStringOutput()
 	res.ServiceAccountName = pulumi.String(DefaultSandboxServiceAccount).ToStringOutput()
 
-	res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
-	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"canonicalName":      pulumi.String(meta.CanonicalName),
-		"namespace":          pulumi.String(res.Namespace),
-		"templateName":       res.TemplateName,
-		"runtimeClassName":   res.RuntimeClassName,
-		"serviceAccountName": res.ServiceAccountName,
-		"maxSandboxes":       pulumi.Int(res.MaxSandboxes),
-		"idleTtlSecs":        pulumi.Int(res.IdleTTLSecs),
-	}); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return res, finalizeSandboxPoolOutputs(ctx, meta, res)
 }
 
-// LookupSandboxPool resolves a linkable k8s.SandboxPool by alias name from an openbase.LookupEnv ScopeRef.
+// LookupSandboxPool resolves a linkable openbase.SandboxPool (or legacy k8s.SandboxPool) by alias name from an openbase.LookupEnv ScopeRef.
 func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
 	if scope == nil {
 		return nil
@@ -294,23 +283,23 @@ func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
 	alias := []string{name}
 	return &SandboxPoolRef{
 		Name:         name,
-		Namespace:    scope.ManifestAttr("k8s-sandbox-pool", alias, "namespace"),
-		TemplateName: scope.ManifestAttr("k8s-sandbox-pool", alias, "templateName"),
-		IdleTTLSecs:  scope.ManifestAttr("k8s-sandbox-pool", alias, "idleTtlSecs"),
-		MaxSandboxes: scope.ManifestAttr("k8s-sandbox-pool", alias, "maxSandboxes"),
+		Namespace:    scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "namespace"),
+		TemplateName: scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "templateName"),
+		IdleTTLSecs:  scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "idleTtlSecs"),
+		MaxSandboxes: scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "maxSandboxes"),
 	}
 }
 
 // OpenBaseMeta returns minimal metadata for the looked-up SandboxPool handle.
 func (r *SandboxPoolRef) OpenBaseMeta() core.ResourceMeta {
-	return core.ResourceMeta{Name: r.Name, Kind: "k8s-sandbox-pool"}
+	return core.ResourceMeta{Name: r.Name, Kind: "openbase-sandbox-pool"}
 }
 
 // Link returns the SANDBOX_* runtime bindings for the looked-up SandboxPool.
 func (r *SandboxPoolRef) Link() core.LinkDescriptor {
 	return core.LinkDescriptor{
 		Name: r.Name,
-		Kind: "k8s-sandbox-pool",
+		Kind: "openbase-sandbox-pool",
 		Attributes: map[string]pulumi.StringOutput{
 			"namespace": r.Namespace, "templateName": r.TemplateName,
 			"idleTtlSecs": r.IdleTTLSecs, "maxSandboxes": r.MaxSandboxes,
@@ -328,12 +317,30 @@ func (r *SandboxPoolRef) Link() core.LinkDescriptor {
 
 // Private helpers ------------------------------------------------------------
 
+func convertSandboxTolerations(in []Toleration) []crds.Toleration {
+	out := make([]crds.Toleration, len(in))
+	for i, t := range in {
+		out[i] = crds.Toleration(t)
+	}
+	return out
+}
+
+func finalizeSandboxPoolOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *SandboxPool) error {
+	res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
+	return ctx.RegisterResourceOutputs(res, pulumi.Map{
+		"canonicalName":      pulumi.String(meta.CanonicalName),
+		"namespace":          pulumi.String(res.Namespace),
+		"templateName":       res.TemplateName,
+		"runtimeClassName":   res.RuntimeClassName,
+		"serviceAccountName": res.ServiceAccountName,
+		"maxSandboxes":       pulumi.Int(res.MaxSandboxes),
+		"idleTtlSecs":        pulumi.Int(res.IdleTTLSecs),
+	})
+}
+
 func prepareSandboxPoolArgs(args *SandboxPoolArgs) (SandboxPoolArgs, error) {
 	if args == nil {
 		args = &SandboxPoolArgs{}
-	}
-	if args.Cluster == nil {
-		return SandboxPoolArgs{}, ErrClusterRequired
 	}
 	if args.BaseImage == nil {
 		return SandboxPoolArgs{}, ErrImageRequired

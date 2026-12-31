@@ -77,17 +77,18 @@ flowchart LR
 Set `ManagedProject: &gcp.ManagedProjectConfig{}` to provision a new product project, or set `ManagedProject: &gcp.ManagedProjectConfig{ImportProjectID: "difflab-io"}` to adopt an existing GCP project. OpenBase always guards managed `organizations.Project` resources with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)` so stack teardown can never delete a live GCP project.
 
 ```go
-// infra/shared/main.go — adopt existing "difflab-io" GCP project and route shared-cluster pod logs
+// infra/shared/main.go — adopt existing "difflab-io" GCP project, use the shared platform Docker registry, and route cluster pod logs
 gcpProj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
-	Account:        gcp.LookupAccount(plat, "gcp"),
-	ManagedProject: &gcp.ManagedProjectConfig{ImportProjectID: "difflab-io"}, // or &gcp.ManagedProjectConfig{} for a brand-new project
-	Location:       "us-east1",
-	ClusterLogs:    &gcp.ClusterLogsConfig{}, // $0/mo sink + target bucketWriter IAM + host exclusion filter
+	Account:              gcp.LookupAccount(plat, "gcp"),
+	ManagedProject:       &gcp.ManagedProjectConfig{ImportProjectID: "difflab-io"}, // or &gcp.ManagedProjectConfig{} for a brand-new project
+	SkipArtifactRegistry: true, // inherit platform gcp.Account.RepositoryURL (devops-466002) instead of creating a per-product repo
+	ClusterLogs:          &gcp.ClusterLogsConfig{}, // $0/mo sink + target bucketWriter IAM + host exclusion filter
 }, pulumi.Protect(true))
 ```
 
-- **Default APIs:** When `ManagedProject` is set, `gcp.NewProject` enables `storage`, `secretmanager`, `artifactregistry`, `logging`, and `iam` automatically (override via `ManagedProject.Services`).
-- **Adopting manually created resources:** Every non-idempotent GCP resource supports a dedicated `Import*ID` field (`ImportWorkloadIdentityPoolID`, `ImportKeyRingID`, `Billing.ImportExportDatasetID` on `gcp.AccountArgs`; `ManagedProject.ImportProjectID`, `ImportRepositoryID` on `gcp.ProjectArgs`), while API enablements (`projects.Service`) and IAM member bindings are idempotent in GCP.
+- **Shared platform Docker registry:** Configure `ArtifactRegistry: &gcp.ArtifactRegistryConfig{...}` on `gcp.NewAccount` in `infra/platform` to provision or adopt a single protected Docker Artifact Registry in `devops-466002` (where GKE nodes pull images natively with zero cross-project IAM), and set `SkipArtifactRegistry: true` on `gcp.NewProject` so product `infra/shared` stacks inherit `Account.RepositoryURL` instead of creating per-product registries.
+- **Default APIs:** When `ManagedProject` is set, `gcp.NewProject` enables `storage`, `secretmanager`, `artifactregistry` (omitted when `SkipArtifactRegistry` is `true`), `logging`, and `iam` automatically (override via `ManagedProject.Services`).
+- **Adopting manually created resources:** Every non-idempotent GCP resource supports a dedicated `Import*ID` field (`ImportWorkloadIdentityPoolID`, `ImportKeyRingID`, `Billing.ImportExportDatasetID`, `ArtifactRegistry.ImportRepositoryID` on `gcp.AccountArgs`; `ManagedProject.ImportProjectID`, `ImportRepositoryID` on `gcp.ProjectArgs`), while API enablements (`projects.Service`) and IAM member bindings are idempotent in GCP.
 - **Folder placement:** Pass `ManagedProject.FolderID` to place a new project under a GCP folder instead of the inherited `OrgID`.
 - **Zero-cost log routing:** `ClusterLogs: &gcp.ClusterLogsConfig{}` creates a host-project `logging.ProjectSink` filtering `resource.type="k8s_container" AND resource.labels.namespace_name=~"^<project>-"`, grants the sink writer `roles/logging.bucketWriter` on the product project, and installs a matching host `logging.ProjectExclusion` so logs are billed only once in the product project.
 

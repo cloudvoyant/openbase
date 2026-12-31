@@ -44,4 +44,4 @@ flowchart LR
 - [Service](./service.md)
 - [Sandbox Pool](./sandbox-pool.md)
 - [Kubernetes User Guide](../../../user-guide/kubernetes.md)
-- [Kubernetes API Reference](../../../api/k8s.md)
+- [OpenBase Components API Reference](../../../api/openbase.md)

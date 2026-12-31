@@ -29,6 +29,8 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | `GCPProjectNumber` | `string` | No | *Deprecated (`DIFF-453`):* Omit to auto-resolve from `GCPProject` via `organizations.LookupProjectOutput`. |
 | `OrgID` | `string` | No | Numeric GCP organization ID (e.g., `"835144495"`) inherited by managed per-product `gcp.Project` stacks. |
 | `Billing` | `*BillingConfig` | No | Optional GCP Cloud Billing account ID (`AccountID`) and protected BigQuery billing export dataset config (`ExportDatasetID`, `ExportLocation` default `"US"`, `ImportExportDatasetID`). |
+| `Budgets` | `[]BudgetSpec` | No | Optional monthly Google Cloud Billing alert budgets (50%/80%/100% spend thresholds) attached to `Billing.AccountID`. |
+| `ArtifactRegistry` | `*ArtifactRegistryConfig` | No | Optional shared platform-level Docker Artifact Registry (`RepositoryID`, `Location` default `AccountArgs.Location`, `Description`, `ImportRepositoryID`) always guarded with `Protect(true)` and `RetainOnDelete(true)` so GKE nodes in the platform project pull images natively with zero cross-project IAM. |
 | `Location` | `string` | No | Default GCP region (for example `"us-central1"`). |
 | `PoolSuffix` | `string` | No | Optional suffix appended to the Workload Identity Pool ID. |
 | `Links` | `[]core.OIDCProviderSource` | No | External OIDC issuers (such as `vercel.Account` or `core.GitHubActionsOIDC`) registered on the WIF pool. |
@@ -56,6 +58,10 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | `WorkloadIdentityPoolName` | `pulumi.StringOutput` | Full WIF pool resource name. |
 | `OIDCProviderNames` | `map[string]pulumi.StringOutput` | Registered OIDC provider resource names keyed by issuer ID. |
 | `KeyRingID` | `pulumi.StringOutput` | Provisioned KMS KeyRing ID. |
+| `ArtifactRegistry` | `*artifactregistry.Repository` | Optional shared platform Docker Artifact Registry (`Account` only; `nil` when omitted). |
+| `RepositoryID` | `pulumi.StringOutput` | Shared platform Docker Artifact Registry repository ID exported to `openbaseManifest` and `AccountRef`. |
+| `RepositoryURL` | `pulumi.StringOutput` | Shared platform Docker registry URL (`<location>-docker.pkg.dev/<project>/<repo>`) exported to `openbaseManifest` and `AccountRef`. |
+| `RepositoryLocation` | `pulumi.StringOutput` | GCP region hosting the shared platform Docker Artifact Registry exported to `openbaseManifest` and `AccountRef`. |
 | `LoadBalancer` | `*CloudLoadBalancer` | Optional account-level wildcard Load Balancer. |
 
 ---
@@ -80,7 +86,8 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 | `Location` | `string` | No | Artifact Registry region override (defaults to `"us-central1"`). |
 | `BaseDomain` | `string` | No | Base domain override inherited by environment services. |
 | `ImportRepositoryID` | `string` | No | Existing Artifact Registry repository ID to import. |
-| `ManagedProject` | `*ManagedProjectConfig` | No | Opts in to creating or adopting a dedicated `organizations.Project` guarded with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`. Supports `ProjectID`, `DisplayName`, `ImportProjectID`, `OrgID`, `FolderID`, `BillingAccount`, and `Services` (short or full API names; defaults to `storage`, `secretmanager`, `artifactregistry`, `logging`, `iam`). |
+| `SkipArtifactRegistry` | `bool` | No | When `true`, skips creating a per-product Docker Artifact Registry (and omits `artifactregistry.googleapis.com` from default product APIs) and inherits the shared platform `RepositoryID` and `RepositoryURL` from `Account`. |
+| `ManagedProject` | `*ManagedProjectConfig` | No | Opts in to creating or adopting a dedicated `organizations.Project` guarded with `pulumi.Protect(true)` and `pulumi.RetainOnDelete(true)`. Supports `ProjectID`, `DisplayName`, `ImportProjectID`, `OrgID`, `FolderID`, `BillingAccount`, and `Services` (short or full API names; defaults to `storage`, `secretmanager`, `artifactregistry`, `logging`, `iam`, omitting `artifactregistry` when `SkipArtifactRegistry` is `true`). |
 | `ClusterLogs` | `*ClusterLogsConfig` | No | Enables a `$0/mo` host-project Cloud Logging sink filtering `resource.type="k8s_container" AND resource.labels.namespace_name=~"^<project>-"`, target `roles/logging.bucketWriter` IAM, and a matching host `logging.ProjectExclusion` (optional `SourceGCPProject` override defaults to `Account.GCPProject`). Fails with `ErrLogSourceProjectRequired` or `ErrLogTargetProjectRequired` if misconfigured. |
 | `ExtraLabels` | `map[string]string` | No | Extra GCP labels. |
 

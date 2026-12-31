@@ -6,6 +6,7 @@ Records use a [MADR](https://adr.github.io/madr/)-derived format that compares o
 | --- | --- | --- |
 | [0001](0001-kubernetes-primitives-and-gke-cluster/ADR.md) | proposed | High-level stateless Kubernetes primitives (`Cluster`, `public`/`internal`/`private` Knative `Service` with Envoy `SecurityPolicy` & keyless `cert-manager`, `SandboxPool`) and custom-VPC zonal GKE Standard cluster (`gcp.NewGKECluster`) |
 | [0002](0002-unified-component-contracts-branchfrom-links-visibility/ADR.md) | proposed | Unified OpenBase contracts: `core.BranchConfig`, `Links` runtime env/secret bindings, 3-tier `core.Visibility`, cross-project `openbase.LookupEnv`, and `neon.Project` naming (`DIFF-344`) |
+| [0003](0003-post-k8s-openbase-api-ergonomics/ADR.md) | accepted | Post-Kubernetes OpenBase API ergonomics: `libs/components/openbase` (`NewCluster`/`NewService`/`NewSandboxPool`), per-`ctx` memoized `DefaultPlatform`/`DefaultShared` (`organization/openbase/platform`), Helm add-ons, and auto-brokered cross-provider `Links` (`CLO-303`) |
 
 ## References
 

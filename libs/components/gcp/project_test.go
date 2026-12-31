@@ -226,7 +226,9 @@ func TestProjectUnit(t *testing.T) {
 		t.Run("when ClusterLogs is misconfigured without a dedicated target project or source project, then NewProject returns sentinel validation errors", func(t *testing.T) {
 			// Arrange.
 			mocksWithPlat := newGCPMocksWithStackOutputs(platformOutputs)
-			mocksNoPlat := newGCPMocks()
+			mocksNoPlat := newGCPMocksWithStackOutputs(resource.PropertyMap{
+				"empty": resource.NewStringProperty("true"),
+			})
 
 			// Act.
 			errNoTarget := pulumi.RunErr(func(ctx *pulumi.Context) error {
@@ -283,6 +285,67 @@ func TestProjectUnit(t *testing.T) {
 			projRec, ok := mocks.findFirst("gcp:organizations/project:Project")
 			require.True(t, ok)
 			require.Equal(t, "OpenBase", projRec.inputs["name"].StringValue())
+		})
+
+		t.Run("when SkipArtifactRegistry is true, then NewProject skips creating a per-product repository, omits artifactregistry API by default, and inherits the platform repository URL", func(t *testing.T) {
+			// Arrange.
+			sharedRegistryPlatOutputs := resource.PropertyMap{
+				"openbaseManifest": resource.NewObjectProperty(resource.PropertyMap{
+					"resources": resource.NewObjectProperty(resource.PropertyMap{
+						"gcp": resource.NewObjectProperty(resource.PropertyMap{
+							"kind": resource.NewStringProperty("gcp-account"),
+							"attributes": resource.NewObjectProperty(resource.PropertyMap{
+								"gcpProject":         resource.NewStringProperty("devops-466002"),
+								"gcpProjectNumber":   resource.NewStringProperty("486452932134"),
+								"orgId":              resource.NewStringProperty("835144495"),
+								"billingAccount":     resource.NewStringProperty("012DEE-8FDFF0-2C02F1"),
+								"baseDomain":         resource.NewStringProperty("gcp.cloudvoyant.io"),
+								"repositoryId":       resource.NewStringProperty("cloudvoyant-docker-registry"),
+								"repositoryUrl":      resource.NewStringProperty("us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry"),
+								"repositoryLocation": resource.NewStringProperty("us-east1"),
+							}),
+						}),
+					}),
+				}),
+			}
+			mocks := newGCPMocksWithStackOutputs(sharedRegistryPlatOutputs)
+			repoIDCh := make(chan string, 1)
+			repoURLCh := make(chan string, 1)
+			projIDCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				plat, err := openbase.LookupPlatform(ctx)
+				if err != nil {
+					return err
+				}
+				proj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
+					ProjectName:          "difflab-io",
+					Account:              gcp.LookupAccount(plat, "gcp"),
+					ManagedProject:       &gcp.ManagedProjectConfig{ImportProjectID: "difflab-io"},
+					SkipArtifactRegistry: true,
+					ClusterLogs:          &gcp.ClusterLogsConfig{},
+				})
+				if err != nil {
+					return err
+				}
+				require.Nil(t, proj.Repository)
+				proj.RepositoryID.ApplyT(func(v string) string { repoIDCh <- v; return v })
+				proj.RepositoryURL.ApplyT(func(v string) string { repoURLCh <- v; return v })
+				proj.GCPProject.ApplyT(func(v string) string { projIDCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io-shared", "shared", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "cloudvoyant-docker-registry", <-repoIDCh)
+			require.Equal(t, "us-east1-docker.pkg.dev/devops-466002/cloudvoyant-docker-registry", <-repoURLCh)
+			require.Equal(t, "difflab-io", <-projIDCh)
+			mocks.assertCount(t, "gcp:artifactregistry/repository:Repository", 0)
+			mocks.assertCount(t, "gcp:projects/service:Service", 4)
+			_, hasARAPI := mocks.findByName("gcp:projects/service:Service", "gcp-api-artifactregistry")
+			require.False(t, hasARAPI)
+			mocks.assertCount(t, "gcp:logging/projectSink:ProjectSink", 1)
 		})
 	})
 }

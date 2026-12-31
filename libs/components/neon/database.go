@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"reflect"
+	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -137,10 +138,17 @@ func (r *DatabaseRef) Link() core.LinkDescriptor {
 
 // NewDatabase provisions a Neon PostgreSQL branch satisfying core.StatefulResource.
 func NewDatabase(ctx *pulumi.Context, name string, args *DatabaseArgs, opts ...pulumi.ResourceOption) (*Database, error) {
-	if args == nil || (args.Project == nil && args.ProjectID == nil) {
-		return nil, ErrProjectIDRequired
+	if args == nil {
+		args = &DatabaseArgs{}
 	}
 	spec := *args
+	if spec.Project == nil && spec.ProjectID == nil {
+		shared, err := core.DefaultShared(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spec.Project = LookupProject(shared, "")
+	}
 	branchCfg := resolveDBBranchConfig(ctx, &spec)
 	res := &Database{}
 	meta, err := core.InitStateful(ctx, "openbase:neon:Database", "neon-database", res, &res.StatefulMeta, core.StatefulSpec{
@@ -231,7 +239,7 @@ func initDirectNeonRefs(spec *DatabaseArgs) (neonParentRefs, pulumi.StringOutput
 	var defaultBranch pulumi.StringOutput
 	if spec.Project != nil {
 		pv := spec.Project.neonProjectValues()
-		refs.projectID = pv.projectID
+		refs.projectID = requireNonEmptyNeonString(pv.projectID, ErrProjectIDRequired)
 		defaultBranch = pv.defaultBranchID
 	}
 	if spec.ProjectID != nil {
@@ -241,6 +249,21 @@ func initDirectNeonRefs(spec *DatabaseArgs) (neonParentRefs, pulumi.StringOutput
 		defaultBranch = spec.DefaultBranchID.ToStringOutput()
 	}
 	return refs, defaultBranch
+}
+
+func requireNonEmptyNeonString(out pulumi.StringOutput, sentinel error) pulumi.StringOutput {
+	if !isSet(out) {
+		return pulumi.String("").ToStringOutput().ApplyT(func(string) (string, error) {
+			return "", sentinel
+		}).(pulumi.StringOutput)
+	}
+	return out.ApplyT(func(v string) (string, error) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return "", sentinel
+		}
+		return trimmed, nil
+	}).(pulumi.StringOutput)
 }
 
 func resolveParentBranch(

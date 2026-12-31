@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	openbase "github.com/cloudvoyant/openbase/libs/components"
@@ -81,16 +82,22 @@ func TestVercelWebApp(t *testing.T) {
 			assertVercelEq(t, "stage alias URL from LookupProject", <-urlCh, "https://openbase-storefront-stage-cloudvoyant.vercel.app")
 		})
 
-		t.Run("when Project and VercelProjectID are both omitted, then NewWebApp returns ErrProjectSourceRequired", func(t *testing.T) {
+		t.Run("when Project and VercelProjectID are both omitted, then NewWebApp resolves DefaultShared automatically and fails with ErrProjectSourceRequired when shared has no vercel project", func(t *testing.T) {
 			// Arrange / Act.
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			errAuto := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, e := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{})
 				return e
 			}, pulumi.WithMocks("storefront", "dev", newVercelMocks()))
 
+			errMissing := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, e := vercel.NewWebApp(ctx, "web", &vercel.WebAppArgs{})
+				return e
+			}, pulumi.WithMocks("storefront", "dev", &emptyStackRefVercelMocks{}))
+
 			// Assert.
-			if !errors.Is(err, vercel.ErrProjectSourceRequired) {
-				t.Fatalf("expected ErrProjectSourceRequired, got %v", err)
+			requireVercelNoErr(t, errAuto)
+			if !errors.Is(errMissing, vercel.ErrProjectSourceRequired) {
+				t.Fatalf("expected ErrProjectSourceRequired, got %v", errMissing)
 			}
 		})
 
@@ -286,9 +293,9 @@ func TestVercelWebApp(t *testing.T) {
 				return err
 			}, pulumi.WithMocks("storefront", "dev", mocks))
 
-			// Assert (OB_ENVIRONMENT + STORAGE_BUCKET + STORAGE_BUCKET_URL).
+			// Assert (OB_ENVIRONMENT + STORAGE_BUCKET + STORAGE_BUCKET_URL + GCP_PROJECT_ID).
 			requireVercelNoErr(t, err)
-			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 3)
+			mocks.assertCount(t, "vercel:index/projectEnvironmentVariable:ProjectEnvironmentVariable", 4)
 		})
 	})
 }
@@ -321,4 +328,18 @@ func assertStagedVercelJSON(t *testing.T, srcDir, stagedPath, origCfg string) {
 	rawOrig, err := os.ReadFile(filepath.Join(srcDir, "vercel.json"))
 	requireVercelNoErr(t, err)
 	assertVercelEq(t, "source vercel.json unchanged", string(rawOrig), origCfg)
+}
+
+type emptyStackRefVercelMocks struct{}
+
+func (*emptyStackRefVercelMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	outs := a.Inputs.Copy()
+	if a.TypeToken == "pulumi:pulumi:StackReference" {
+		outs["outputs"] = resource.NewObjectProperty(resource.PropertyMap{})
+	}
+	return a.Name + "_id", outs, nil
+}
+
+func (*emptyStackRefVercelMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	return a.Args, nil
 }

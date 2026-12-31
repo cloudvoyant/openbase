@@ -92,8 +92,8 @@ premiseAPI := gcp.LookupCloudRunService(premiseEnv, "premise-api")
 | Program | Stack(s) | Lookup Helpers | Default Parent Stack | Default `Database` `BranchConfig` | Default Storage `BranchConfig` |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `infra/platform/main.go` | `platform` | None | None | None | None |
-| `infra/shared/main.go` | `shared` | `openbase.LookupPlatform` + `<pkg>.LookupAccount` | `<org>/platform/platform` | `""` | `""` |
-| `infra/env/main.go` | `dev`, `stage`, `prod`, `preview-<slug>` | `openbase.LookupShared` + `<pkg>.LookupProject` + `openbase.LookupEnv` | `<org>/<project>-shared/shared` (and `<org>/<other-project>/{prod\|stage\|dev}`) | `"prod"` on `stage`, `"dev"` on `preview-*`, `""` on `dev`/`prod` | `"dev"` on `preview-*`, `""` on `dev`/`stage`/`prod` |
+| `infra/shared/main.go` | `shared` | Implicit `DefaultPlatform(ctx)` (or explicit `openbase.LookupPlatform` + `<pkg>.LookupAccount`) | `<org>/openbase/platform` | `""` | `""` |
+| `infra/env/main.go` | `dev`, `stage`, `prod`, `preview-<slug>` | Implicit `DefaultShared(ctx)` / `DefaultPlatform(ctx)` (or explicit `openbase.LookupShared` + `openbase.LookupEnv`) | `<org>/<project>-shared/shared` (and `<org>/<other-project>/{prod\|stage\|dev}`) | `"prod"` on `stage`, `"dev"` on `preview-*`, `""` on `dev`/`prod` | `"dev"` on `preview-*`, `""` on `dev`/`stage`/`prod` |
 
 ## Implementation
 

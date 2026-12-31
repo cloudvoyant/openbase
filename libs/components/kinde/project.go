@@ -2,6 +2,7 @@ package kinde
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
@@ -100,24 +101,32 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	if args == nil {
 		args = &ProjectArgs{}
 	}
-	if err := validateKindeProject(args); err != nil {
+	spec := *args
+	if spec.Account == nil && (!hasEnvCreds(spec.NonProd) || !hasEnvCreds(spec.Prod)) {
+		plat, err := core.DefaultPlatform(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spec.Account = LookupAccount(plat, "")
+	}
+	if err := validateKindeProject(&spec); err != nil {
 		return nil, err
 	}
 	name = defaultKindeStr(name, "kinde")
 	res := &Project{}
 	meta, err := core.InitStateless(ctx, "openbase:kinde:Project", "kinde-project", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
-		Project:     args.ProjectName,
-		Repo:        args.Repo,
+		Project:     spec.ProjectName,
+		Repo:        spec.Repo,
 		Environment: string(core.EnvShared),
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	res.vercelProjectName = defaultVercelProjectForKinde(meta.Project, args)
-	res.vercelTeamSlug = args.VercelTeamSlug
-	res.baseDomain = core.NormalizeDomain(args.BaseDomain)
-	if err := provisionTwoEnvApps(ctx, name, meta, args, res); err != nil {
+	res.vercelProjectName = defaultVercelProjectForKinde(meta.Project, &spec)
+	res.vercelTeamSlug = spec.VercelTeamSlug
+	res.baseDomain = core.NormalizeDomain(spec.BaseDomain)
+	if err := provisionTwoEnvApps(ctx, name, meta, &spec, res); err != nil {
 		return nil, err
 	}
 	res.PublishLink(ctx, buildKindeProjectLink(meta, res))
@@ -287,27 +296,44 @@ func createAccountRefProviders(
 ) (*kindeprov.Provider, *kindeprov.Provider, error) {
 	npEnv := ref.Environment(nonProdKey)
 	pEnv := ref.Environment(prodKey)
+	npIssuer := requireKindeNonEmpty(npEnv.IssuerURL, ErrEnvironmentCredentialsRequired)
+	npClientID := requireKindeNonEmpty(npEnv.M2MClientID, ErrEnvironmentCredentialsRequired)
+	npClientSecret := pulumi.ToSecret(requireKindeNonEmpty(npEnv.M2MClientSecret, ErrEnvironmentCredentialsRequired)).(pulumi.StringOutput)
+	pIssuer := requireKindeNonEmpty(pEnv.IssuerURL, ErrEnvironmentCredentialsRequired)
+	pClientID := requireKindeNonEmpty(pEnv.M2MClientID, ErrEnvironmentCredentialsRequired)
+	pClientSecret := pulumi.ToSecret(requireKindeNonEmpty(pEnv.M2MClientSecret, ErrEnvironmentCredentialsRequired)).(pulumi.StringOutput)
+
 	nonProdProv, err := kindeprov.NewProvider(ctx, name+"-nonprod-prov", &kindeprov.ProviderArgs{
-		Domain:       npEnv.IssuerURL,
-		Audience:     pulumi.Sprintf("%s/api", npEnv.IssuerURL),
-		ClientId:     npEnv.M2MClientID,
-		ClientSecret: pulumi.ToSecret(npEnv.M2MClientSecret).(pulumi.StringOutput),
+		Domain:       npIssuer,
+		Audience:     pulumi.Sprintf("%s/api", npIssuer),
+		ClientId:     npClientID,
+		ClientSecret: npClientSecret,
 	}, pulumi.Parent(res))
 	if err != nil {
 		return nil, nil, err
 	}
 	prodProv, err := kindeprov.NewProvider(ctx, name+"-prod-prov", &kindeprov.ProviderArgs{
-		Domain:       pEnv.IssuerURL,
-		Audience:     pulumi.Sprintf("%s/api", pEnv.IssuerURL),
-		ClientId:     pEnv.M2MClientID,
-		ClientSecret: pulumi.ToSecret(pEnv.M2MClientSecret).(pulumi.StringOutput),
+		Domain:       pIssuer,
+		Audience:     pulumi.Sprintf("%s/api", pIssuer),
+		ClientId:     pClientID,
+		ClientSecret: pClientSecret,
 	}, pulumi.Parent(res))
 	if err != nil {
 		return nil, nil, err
 	}
-	res.NonProdIssuerURL = npEnv.IssuerURL
-	res.ProdIssuerURL = pEnv.IssuerURL
+	res.NonProdIssuerURL = npIssuer
+	res.ProdIssuerURL = pIssuer
 	return nonProdProv, prodProv, nil
+}
+
+func requireKindeNonEmpty(out pulumi.StringOutput, sentinel error) pulumi.StringOutput {
+	return out.ApplyT(func(v string) (string, error) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return "", sentinel
+		}
+		return trimmed, nil
+	}).(pulumi.StringOutput)
 }
 
 func createNonProdApplication(

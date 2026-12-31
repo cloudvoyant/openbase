@@ -1,4 +1,4 @@
-// Package crds provides typed Pulumi Go wrappers for Kubernetes CRDs used by libs/components/k8s.
+// Package crds provides typed Pulumi Go wrappers for Kubernetes CRDs used by libs/components/openbase.
 package crds
 
 import (

@@ -66,18 +66,24 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	if args == nil {
 		args = &ProjectArgs{}
 	}
+	spec := *args
+	if spec.Account == nil && spec.OrgID == "" {
+		if plat, err := core.DefaultPlatform(ctx); err == nil && plat != nil {
+			spec.Account = LookupAccount(plat, "")
+		}
+	}
 	name = defaultIdentifier(name, "neon")
 	res := &Project{}
 	meta, err := core.InitStateful(ctx, "openbase:neon:Project", "neon-project", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
-		Project:     args.ProjectName,
-		Repo:        args.Repo,
+		Project:     spec.ProjectName,
+		Repo:        spec.Repo,
 		Environment: string(core.EnvShared),
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	proj, err := createNeonProject(ctx, name, meta, args, res)
+	proj, err := createNeonProject(ctx, name, meta, &spec, res)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +92,7 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	res.NeonProjectName = proj.Name
 	res.DefaultBranchID = proj.Branch.Id().Elem()
 	res.RegionID = proj.RegionId
-	populateProjectAPISettings(args, res)
+	populateProjectAPISettings(&spec, res)
 	res.PublishLink(ctx, core.LinkDescriptor{
 		Name: meta.Name,
 		Kind: meta.Kind,

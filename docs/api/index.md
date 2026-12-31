@@ -9,12 +9,12 @@ Complete Go API reference for OpenBase (`github.com/cloudvoyant/openbase/libs/co
 
 ## Packages
 
-- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Cross-stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`), resource interfaces (`ServiceResource`), 4-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
-- [GCP (`libs/components/gcp`)](./gcp.md) — `Account`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
+- [OpenBase Components (`libs/components/openbase`)](./openbase.md) — `ManagedCluster`, `Kubeconfig`, `Service`, `SandboxPool`, `AuthConfig`, `GatewayConfig`, `ResourceLimits`, `ScaleConfig`, `Toleration`, and memoized stack lookups (`LookupPlatform`, `LookupShared`, `LookupEnv`).
+- [Core & Root (`libs/components`, `libs/components/core`)](#root-package-libscomponents) — Memoized cross-stack lookups (`DefaultPlatform`, `DefaultShared`, `LookupPlatform`, `LookupShared`, `LookupEnv`), `ClusterTarget`, resource interfaces (`ServiceResource`), 4-tier `Visibility`, `BranchConfig`, and `LinkBindings`.
+- [GCP (`libs/components/gcp`)](./gcp.md) — `Account` (with `Budgets`), `GKECluster`, `Project`, `CloudLoadBalancer`, `CloudRunService`, `Bucket`, `FederatedIdentity`, `WIFBroker`.
 - [Vercel (`libs/components/vercel`)](./vercel.md) — `Account`, `Project`, `WebApp`, `CDNConfig`, `BlobStore`.
 - [Neon (`libs/components/neon`)](./neon.md) — `Account`, `Project`, `Database`.
 - [Kinde (`libs/components/kinde`)](./kinde.md) — `Account`, `Project`, `OidcApp`, `EnvironmentCredentials`.
-- [Kubernetes (`libs/components/k8s`)](./k8s.md) — `Cluster`, `LookupCluster`, `Service`, `LookupService`, `SandboxPool`, `LookupSandboxPool`, `AuthConfig`, `GatewayConfig`, `ResourceLimits`, `ScaleConfig`, `Toleration`.
 - [Synthetic (`libs/components/synthetic`)](./synthetic.md) — Deterministic offline `Service` and `Storage` test doubles.
 
 ---
@@ -31,7 +31,7 @@ import openbase "github.com/cloudvoyant/openbase/libs/components"
 func LookupPlatform(ctx *pulumi.Context, stackRef ...string) (*core.ScopeRef, error)
 ```
 
-Creates a Pulumi `StackReference` to an organization platform stack. Defaults to `<org>/platform/platform` (`ctx.Organization()` or `"organization"`). Pass an optional `stackRef` to override.
+Creates (or returns the per-`*pulumi.Context` memoized) Pulumi `StackReference` to an organization platform stack. Defaults to `<org>/openbase/platform` (`ctx.Organization()` or `"organization"`), overridable via `openbase:platformStack`, `OPENBASE_PLATFORM_STACK`, or an explicit `stackRef` argument.
 
 ### `LookupShared`
 
@@ -94,7 +94,7 @@ const (
 func ParseVisibility(raw Visibility) (Visibility, error)
 ```
 
-Validates the 4-tier compute exposure contract across `k8s.Service`, `gcp.CloudRunService`, `vercel.WebApp`, and `synthetic.Service` (empty defaults to `VisibilityPublic`; invalid values return `ErrInvalidVisibility`).
+Validates the 4-tier compute exposure contract across `openbase.Service`, `gcp.CloudRunService`, `vercel.WebApp`, and `synthetic.Service` (empty defaults to `VisibilityPublic`; invalid values return `ErrInvalidVisibility`).
 
 ### `LinkBindings` & `ResolveLinks`
 

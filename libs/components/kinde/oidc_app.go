@@ -114,22 +114,30 @@ func (r *OidcAppRef) Link() core.LinkDescriptor {
 
 // NewOidcApp registers a per-environment Kinde OidcApp component satisfying core.StatelessResource.
 func NewOidcApp(ctx *pulumi.Context, name string, args *OidcAppArgs, opts ...pulumi.ResourceOption) (*OidcApp, error) {
-	if args == nil || !hasOidcSource(args) {
-		return nil, ErrOidcSourceRequired
+	if args == nil {
+		args = &OidcAppArgs{}
+	}
+	spec := *args
+	if !hasOidcSource(&spec) {
+		shared, err := core.DefaultShared(ctx)
+		if err != nil {
+			return nil, err
+		}
+		spec.Project = LookupProject(shared, "")
 	}
 	res := &OidcApp{}
 	meta, err := core.InitStateless(ctx, "openbase:kinde:OidcApp", "kinde-oidc-app", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
-		Project:     args.ProjectName,
-		Repo:        args.Repo,
-		Environment: args.Environment,
-		Kind:        args.Kind,
-		Links:       args.Links,
+		Project:     spec.ProjectName,
+		Repo:        spec.Repo,
+		Environment: spec.Environment,
+		Kind:        spec.Kind,
+		Links:       spec.Links,
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	populateOidcOutputs(meta, args, res)
+	populateOidcOutputs(meta, &spec, res)
 	res.PublishLink(ctx, buildOidcLink(meta, res))
 	return res, registerOidcOutputs(ctx, meta, res)
 }
@@ -177,9 +185,13 @@ func resolveEnvCredOutputs(
 	}
 	pv := spec.Project.kindeProjectValues()
 	if useProd {
-		return pv.prodIssuerURL, pv.prodClientID, pv.prodClientSecret
+		return requireKindeNonEmpty(pv.prodIssuerURL, ErrOidcSourceRequired),
+			requireKindeNonEmpty(pv.prodClientID, ErrOidcSourceRequired),
+			pv.prodClientSecret
 	}
-	return pv.nonProdIssuerURL, pv.nonProdClientID, pv.nonProdClientSecret
+	return requireKindeNonEmpty(pv.nonProdIssuerURL, ErrOidcSourceRequired),
+		requireKindeNonEmpty(pv.nonProdClientID, ErrOidcSourceRequired),
+		pv.nonProdClientSecret
 }
 
 func resolveSiteURL(meta core.ResourceMeta, spec *OidcAppArgs) pulumi.StringOutput {

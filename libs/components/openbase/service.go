@@ -1,4 +1,4 @@
-package k8s
+package openbase
 
 import (
 	"cmp"
@@ -15,7 +15,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
-	"github.com/cloudvoyant/openbase/libs/components/k8s/internal/crds"
+	"github.com/cloudvoyant/openbase/libs/components/openbase/internal/crds"
 	"github.com/cloudvoyant/openbase/libs/goutils"
 	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
@@ -32,7 +32,7 @@ const (
 	VisibilityPublic = core.VisibilityPublic
 	// VisibilityAuthenticated exposes the service at a public URL on PublicGateway behind required service-level Auth (fails closed if Auth is omitted).
 	VisibilityAuthenticated = core.VisibilityAuthenticated
-	// VisibilityInternal exposes the service strictly behind an Envoy Gateway SecurityPolicy (inherits Cluster.InternalAuth; fails closed if unconfigured).
+	// VisibilityInternal exposes the service strictly behind an Envoy Gateway SecurityPolicy (inherits ManagedCluster.InternalAuth; fails closed if unconfigured).
 	VisibilityInternal = core.VisibilityInternal
 	// VisibilityPrivate keeps the service strictly cluster-local with zero HTTPRoute or external Gateway exposure.
 	VisibilityPrivate = core.VisibilityPrivate
@@ -45,18 +45,18 @@ const (
 
 var (
 	// ErrImageRequired reports a missing container image on ServiceArgs or SandboxPoolArgs.
-	ErrImageRequired = errors.New("k8s: container image is required")
+	ErrImageRequired = errors.New("openbase: container image is required")
 	// ErrInvalidProtocol reports an unsupported protocol on ServiceArgs (expected "http" or "h2c").
-	ErrInvalidProtocol = errors.New("k8s: invalid protocol (expected http or h2c)")
+	ErrInvalidProtocol = errors.New("openbase: invalid protocol (expected http or h2c)")
 	// ErrAuthRequired reports VisibilityAuthenticated without an explicit ServiceArgs.Auth provider configured.
-	ErrAuthRequired = errors.New("k8s: authenticated visibility requires ServiceArgs.Auth")
-	// ErrInternalAuthRequired reports VisibilityInternal without Auth or Cluster.InternalAuth configured.
-	ErrInternalAuthRequired = errors.New("k8s: internal visibility requires Auth or Cluster.InternalAuth")
+	ErrAuthRequired = errors.New("openbase: authenticated visibility requires ServiceArgs.Auth")
+	// ErrInternalAuthRequired reports VisibilityInternal without Auth or ManagedCluster.InternalAuth configured.
+	ErrInternalAuthRequired = errors.New("openbase: internal visibility requires Auth or ManagedCluster.InternalAuth")
 	// ErrCrossClusterPrivateLink reports linking a VisibilityPrivate service from a consumer running on a different cluster.
-	ErrCrossClusterPrivateLink = errors.New("k8s: cannot link private service across different clusters")
+	ErrCrossClusterPrivateLink = errors.New("openbase: cannot link private service across different clusters")
 )
 
-// ScaleConfig groups optional replica scaling and request timeout settings for a k8s.Service.
+// ScaleConfig groups optional replica scaling and request timeout settings for an openbase.Service.
 type ScaleConfig struct {
 	// Min sets the minimum replica floor (defaults to 1 on dev/stage/prod and 0 on preview-*).
 	Min *int
@@ -68,17 +68,19 @@ type ScaleConfig struct {
 	TimeoutSecs int
 }
 
-// ServiceArgs configures a unified Kubernetes application Service (Knative ksvc by default, or plain Deployment fallback).
+// ServiceArgs configures a unified OpenBase application Service (Knative ksvc by default, or plain Deployment fallback) with automatic cluster placement and auto-brokered Links.
 type ServiceArgs struct {
-	// Cluster supplies the target *k8s.Cluster or *k8s.ClusterRef from k8s.LookupCluster.
-	Cluster ClusterInput
+	// Cluster optionally overrides the target *openbase.ManagedCluster or *openbase.ManagedClusterRef directly (highest placement precedence).
+	Cluster ManagedClusterInput
+	// ClusterName optionally selects a named cluster from DefaultPlatform(ctx) without calling LookupManagedCluster manually.
+	ClusterName string
 	// ProjectName overrides ctx.Project() in canonical naming, namespace naming, and OpenBase labels.
 	ProjectName string
 	// Repo records the source repository slug in canonical OpenBase labels.
 	Repo string
 	// Environment overrides ctx.Stack() when resolving the deployment tier (dev, stage, prod, preview-*).
 	Environment string
-	// Kind overrides the default "k8s-service" kind stored in openbaseManifest.
+	// Kind overrides the default "openbase-service" kind stored in openbaseManifest.
 	Kind string
 	// Image sets the OCI container image reference deployed by the service.
 	Image pulumi.StringInput
@@ -92,7 +94,7 @@ type ServiceArgs struct {
 	Protocol string
 	// Visibility selects 4-tier exposure: VisibilityPublic (default), VisibilityAuthenticated, VisibilityInternal, or VisibilityPrivate.
 	Visibility core.Visibility
-	// Auth configures Envoy Gateway SecurityPolicy authentication (required for VisibilityAuthenticated; optionally overrides Cluster.InternalAuth on VisibilityInternal and preview-*).
+	// Auth configures Envoy Gateway SecurityPolicy authentication (required for VisibilityAuthenticated; optionally overrides ManagedCluster.InternalAuth on VisibilityInternal and preview-*).
 	Auth *AuthConfig
 	// ProtectPreviews controls automatic Envoy Gateway protection on preview-* public services (defaults to true).
 	ProtectPreviews *bool
@@ -102,7 +104,7 @@ type ServiceArgs struct {
 	ExtraHostnames []string
 	// Scale optionally overrides replica bounds, idle scale-to-zero window, and request timeout.
 	Scale *ScaleConfig
-	// Resources optionally overrides container CPU/memory requests and limits (defaults to Cluster policy).
+	// Resources optionally overrides container CPU/memory requests and limits (defaults to cluster policy).
 	Resources *ResourceLimits
 	// TerminationGracePeriodSecs sets the pod termination grace period for graceful drain (defaults to 30 on Deployment).
 	TerminationGracePeriodSecs int
@@ -116,9 +118,9 @@ type ServiceArgs struct {
 	ServiceAccount pulumi.StringInput
 	// ServiceAccountAnnotations optionally attaches cloud-agnostic annotations (for example Workload Identity or IRSA) to a dedicated ServiceAccount.
 	ServiceAccountAnnotations map[string]pulumi.StringInput
-	// IdentityFederations lists optional cross-cloud workload identity federation adapters translating the Kubernetes ServiceAccount into target-cloud IAM principals.
+	// IdentityFederations optionally overrides automatic keyless workload identity brokers resolved from the target cluster.
 	IdentityFederations []core.IdentityBroker
-	// Links lists upstream OpenBase resources (neon.Database, gcp.Bucket, kinde.OidcApp, k8s.SandboxPool, peer k8s.Service/ServiceRef).
+	// Links lists upstream OpenBase resources (neon.Database, gcp.Bucket, kinde.OidcApp, openbase.SandboxPool, peer openbase.Service/ServiceRef).
 	Links []core.Resource
 	// Env sets plain runtime environment variables (overrides defaults from Links).
 	Env map[string]pulumi.StringInput
@@ -128,12 +130,12 @@ type ServiceArgs struct {
 	ExtraLabels map[string]string
 }
 
-// Service is the provisioned Kubernetes Service handle satisfying core.ServiceResource.
+// Service is the provisioned OpenBase application Service handle satisfying core.ServiceResource.
 type Service struct {
 	pulumi.ResourceState
 	core.StatelessMeta
 
-	// Provider is the Pulumi Kubernetes provider escape hatch targeting the owning cluster.
+	// Provider is the Pulumi Kubernetes provider targeting the owning cluster.
 	Provider *kubernetes.Provider
 	// Namespace is the auto-provisioned stack-root Kubernetes Namespace name ("<project>-<env>").
 	Namespace string
@@ -184,7 +186,7 @@ type Service struct {
 	visibility core.Visibility
 }
 
-// ServiceRef represents a k8s.Service resolved from another stack via openbase.LookupEnv and k8s.LookupService.
+// ServiceRef represents a linkable openbase.Service (or legacy k8s.Service) resolved from another stack via openbase.LookupEnv.
 type ServiceRef struct {
 	pulumi.ResourceState
 
@@ -206,15 +208,20 @@ type ServiceRef struct {
 	remote *core.RemoteResource
 }
 
-// NewService provisions a Kubernetes application Service satisfying core.ServiceResource.
+// NewService provisions an OpenBase application Service with automatic 3-step cluster placement and auto-brokered Links.
 func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pulumi.ResourceOption) (*Service, error) {
 	spec, err := prepareServiceArgs(args)
 	if err != nil {
 		return nil, err
 	}
-	clusterData := spec.Cluster.k8sClusterValues()
+	clusterData, err := resolveTargetCluster(ctx, spec.Cluster, spec.ClusterName)
+	if err != nil {
+		return nil, err
+	}
+	spec.IdentityFederations = resolveServiceBrokers(ctx, spec, clusterData.broker)
+
 	res := &Service{visibility: spec.Visibility, ClusterID: clusterData.clusterID}
-	meta, err := core.InitStateless(ctx, "openbase:k8s:Service", "k8s-service", res, &res.StatelessMeta, core.StatelessSpec{
+	meta, err := core.InitStateless(ctx, "openbase:openbase:Service", "openbase-service", res, &res.StatelessMeta, core.StatelessSpec{
 		Name: name, Project: spec.ProjectName, Repo: spec.Repo,
 		Environment: spec.Environment, Kind: spec.Kind, Links: spec.Links,
 	}, opts...)
@@ -290,28 +297,15 @@ func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pul
 	}
 
 	// 5. Publish cross-stack Links and register Pulumi outputs.
-	res.PublishLink(ctx, buildServiceLink(meta, res))
-	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"canonicalName": pulumi.String(meta.CanonicalName),
-		"namespace":     pulumi.String(res.Namespace),
-		"clusterId":     res.ClusterID,
-		"visibility":    pulumi.String(string(res.visibility)),
-		"url":           res.URL,
-		"externalUrl":   res.ExternalURL,
-		"internalUrl":   res.InternalURL,
-		"hostname":      res.Hostname,
-	}); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return res, finalizeServiceOutputs(ctx, meta, res)
 }
 
-// LookupService resolves a k8s.Service exported in another project's environment stack (via openbase.LookupEnv).
+// LookupService resolves a linkable openbase.Service (or legacy k8s.Service) exported in another project's environment stack (via openbase.LookupEnv).
 func LookupService(envScope *core.ScopeRef, name string) *ServiceRef {
 	if envScope == nil || strings.TrimSpace(name) == "" {
 		return nil
 	}
-	remote := envScope.Resource(name, core.WithRemoteKind("k8s-service"))
+	remote := envScope.Resource(name, core.WithRemoteKind("openbase-service"))
 	return &ServiceRef{
 		Name: name, URL: remote.Attr("url"), ExternalURL: remote.Attr("externalUrl"),
 		InternalURL: remote.Attr("internalUrl"), Visibility: remote.Attr("visibility"),
@@ -326,7 +320,7 @@ func (s *Service) ServiceURL() pulumi.StringOutput { return s.URL }
 // ServiceVisibility returns the normalized Visibility mode.
 func (s *Service) ServiceVisibility() core.Visibility { return s.visibility }
 
-// OpenBaseMeta returns synthetic metadata for the looked-up peer Kubernetes service.
+// OpenBaseMeta returns synthetic metadata for the looked-up peer service.
 func (r *ServiceRef) OpenBaseMeta() core.ResourceMeta {
 	if r == nil {
 		return core.ResourceMeta{}
@@ -334,7 +328,7 @@ func (r *ServiceRef) OpenBaseMeta() core.ResourceMeta {
 	if r.remote != nil {
 		return r.remote.OpenBaseMeta()
 	}
-	return core.ResourceMeta{Name: r.Name, Kind: "k8s-service"}
+	return core.ResourceMeta{Name: r.Name, Kind: "openbase-service"}
 }
 
 // Link returns a cluster-aware LinkDescriptor that injects InternalURL on matching clusterId, ExternalURL across clusters, and rejects cross-cluster private links.
@@ -344,7 +338,7 @@ func (r *ServiceRef) Link() core.LinkDescriptor {
 	}
 	return core.LinkDescriptor{
 		Name: r.Name,
-		Kind: "k8s-service",
+		Kind: "openbase-service",
 		Attributes: map[string]pulumi.StringOutput{
 			"url": r.URL, "externalUrl": r.ExternalURL, "internalUrl": r.InternalURL,
 			"visibility": r.Visibility, "clusterId": r.ClusterID, "namespace": r.Namespace,
@@ -357,11 +351,63 @@ func (r *ServiceRef) Link() core.LinkDescriptor {
 
 // Private helpers ------------------------------------------------------------
 
+func resolveTargetCluster(ctx *pulumi.Context, explicit ManagedClusterInput, clusterName string) (managedClusterData, error) {
+	// 1. Explicit Cluster handle on ServiceArgs/SandboxPoolArgs.
+	if explicit != nil {
+		return explicit.openbaseClusterValues(), nil
+	}
+
+	plat, err := core.DefaultPlatform(ctx)
+	if err != nil {
+		return managedClusterData{}, err
+	}
+
+	// 2. Explicit ClusterName override on ServiceArgs/SandboxPoolArgs.
+	if trimmed := strings.TrimSpace(clusterName); trimmed != "" {
+		return LookupManagedCluster(plat, trimmed).openbaseClusterValues(), nil
+	}
+
+	// 3. Platform default (sole cluster or unique Default: true; fails fast on ambiguity or multiple defaults).
+	return LookupManagedCluster(plat).openbaseClusterValues(), nil
+}
+
+func resolveServiceBrokers(ctx *pulumi.Context, spec ServiceArgs, clusterBroker core.IdentityBroker) []core.IdentityBroker {
+	if len(spec.IdentityFederations) > 0 || len(spec.Links) == 0 {
+		return spec.IdentityFederations
+	}
+	return collectClusterBrokers(ctx, clusterBroker)
+}
+
+func finalizeServiceOutputs(ctx *pulumi.Context, meta core.ResourceMeta, res *Service) error {
+	res.PublishLink(ctx, buildServiceLink(meta, res))
+	return ctx.RegisterResourceOutputs(res, pulumi.Map{
+		"canonicalName": pulumi.String(meta.CanonicalName),
+		"namespace":     pulumi.String(res.Namespace),
+		"clusterId":     res.ClusterID,
+		"visibility":    pulumi.String(string(res.visibility)),
+		"url":           res.URL,
+		"externalUrl":   res.ExternalURL,
+		"internalUrl":   res.InternalURL,
+		"hostname":      res.Hostname,
+	})
+}
+
+func collectClusterBrokers(ctx *pulumi.Context, clusterBroker core.IdentityBroker) []core.IdentityBroker {
+	var out []core.IdentityBroker
+	if clusterBroker != nil {
+		out = append(out, clusterBroker)
+	}
+	if plat, err := core.DefaultPlatform(ctx); err == nil && plat != nil {
+		out = append(out, core.AutoPlatformBrokers(ctx, plat, "k8s")...)
+	}
+	return out
+}
+
 func prepareServiceRuntime(
 	ctx *pulumi.Context,
 	meta core.ResourceMeta,
 	spec ServiceArgs,
-	clusterData *k8sClusterData,
+	clusterData *managedClusterData,
 ) (resolvedGatewayAuth, *kubernetes.Provider, *stackNamespaceState, error) {
 	if err := checkClusterProjectAllowed(meta.Project, *clusterData); err != nil {
 		return resolvedGatewayAuth{}, nil, nil, err
@@ -415,7 +461,7 @@ func createDeploymentWorkload(
 	ctx *pulumi.Context,
 	name string,
 	spec ServiceArgs,
-	clusterData k8sClusterData,
+	clusterData managedClusterData,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
 	labels pulumi.StringMap,
@@ -475,7 +521,7 @@ func createGatewayRouting(
 	ctx *pulumi.Context,
 	name string,
 	spec ServiceArgs,
-	clusterData k8sClusterData,
+	clusterData managedClusterData,
 	authCfg resolvedGatewayAuth,
 	prov *kubernetes.Provider,
 	nsState *stackNamespaceState,
@@ -596,9 +642,6 @@ func prepareServiceArgs(args *ServiceArgs) (ServiceArgs, error) {
 	if args != nil {
 		spec = *args
 	}
-	if spec.Cluster == nil {
-		return ServiceArgs{}, ErrClusterRequired
-	}
 	if spec.Image == nil {
 		return ServiceArgs{}, ErrImageRequired
 	}
@@ -648,7 +691,7 @@ func resolveMinScale(meta core.ResourceMeta, spec ServiceArgs) int {
 func resolveServiceLinks(
 	ctx *pulumi.Context,
 	meta core.ResourceMeta,
-	clusterData k8sClusterData,
+	clusterData managedClusterData,
 	nsName string,
 	saName pulumi.StringOutput,
 	spec ServiceArgs,
@@ -670,7 +713,7 @@ func resolveServiceLinks(
 	return plainEnv, secretEnv, nil
 }
 
-func resolveServiceGatewayAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) (resolvedGatewayAuth, error) {
+func resolveServiceGatewayAuth(meta core.ResourceMeta, spec ServiceArgs, clusterData managedClusterData) (resolvedGatewayAuth, error) {
 	hasExplicit := authConfigHasProvider(spec.Auth)
 	if spec.Visibility == VisibilityAuthenticated {
 		if !hasExplicit {
@@ -717,7 +760,7 @@ func buildExplicitGatewayAuth(cfg *AuthConfig) resolvedGatewayAuth {
 	return out
 }
 
-func mergeClusterGatewayAuth(spec ServiceArgs, clusterData k8sClusterData, hasExplicit bool) resolvedGatewayAuth {
+func mergeClusterGatewayAuth(spec ServiceArgs, clusterData managedClusterData, hasExplicit bool) resolvedGatewayAuth {
 	out := resolvedGatewayAuth{
 		active: true, isRemoteCluster: !clusterData.hasInternalAuthKnown,
 		bypassHeader: pulumix.OrDefaultString(clusterData.bypassHeader, DefaultBypassHeaderName),
@@ -816,7 +859,7 @@ func mergeCSVOutputs(base pulumi.StringOutput, extra []string) pulumi.StringOutp
 	}).(pulumi.StringOutput)
 }
 
-func buildTypedContainer(name string, spec ServiceArgs, clusterData k8sClusterData, secretName string, plainEnv map[string]pulumi.StringOutput) *corev1.ContainerArgs {
+func buildTypedContainer(name string, spec ServiceArgs, clusterData managedClusterData, secretName string, plainEnv map[string]pulumi.StringOutput) *corev1.ContainerArgs {
 	r := resolveContainerResources(spec.Resources, clusterData)
 	envVars := make(corev1.EnvVarArray, 0, len(plainEnv))
 	for _, k := range sortedKeys(plainEnv) {
@@ -850,7 +893,7 @@ func buildTypedContainer(name string, spec ServiceArgs, clusterData k8sClusterDa
 	return c
 }
 
-func configureServiceURLs(name string, meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData, res *Service) {
+func configureServiceURLs(name string, meta core.ResourceMeta, spec ServiceArgs, clusterData managedClusterData, res *Service) {
 	res.InternalURL = pulumi.Sprintf("http://%s.%s.svc.cluster.local", name, res.Namespace)
 	if spec.Visibility == VisibilityPrivate {
 		res.Hostname = pulumi.String("").ToStringOutput()
@@ -878,7 +921,7 @@ func configureServiceURLs(name string, meta core.ResourceMeta, spec ServiceArgs,
 	}).(pulumi.StringOutput)
 }
 
-func resolveServiceHostname(name string, meta core.ResourceMeta, spec ServiceArgs, clusterData k8sClusterData) pulumi.StringOutput {
+func resolveServiceHostname(name string, meta core.ResourceMeta, spec ServiceArgs, clusterData managedClusterData) pulumi.StringOutput {
 	if spec.Hostname != nil {
 		return normalizedDomainOutput(spec.Hostname)
 	}

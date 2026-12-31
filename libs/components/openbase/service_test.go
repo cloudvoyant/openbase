@@ -1,4 +1,4 @@
-package k8s_test
+package openbase_test
 
 import (
 	"fmt"
@@ -13,10 +13,9 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
-	openbase "github.com/cloudvoyant/openbase/libs/components"
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/gcp"
-	"github.com/cloudvoyant/openbase/libs/components/k8s"
+	"github.com/cloudvoyant/openbase/libs/components/openbase"
 	"github.com/cloudvoyant/openbase/libs/testutils"
 )
 
@@ -82,8 +81,8 @@ func TestServiceIntegration(t *testing.T) {
 					"-o", "jsonpath={.spec.template.spec.containers[0].readinessProbe.httpGet.path}"))
 				liveProbe := strings.TrimSpace(h.Kubectl(t, "get", "ksvc", "provider-api", "-n", "provider-app-dev",
 					"-o", "jsonpath={.spec.template.spec.containers[0].livenessProbe.httpGet.path}"))
-				require.Empty(t, readyProbe, "default k8s.Service should not inject an HTTP readinessProbe")
-				require.Empty(t, liveProbe, "default k8s.Service should not inject an HTTP livenessProbe")
+				require.Empty(t, readyProbe, "default openbase.Service should not inject an HTTP readinessProbe")
+				require.Empty(t, liveProbe, "default openbase.Service should not inject an HTTP livenessProbe")
 				require.Equal(t, http.StatusNotFound, h.ProbeGateway(t, host, "/healthz", nil).StatusCode)
 				require.Equal(t, http.StatusNotFound, h.ProbeGateway(t, host, "/readyz", nil).StatusCode)
 			})
@@ -126,13 +125,13 @@ func TestServiceIntegration(t *testing.T) {
 		})
 
 		t.Run("when called with an invalid bypass header, then Envoy returns HTTP 401", func(t *testing.T) {
-			resp := h.ProbeGateway(t, opsHost, "/", map[string]string{k8s.DefaultBypassHeaderName: "wrong-token"})
+			resp := h.ProbeGateway(t, opsHost, "/", map[string]string{openbase.DefaultBypassHeaderName: "wrong-token"})
 			fmt.Fprintf(&trace, "ops-internal (wrong bypass) -> HTTP %d\n", resp.StatusCode)
 			require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
 		})
 
 		t.Run("when called with a valid bypass header, then Envoy returns HTTP 200", func(t *testing.T) {
-			resp := h.ProbeGateway(t, opsHost, "/", map[string]string{k8s.DefaultBypassHeaderName: testutils.KindBypassSecret})
+			resp := h.ProbeGateway(t, opsHost, "/", map[string]string{openbase.DefaultBypassHeaderName: testutils.KindBypassSecret})
 			fmt.Fprintf(&trace, "ops-internal (valid bypass) -> HTTP %d %s\n", resp.StatusCode, strings.TrimSpace(resp.Body))
 			require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 			require.Contains(t, resp.Body, "internal-ops-v1")
@@ -173,7 +172,7 @@ func TestServiceIntegration(t *testing.T) {
 				"-o", `jsonpath={.spec.template.metadata.annotations.autoscaling\.knative\.dev/min-scale}`))
 			require.Equal(t, "0", minScale)
 
-			resp := h.ProbeGateway(t, previewHost, "/", map[string]string{k8s.DefaultBypassHeaderName: testutils.KindBypassSecret})
+			resp := h.ProbeGateway(t, previewHost, "/", map[string]string{openbase.DefaultBypassHeaderName: testutils.KindBypassSecret})
 			require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)
 			require.Contains(t, resp.Body, "preview-pr-42")
 		})
@@ -265,7 +264,7 @@ func TestServiceIntegration(t *testing.T) {
 		consumerDevHost := testutils.OutputStr(consumerDev.Outputs, "webHost")
 		consumerPR42Host := testutils.OutputStr(consumerPR42.Outputs, "webHost")
 		providerPR99Host := testutils.OutputStr(providerPR99.Outputs, "providerApiHost")
-		bypassHdr := map[string]string{k8s.DefaultBypassHeaderName: testutils.KindBypassSecret}
+		bypassHdr := map[string]string{openbase.DefaultBypassHeaderName: testutils.KindBypassSecret}
 		var matrix strings.Builder
 
 		t.Run("when consumer-app/dev calls provider-app, then it reaches provider-app/dev (200)", func(t *testing.T) {
@@ -340,9 +339,9 @@ func TestServiceIntegration(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				pubAPI := k8s.LookupService(provEnv, "provider-api")
-				svc, err := k8s.NewService(ctx, "caller", &k8s.ServiceArgs{
-					Cluster:        k8s.LookupCluster(plat, "k8s-secondary"),
+				pubAPI := openbase.LookupService(provEnv, "provider-api")
+				svc, err := openbase.NewService(ctx, "caller", &openbase.ServiceArgs{
+					Cluster:        openbase.LookupManagedCluster(plat, "k8s-secondary"),
 					Image:          pulumi.String(testutils.KindAppImage),
 					DisableKnative: true,
 					Links:          []core.Resource{pubAPI},
@@ -366,16 +365,16 @@ func TestServiceIntegration(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				privAPI := k8s.LookupService(provEnv, "private-api")
-				_, err = k8s.NewService(ctx, "caller", &k8s.ServiceArgs{
-					Cluster:        k8s.LookupCluster(plat, "k8s-secondary"),
+				privAPI := openbase.LookupService(provEnv, "private-api")
+				_, err = openbase.NewService(ctx, "caller", &openbase.ServiceArgs{
+					Cluster:        openbase.LookupManagedCluster(plat, "k8s-secondary"),
 					Image:          pulumi.String(testutils.KindAppImage),
 					DisableKnative: true,
 					Links:          []core.Resource{privAPI},
 				})
 				return err
 			})
-			require.Contains(t, failOut, k8s.ErrCrossClusterPrivateLink.Error())
+			require.Contains(t, failOut, openbase.ErrCrossClusterPrivateLink.Error())
 		})
 	})
 
@@ -388,65 +387,160 @@ func TestServiceIntegration(t *testing.T) {
 // Unit tests (security & robustness) -----------------------------------------
 
 func TestServiceUnit(t *testing.T) {
-	t.Run("given invalid or insecure ServiceArgs", func(t *testing.T) {
-		t.Run("when Cluster is missing, then it fails with ErrClusterRequired", func(t *testing.T) {
-			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				_, err := k8s.NewService(ctx, "api", &k8s.ServiceArgs{Image: pulumi.String("nginx:latest")})
-				return err
-			}, pulumi.WithMocks("app", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrClusterRequired)
-		})
+	t.Run("given openbase.NewService with memoized DefaultPlatform and DefaultShared", func(t *testing.T) {
+		t.Run("when Cluster is omitted on a multi-cluster platform with one Default: true cluster and Links include a gcp.Bucket, then it places on the default cluster and auto-brokers keyless GKE Workload Identity IAM", func(t *testing.T) {
+			// Arrange.
+			mocks := newOpenBaseMocks()
+			clusterIDCh := make(chan string, 1)
+			urlCh := make(chan string, 1)
+			var hasKnativeService bool
 
-		t.Run("when Image is missing, then it fails with ErrImageRequired", func(t *testing.T) {
+			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				bkt, err := gcp.NewBucket(ctx, "uploads", nil)
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "api", &k8s.ServiceArgs{Cluster: cl})
+				svc, err := openbase.NewService(ctx, "api", &openbase.ServiceArgs{
+					Image: pulumi.String("ghcr.io/cloudvoyant/api:v1"),
+					Links: []core.Resource{bkt},
+				})
+				if err != nil {
+					return err
+				}
+				hasKnativeService = svc.KnativeService != nil
+				svc.ClusterID.ApplyT(func(v string) string { clusterIDCh <- v; return v })
+				svc.URL.ApplyT(func(v string) string { urlCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.True(t, hasKnativeService)
+			require.Equal(t, "cloudvoyant-gcp-shared", <-clusterIDCh)
+			require.Equal(t, "https://difflab-io-api-dev.based.cloudvoyant.io", <-urlCh)
+
+			iamRec, ok := mocks.findFirst("gcp:storage/bucketIAMMember:BucketIAMMember")
+			require.True(t, ok)
+			require.Equal(t, "roles/storage.objectAdmin", iamRec.inputs["role"].StringValue())
+			require.Equal(
+				t,
+				"principal://iam.googleapis.com/projects/486452932134/locations/global/workloadIdentityPools/devops-466002.svc.id.goog/subject/ns/difflab-io-dev/sa/openbase-workload",
+				iamRec.inputs["member"].StringValue(),
+			)
+		})
+
+		t.Run("when ClusterName selects a non-default platform cluster, then that service targets it while omitting ClusterName lands on the default cluster", func(t *testing.T) {
+			// Arrange.
+			mocks := newOpenBaseMocks()
+			defaultClusterCh := make(chan string, 1)
+			overrideClusterCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				api, err := openbase.NewService(ctx, "api", &openbase.ServiceArgs{
+					Image: pulumi.String("ghcr.io/cloudvoyant/api:v1"),
+				})
+				if err != nil {
+					return err
+				}
+				worker, err := openbase.NewService(ctx, "worker", &openbase.ServiceArgs{
+					ClusterName: "aws-prod",
+					Image:       pulumi.String("ghcr.io/cloudvoyant/worker:v1"),
+				})
+				if err != nil {
+					return err
+				}
+				api.ClusterID.ApplyT(func(v string) string { defaultClusterCh <- v; return v })
+				worker.ClusterID.ApplyT(func(v string) string { overrideClusterCh <- v; return v })
+				return nil
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "cloudvoyant-gcp-shared", <-defaultClusterCh)
+			require.Equal(t, "cloudvoyant-aws-prod", <-overrideClusterCh)
+		})
+
+		t.Run("when multiple platform clusters exist with no Default: true, then NewService fails fast with core.ErrAmbiguousResource", func(t *testing.T) {
+			// Arrange.
+			mocks := newOpenBaseMocks()
+			mocks.platformStackOutputs = defaultPlatformManifestOutputs("gcp-shared", false, "aws-prod", false)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.NewService(ctx, "api", &openbase.ServiceArgs{
+					Image: pulumi.String("ghcr.io/cloudvoyant/api:v1"),
+				})
+				return err
+			}, pulumi.WithMocks("difflab-io", "dev", mocks))
+
+			// Assert.
+			require.ErrorIs(t, err, core.ErrAmbiguousResource)
+		})
+	})
+
+	t.Run("given invalid or insecure ServiceArgs", func(t *testing.T) {
+		t.Run("when Image is missing, then it fails with ErrImageRequired", func(t *testing.T) {
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
+				if err != nil {
+					return err
+				}
+				_, err = openbase.NewService(ctx, "api", &openbase.ServiceArgs{Cluster: cl})
 				return err
 			}, pulumi.WithMocks("app", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrImageRequired)
+			require.ErrorIs(t, err, openbase.ErrImageRequired)
 		})
 
 		t.Run("when Protocol is invalid, then it fails with ErrInvalidProtocol", func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "api", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "api", &openbase.ServiceArgs{
 					Cluster:  cl,
 					Image:    pulumi.String("nginx:latest"),
 					Protocol: "ftp",
 				})
 				return err
 			}, pulumi.WithMocks("app", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrInvalidProtocol)
+			require.ErrorIs(t, err, openbase.ErrInvalidProtocol)
 		})
 
 		t.Run("when VisibilityInternal lacks Auth and Cluster.InternalAuth, then it fails closed with ErrInternalAuthRequired", func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "ops", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "ops", &openbase.ServiceArgs{
 					Cluster:    cl,
 					Image:      pulumi.String("nginx:latest"),
-					Visibility: k8s.VisibilityInternal,
+					Visibility: openbase.VisibilityInternal,
 				})
 				return err
 			}, pulumi.WithMocks("app", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrInternalAuthRequired)
+			require.ErrorIs(t, err, openbase.ErrInternalAuthRequired)
 		})
 
 		t.Run("when VisibilityAuthenticated lacks ServiceArgs.Auth even when Cluster.InternalAuth is set, then it fails closed with ErrAuthRequired", func(t *testing.T) {
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
-					Kubeconfig: pulumi.String("kc"),
-					InternalAuth: &k8s.AuthConfig{
-						OIDC: &k8s.OIDCAuthConfig{
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+					InternalAuth: &openbase.AuthConfig{
+						OIDC: &openbase.OIDCAuthConfig{
 							IssuerURL:    pulumi.String("https://accounts.google.com"),
 							ClientID:     pulumi.String("staff"),
 							ClientSecret: pulumi.String("secret"),
@@ -456,15 +550,15 @@ func TestServiceUnit(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "grpc", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "grpc", &openbase.ServiceArgs{
 					Cluster:    cl,
 					Image:      pulumi.String("nginx:latest"),
-					Protocol:   k8s.ProtocolH2C,
-					Visibility: k8s.VisibilityAuthenticated,
+					Protocol:   openbase.ProtocolH2C,
+					Visibility: openbase.VisibilityAuthenticated,
 				})
 				return err
 			}, pulumi.WithMocks("app", "dev", testutils.NewPulumiMocks()))
-			require.ErrorIs(t, err, k8s.ErrAuthRequired)
+			require.ErrorIs(t, err, openbase.ErrAuthRequired)
 		})
 	})
 
@@ -475,7 +569,10 @@ func TestServiceUnit(t *testing.T) {
 
 		// Act.
 		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-			cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				SkipAddons: true,
+			})
 			if err != nil {
 				return err
 			}
@@ -495,7 +592,7 @@ func TestServiceUnit(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+			web, err := openbase.NewService(ctx, "web", &openbase.ServiceArgs{
 				ProjectName: "difflab-io",
 				Environment: "dev",
 				Cluster:     cl,
@@ -543,18 +640,19 @@ func TestServiceUnit(t *testing.T) {
 
 		// Act.
 		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-			cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
 				Org:        "cloudvoyant",
-				Kubeconfig: pulumi.String("kc"),
-				BaseDomain: pulumi.String("gcp.cloudvoyant.io"),
-				Gateway:    &k8s.GatewayConfig{TLSSecretName: pulumi.String("wildcard-tls")},
-				InternalAuth: &k8s.AuthConfig{
-					OIDC: &k8s.OIDCAuthConfig{
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				BaseDomain: "gcp.cloudvoyant.io",
+				SkipAddons: true,
+				Gateway:    &openbase.GatewayConfig{TLSSecretName: pulumi.String("wildcard-tls")},
+				InternalAuth: &openbase.AuthConfig{
+					OIDC: &openbase.OIDCAuthConfig{
 						IssuerURL:    pulumi.String("https://staff.cloudvoyant.io"),
 						ClientID:     pulumi.String("staff-client"),
 						ClientSecret: pulumi.String("staff-secret"),
 					},
-					Bypass: &k8s.BypassAuthConfig{
+					Bypass: &openbase.BypassAuthConfig{
 						Secret: pulumi.String("bypass-123"),
 					},
 				},
@@ -562,10 +660,10 @@ func TestServiceUnit(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			_, err = k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+			_, err = openbase.NewService(ctx, "web", &openbase.ServiceArgs{
 				Cluster:    cl,
 				Image:      pulumi.String("ghcr.io/cloudvoyant/web:pr-42"),
-				Visibility: k8s.VisibilityPublic,
+				Visibility: openbase.VisibilityPublic,
 			})
 			return err
 		}, pulumi.WithMocks("difflab-io", "preview-pr-42", mocks))
@@ -589,17 +687,20 @@ func TestServiceUnit(t *testing.T) {
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
 				if err != nil {
 					return err
 				}
-				if _, err := k8s.NewService(ctx, "default-ksvc", &k8s.ServiceArgs{
+				if _, err := openbase.NewService(ctx, "default-ksvc", &openbase.ServiceArgs{
 					Cluster: cl,
 					Image:   pulumi.String("nginx:latest"),
 				}); err != nil {
 					return err
 				}
-				if _, err := k8s.NewService(ctx, "dash-ksvc", &k8s.ServiceArgs{
+				if _, err := openbase.NewService(ctx, "dash-ksvc", &openbase.ServiceArgs{
 					Cluster:    cl,
 					Image:      pulumi.String("nginx:latest"),
 					HealthPath: "-",
@@ -607,7 +708,7 @@ func TestServiceUnit(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "default-dep", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "default-dep", &openbase.ServiceArgs{
 					Cluster:        cl,
 					Image:          pulumi.String("nginx:latest"),
 					DisableKnative: true,
@@ -646,11 +747,14 @@ func TestServiceUnit(t *testing.T) {
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				cl, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{Kubeconfig: pulumi.String("kc")})
+				cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					SkipAddons: true,
+				})
 				if err != nil {
 					return err
 				}
-				if _, err := k8s.NewService(ctx, "probed-ksvc", &k8s.ServiceArgs{
+				if _, err := openbase.NewService(ctx, "probed-ksvc", &openbase.ServiceArgs{
 					Cluster:    cl,
 					Image:      pulumi.String("nginx:latest"),
 					Port:       3000,
@@ -659,7 +763,7 @@ func TestServiceUnit(t *testing.T) {
 				}); err != nil {
 					return err
 				}
-				_, err = k8s.NewService(ctx, "probed-dep", &k8s.ServiceArgs{
+				_, err = openbase.NewService(ctx, "probed-dep", &openbase.ServiceArgs{
 					Cluster:        cl,
 					Image:          pulumi.String("nginx:latest"),
 					Port:           3000,
@@ -693,27 +797,29 @@ func TestServiceUnit(t *testing.T) {
 	})
 
 	t.Run("given a product graduating from the shared platform cluster to a named cluster alias", func(t *testing.T) {
-		t.Run("when swapping one line from k8s.LookupCluster(plat, \"k8s\") to k8s.LookupCluster(plat, \"k8s-difflab\"), then linked service URL switches from cluster-local DNS to cross-cluster HTTPS", func(t *testing.T) {
+		t.Run("when swapping one line from openbase.LookupManagedCluster(plat, \"k8s\") to openbase.LookupManagedCluster(plat, \"k8s-difflab\"), then linked service URL switches from cluster-local DNS to cross-cluster HTTPS", func(t *testing.T) {
 			// Arrange.
 			sharedURLCh := make(chan string, 1)
 			graduatedURLCh := make(chan string, 1)
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
-				sharedCluster, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
+				sharedCluster, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
 					Org:        "cloudvoyant",
-					Kubeconfig: pulumi.String("kc-shared"),
-					BaseDomain: pulumi.String("gcp.cloudvoyant.io"),
-					Gateway:    &k8s.GatewayConfig{TLSSecretName: pulumi.String("tls-shared")},
+					Target:     openbase.Kubeconfig(pulumi.String("kc-shared")),
+					BaseDomain: "gcp.cloudvoyant.io",
+					SkipAddons: true,
+					Gateway:    &openbase.GatewayConfig{TLSSecretName: pulumi.String("tls-shared")},
 				})
 				if err != nil {
 					return err
 				}
-				dedicatedCluster, err := k8s.NewCluster(ctx, "k8s-difflab", &k8s.ClusterArgs{
+				dedicatedCluster, err := openbase.NewManagedCluster(ctx, "k8s-difflab", &openbase.ManagedClusterArgs{
 					Org:        "cloudvoyant",
-					Kubeconfig: pulumi.String("kc-difflab"),
-					BaseDomain: pulumi.String("difflab.gcp.cloudvoyant.io"),
-					Gateway:    &k8s.GatewayConfig{TLSSecretName: pulumi.String("tls-difflab")},
+					Target:     openbase.Kubeconfig(pulumi.String("kc-difflab")),
+					BaseDomain: "difflab.gcp.cloudvoyant.io",
+					SkipAddons: true,
+					Gateway:    &openbase.GatewayConfig{TLSSecretName: pulumi.String("tls-difflab")},
 				})
 				if err != nil {
 					return err
@@ -722,12 +828,12 @@ func TestServiceUnit(t *testing.T) {
 					"k8s":         sharedCluster,
 					"k8s-difflab": dedicatedCluster,
 				})
-				premiseAPI, err := k8s.NewService(ctx, "premise-api", &k8s.ServiceArgs{
+				premiseAPI, err := openbase.NewService(ctx, "premise-api", &openbase.ServiceArgs{
 					ProjectName: "premise-io",
 					Environment: "dev",
-					Cluster:     k8s.LookupCluster(platScope, "k8s"),
+					Cluster:     openbase.LookupManagedCluster(platScope, "k8s"),
 					Image:       pulumi.String("ghcr.io/cloudvoyant/premise:dev"),
-					Visibility:  k8s.VisibilityPublic,
+					Visibility:  openbase.VisibilityPublic,
 				})
 				if err != nil {
 					return err
@@ -735,22 +841,22 @@ func TestServiceUnit(t *testing.T) {
 				premiseEnv := core.NewLocalResourceScopeRef("cloudvoyant/premise-io/dev", map[string]core.Resource{
 					"premise-api": premiseAPI,
 				})
-				webShared, err := k8s.NewService(ctx, "web-stage1", &k8s.ServiceArgs{
+				webShared, err := openbase.NewService(ctx, "web-stage1", &openbase.ServiceArgs{
 					ProjectName: "difflab-io",
 					Environment: "dev",
-					Cluster:     k8s.LookupCluster(platScope, "k8s"),
+					Cluster:     openbase.LookupManagedCluster(platScope, "k8s"),
 					Image:       pulumi.String("ghcr.io/cloudvoyant/difflab:dev"),
-					Links:       []core.Resource{k8s.LookupService(premiseEnv, "premise-api")},
+					Links:       []core.Resource{openbase.LookupService(premiseEnv, "premise-api")},
 				})
 				if err != nil {
 					return err
 				}
-				webGraduated, err := k8s.NewService(ctx, "web-stage2", &k8s.ServiceArgs{
+				webGraduated, err := openbase.NewService(ctx, "web-stage2", &openbase.ServiceArgs{
 					ProjectName: "difflab-io",
 					Environment: "dev",
-					Cluster:     k8s.LookupCluster(platScope, "k8s-difflab"),
+					Cluster:     openbase.LookupManagedCluster(platScope, "k8s-difflab"),
 					Image:       pulumi.String("ghcr.io/cloudvoyant/difflab:dev"),
-					Links:       []core.Resource{k8s.LookupService(premiseEnv, "premise-api")},
+					Links:       []core.Resource{openbase.LookupService(premiseEnv, "premise-api")},
 				})
 				if err != nil {
 					return err
@@ -786,17 +892,17 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		if err != nil {
 			return err
 		}
-		cluster := k8s.LookupCluster(plat, "k8s")
+		cluster := openbase.LookupManagedCluster(plat, "k8s")
 
 		var extraHosts []string
 		if fullServices {
 			extraHosts = []string{"difflab.example"}
 		}
-		api, err := k8s.NewService(ctx, "provider-api", &k8s.ServiceArgs{
+		api, err := openbase.NewService(ctx, "provider-api", &openbase.ServiceArgs{
 			Cluster:        cluster,
 			Image:          pulumi.String(testutils.KindAppImage),
 			Port:           8080,
-			Visibility:     k8s.VisibilityPublic,
+			Visibility:     openbase.VisibilityPublic,
 			ExtraHostnames: extraHosts,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":                 pulumi.String("provider"),
@@ -816,14 +922,14 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 			return nil
 		}
 
-		ops, err := k8s.NewService(ctx, "ops-internal", &k8s.ServiceArgs{
+		ops, err := openbase.NewService(ctx, "ops-internal", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
-			Visibility: k8s.VisibilityInternal,
+			Visibility: openbase.VisibilityInternal,
 			HealthPath: "/healthz",
 			ReadyPath:  "/readyz",
-			Auth:       &k8s.AuthConfig{PublicPaths: []string{"/healthz"}},
+			Auth:       &openbase.AuthConfig{PublicPaths: []string{"/healthz"}},
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("ops-internal"),
@@ -836,11 +942,11 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		}
 		ctx.Export("opsInternalHost", ops.Hostname)
 
-		priv, err := k8s.NewService(ctx, "private-api", &k8s.ServiceArgs{
+		priv, err := openbase.NewService(ctx, "private-api", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
-			Visibility: k8s.VisibilityPrivate,
+			Visibility: openbase.VisibilityPrivate,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("private-api"),
@@ -853,11 +959,11 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		}
 		ctx.Export("privateApiUrl", priv.InternalURL)
 
-		plain, err := k8s.NewService(ctx, "plain-web", &k8s.ServiceArgs{
+		plain, err := openbase.NewService(ctx, "plain-web", &openbase.ServiceArgs{
 			Cluster:        cluster,
 			Image:          pulumi.String(testutils.KindAppImage),
 			Port:           8080,
-			Visibility:     k8s.VisibilityPublic,
+			Visibility:     openbase.VisibilityPublic,
 			DisableKnative: true,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
@@ -871,12 +977,12 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		}
 		ctx.Export("plainWebHost", plain.Hostname)
 
-		h2c, err := k8s.NewService(ctx, "h2c-api", &k8s.ServiceArgs{
+		h2c, err := openbase.NewService(ctx, "h2c-api", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
-			Protocol:   k8s.ProtocolH2C,
-			Visibility: k8s.VisibilityPublic,
+			Protocol:   openbase.ProtocolH2C,
+			Visibility: openbase.VisibilityPublic,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("provider"),
 				"APP_SERVICE": pulumi.String("h2c-api"),
@@ -889,14 +995,14 @@ func providerProgram(rev string, fullServices bool) pulumi.RunFunc {
 		}
 		ctx.Export("h2cHost", h2c.Hostname)
 
-		authGRPC, err := k8s.NewService(ctx, "auth-grpc", &k8s.ServiceArgs{
+		authGRPC, err := openbase.NewService(ctx, "auth-grpc", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
-			Protocol:   k8s.ProtocolH2C,
-			Visibility: k8s.VisibilityAuthenticated,
-			Auth: &k8s.AuthConfig{
-				JWT: &k8s.JWTAuthConfig{
+			Protocol:   openbase.ProtocolH2C,
+			Visibility: openbase.VisibilityAuthenticated,
+			Auth: &openbase.AuthConfig{
+				JWT: &openbase.JWTAuthConfig{
 					IssuerURL: pulumi.String(testutils.KindJWTIssuer),
 					Audiences: []string{"openbase-e2e"},
 				},
@@ -923,21 +1029,21 @@ func consumerProgram(providerEnvOverride string) pulumi.RunFunc {
 		if err != nil {
 			return err
 		}
-		cluster := k8s.LookupCluster(plat, "k8s")
+		cluster := openbase.LookupManagedCluster(plat, "k8s")
 		provEnv, err := openbase.LookupEnv(ctx, "provider-app", openbase.WithEnv(providerEnvOverride))
 		if err != nil {
 			return err
 		}
-		links := []core.Resource{k8s.LookupService(provEnv, "provider-api")}
+		links := []core.Resource{openbase.LookupService(provEnv, "provider-api")}
 		if ctx.Stack() == "dev" && providerEnvOverride == "" {
-			links = append(links, k8s.LookupService(provEnv, "private-api"))
+			links = append(links, openbase.LookupService(provEnv, "private-api"))
 		}
-		web, err := k8s.NewService(ctx, "web", &k8s.ServiceArgs{
+		web, err := openbase.NewService(ctx, "web", &openbase.ServiceArgs{
 			Cluster:    cluster,
 			Image:      pulumi.String(testutils.KindAppImage),
 			Port:       8080,
-			Visibility: k8s.VisibilityPublic,
-			Auth:       &k8s.AuthConfig{PublicPaths: []string{"/healthz"}},
+			Visibility: openbase.VisibilityPublic,
+			Auth:       &openbase.AuthConfig{PublicPaths: []string{"/healthz"}},
 			Links:      links,
 			Env: map[string]pulumi.StringInput{
 				"APP_MODE":    pulumi.String("consumer"),
