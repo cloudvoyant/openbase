@@ -187,18 +187,8 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 	parent := pulumi.Parent(res)
 
 	// 1. Account-level GCP service APIs (plus bigquery/billingbudgets when Billing features are configured).
-	for _, api := range resolveAccountServicesList(spec) {
-		short := strings.TrimSuffix(api, ".googleapis.com")
-		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, short), &projects.ServiceArgs{
-			Project:                  spec.GCPProject,
-			Service:                  pulumi.String(api),
-			DisableOnDestroy:         pulumi.Bool(false),
-			DisableDependentServices: pulumi.Bool(false),
-		}, parent)
-		if err != nil {
-			return nil, err
-		}
-		res.EnabledServices = append(res.EnabledServices, svc)
+	if err := enableAccountServices(ctx, name, spec, res); err != nil {
+		return nil, err
 	}
 	svcDeps := pulumi.DependsOn(accountServiceResources(res.EnabledServices))
 
@@ -213,26 +203,8 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 	}
 	res.WorkloadIdentityPool = pool
 	res.WorkloadIdentityPoolName = pool.Name
-
-	for _, issuer := range collectAccountOIDCIssuers(spec.Links) {
-		provID := normalizeOIDCProviderID(issuer.ID)
-		prov, err := iam.NewWorkloadIdentityPoolProvider(ctx, name+"-"+provID, &iam.WorkloadIdentityPoolProviderArgs{
-			Project:                        spec.GCPProject,
-			WorkloadIdentityPoolId:         pool.WorkloadIdentityPoolId,
-			WorkloadIdentityPoolProviderId: pulumi.String(core.BoundedName(provID, 32)),
-			DisplayName:                    pulumi.String(core.BoundedName(defaultStr(issuer.DisplayName, issuer.ID), 32)),
-			AttributeCondition:             optionalCondition(issuer.AttributeCondition),
-			AttributeMapping:               buildGCPAttributeMapping(issuer),
-			Oidc: &iam.WorkloadIdentityPoolProviderOidcArgs{
-				IssuerUri:        pulumi.String(issuer.IssuerURI),
-				AllowedAudiences: toStringArrayOrNil(issuer.AllowedAudiences),
-			},
-		}, parent)
-		if err != nil {
-			return nil, err
-		}
-		res.OIDCProviders[issuer.ID] = prov
-		res.OIDCProviderNames[issuer.ID] = prov.Name
+	if err := attachAccountOIDCProviders(ctx, name, spec, pool, res); err != nil {
+		return nil, err
 	}
 
 	// 3. Optional account KMS KeyRing.
@@ -308,40 +280,9 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		res.Budgets = append(res.Budgets, budget)
 	}
 
-	// 6. Optional protected shared Docker Artifact Registry repository.
-	if spec.ArtifactRegistry != nil {
-		arCfg := resolveAccountArtifactRegistryConfig(orgScope, location, spec)
-		repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
-			Project:      spec.GCPProject,
-			Location:     pulumi.String(arCfg.location),
-			RepositoryId: pulumi.String(arCfg.repoID),
-			Format:       pulumi.String("DOCKER"),
-			Description:  pulumi.String(arCfg.description),
-			Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
-		}, buildAccountArtifactRegistryOpts(arCfg, spec.GCPProject, parent, svcDeps)...)
-		if err != nil {
-			return nil, err
-		}
-		res.ArtifactRegistry = repo
-		res.RepositoryID = repo.RepositoryId
-		res.RepositoryLocation = pulumi.String(arCfg.location).ToStringOutput()
-		res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", arCfg.location, repo.Project, repo.RepositoryId)
-	}
-
-	// 7. Optional wildcard Cloud Load Balancer.
-	if hasAccountLoadBalancer(spec) {
-		lb, err := NewCloudLoadBalancer(ctx, name+"-lb", &CloudLoadBalancerArgs{
-			ProjectName: orgScope,
-			Environment: string(core.EnvShared),
-			GCPProject:  spec.GCPProject,
-			Location:    location,
-			BaseDomain:  spec.BaseDomain,
-			ExtraLabels: spec.ExtraLabels,
-		}, parent)
-		if err != nil {
-			return nil, err
-		}
-		res.LoadBalancer = lb
+	// 6. Optional protected shared Docker Artifact Registry repository and wildcard Cloud Load Balancer.
+	if err := provisionOptionalAccountRegistryAndLB(ctx, name, orgScope, location, info, spec, parent, svcDeps, res); err != nil {
+		return nil, err
 	}
 
 	res.PublishLink(ctx, buildGCPAccountLink(info, spec, res))
@@ -536,6 +477,92 @@ func ptrInputToStringOutput(in pulumi.StringPtrInput) pulumi.StringOutput {
 		}
 		return *p
 	}).(pulumi.StringOutput)
+}
+
+func enableAccountServices(ctx *pulumi.Context, name string, spec AccountArgs, res *Account) error {
+	parent := pulumi.Parent(res)
+	for _, api := range resolveAccountServicesList(spec) {
+		short := strings.TrimSuffix(api, ".googleapis.com")
+		svc, err := projects.NewService(ctx, fmt.Sprintf("%s-api-%s", name, short), &projects.ServiceArgs{
+			Project:                  spec.GCPProject,
+			Service:                  pulumi.String(api),
+			DisableOnDestroy:         pulumi.Bool(false),
+			DisableDependentServices: pulumi.Bool(false),
+		}, parent)
+		if err != nil {
+			return err
+		}
+		res.EnabledServices = append(res.EnabledServices, svc)
+	}
+	return nil
+}
+
+func attachAccountOIDCProviders(ctx *pulumi.Context, name string, spec AccountArgs, pool *iam.WorkloadIdentityPool, res *Account) error {
+	parent := pulumi.Parent(res)
+	for _, issuer := range collectAccountOIDCIssuers(spec.Links) {
+		provID := normalizeOIDCProviderID(issuer.ID)
+		prov, err := iam.NewWorkloadIdentityPoolProvider(ctx, name+"-"+provID, &iam.WorkloadIdentityPoolProviderArgs{
+			Project:                        spec.GCPProject,
+			WorkloadIdentityPoolId:         pool.WorkloadIdentityPoolId,
+			WorkloadIdentityPoolProviderId: pulumi.String(core.BoundedName(provID, 32)),
+			DisplayName:                    pulumi.String(core.BoundedName(defaultStr(issuer.DisplayName, issuer.ID), 32)),
+			AttributeCondition:             optionalCondition(issuer.AttributeCondition),
+			AttributeMapping:               buildGCPAttributeMapping(issuer),
+			Oidc: &iam.WorkloadIdentityPoolProviderOidcArgs{
+				IssuerUri:        pulumi.String(issuer.IssuerURI),
+				AllowedAudiences: toStringArrayOrNil(issuer.AllowedAudiences),
+			},
+		}, parent)
+		if err != nil {
+			return err
+		}
+		res.OIDCProviders[issuer.ID] = prov
+		res.OIDCProviderNames[issuer.ID] = prov.Name
+	}
+	return nil
+}
+
+func provisionOptionalAccountRegistryAndLB(
+	ctx *pulumi.Context,
+	name, orgScope, location string,
+	info core.AccountInfo,
+	spec AccountArgs,
+	parent, svcDeps pulumi.ResourceOption,
+	res *Account,
+) error {
+	if spec.ArtifactRegistry != nil {
+		arCfg := resolveAccountArtifactRegistryConfig(orgScope, location, spec)
+		repo, err := artifactregistry.NewRepository(ctx, name+"-ar", &artifactregistry.RepositoryArgs{
+			Project:      spec.GCPProject,
+			Location:     pulumi.String(arCfg.location),
+			RepositoryId: pulumi.String(arCfg.repoID),
+			Format:       pulumi.String("DOCKER"),
+			Description:  pulumi.String(arCfg.description),
+			Labels:       core.GCPAccountLabels(info, spec.ExtraLabels),
+		}, buildAccountArtifactRegistryOpts(arCfg, spec.GCPProject, parent, svcDeps)...)
+		if err != nil {
+			return err
+		}
+		res.ArtifactRegistry = repo
+		res.RepositoryID = repo.RepositoryId
+		res.RepositoryLocation = pulumi.String(arCfg.location).ToStringOutput()
+		res.RepositoryURL = pulumi.Sprintf("%s-docker.pkg.dev/%s/%s", arCfg.location, repo.Project, repo.RepositoryId)
+	}
+	if hasAccountLoadBalancer(spec) {
+		lb, err := NewCloudLoadBalancer(ctx, name+"-lb", &CloudLoadBalancerArgs{
+			ProjectName: orgScope,
+			Environment: string(core.EnvShared),
+			GCPProject:  spec.GCPProject,
+			Location:    location,
+			BaseDomain:  spec.BaseDomain,
+			ExtraLabels: spec.ExtraLabels,
+		}, parent)
+		if err != nil {
+			return err
+		}
+		res.LoadBalancer = lb
+	}
+	return nil
 }
 
 func resolveAccountServicesList(spec AccountArgs) []string {
