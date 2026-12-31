@@ -18,6 +18,10 @@ var (
 	_ core.StatelessResource = (*FederatedIdentity)(nil)
 )
 
+func init() {
+	core.RegisterPlatformBrokerFactory("gcp", autoGCPPlatformBrokers)
+}
+
 // FederatedIdentityArgs configures an explicit federated GCP Service Account bound to an external OIDC workload claim.
 type FederatedIdentityArgs struct {
 	ProjectName    string
@@ -156,6 +160,29 @@ func BuildCloudRunCallbackURLs(project, serviceName, projectNumber, location, ba
 }
 
 // Private helpers ------------------------------------------------------------
+
+func autoGCPPlatformBrokers(_ *pulumi.Context, plat *core.ScopeRef, subjectProvider string) []core.IdentityBroker {
+	if plat == nil {
+		return nil
+	}
+	switch subjectProvider {
+	case "vercel":
+		acc := LookupAccount(plat, "")
+		if acc == nil {
+			return nil
+		}
+		return []core.IdentityBroker{acc.WIFBroker("vercel")}
+	case "k8s":
+		projNum := plat.ManifestKindsAttr([]string{"openbase-cluster", "gcp-gke-cluster"}, nil, "gcpProjectNumber")
+		wiPool := plat.ManifestKindsAttr([]string{"openbase-cluster", "gcp-gke-cluster"}, nil, "workloadIdentityPool")
+		return []core.IdentityBroker{GKEWorkloadIdentityBroker{
+			GCPProjectNumber:     projNum,
+			WorkloadIdentityPool: wiPool,
+		}}
+	default:
+		return nil
+	}
+}
 
 func selectPrincipalClaim(explicit string, claims map[string]pulumi.StringOutput) (string, pulumi.StringOutput, bool) {
 	if explicit != "" {

@@ -374,6 +374,9 @@ func (m *bucketTestMocks) NewResource(a pulumi.MockResourceArgs) (string, resour
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	outs := a.Inputs.Copy()
+	if a.TypeToken == "pulumi:pulumi:StackReference" {
+		outs["outputs"] = resource.NewObjectProperty(resource.PropertyMap{})
+	}
 	if a.TypeToken == "gcp:storage/bucket:Bucket" {
 		outs["url"] = resource.NewStringProperty("gs://" + outs["name"].StringValue())
 	}

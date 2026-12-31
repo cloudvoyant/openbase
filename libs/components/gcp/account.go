@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/bigquery"
+	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/billing"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/iam"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/kms"
 	"github.com/pulumi/pulumi-gcp/sdk/v9/go/gcp/organizations"
@@ -51,7 +52,9 @@ type AccountArgs struct {
 	// OrgID optionally sets the numeric GCP organization ID (e.g. "835144495") inherited by managed per-product gcp.Project stacks.
 	OrgID string
 	// Billing optionally configures GCP billing account inheritance and a protected BigQuery Cloud Billing export dataset.
-	Billing                      *BillingConfig
+	Billing *BillingConfig
+	// Budgets optionally configures monthly Google Cloud Billing alert budgets (50%/80%/100% CURRENT_SPEND by default) on Billing.AccountID.
+	Budgets                      []BudgetSpec
 	Location                     string
 	PoolSuffix                   string
 	Links                        []core.OIDCProviderSource
@@ -76,9 +79,11 @@ type Account struct {
 	KeyRing              *kms.KeyRing
 	// BillingExportDataset is the optional protected BigQuery dataset for Cloud Billing and GKE Cost Allocation export (nil when BillingExportDatasetID is unset).
 	BillingExportDataset *bigquery.Dataset
-	LoadBalancer         *CloudLoadBalancer
-	GCPProject           pulumi.StringOutput
-	GCPProjectNumber     pulumi.StringOutput
+	// Budgets lists the optional monthly Google Cloud Billing budgets provisioned by AccountArgs.Budgets.
+	Budgets          []*billing.Budget
+	LoadBalancer     *CloudLoadBalancer
+	GCPProject       pulumi.StringOutput
+	GCPProjectNumber pulumi.StringOutput
 	// OrgID is the normalized GCP organization ID exported for per-product gcp.Project inheritance.
 	OrgID pulumi.StringOutput
 	// BillingAccount is the normalized GCP billing account ID exported for per-product gcp.Project inheritance.
@@ -306,6 +311,9 @@ func provisionGCPAccount(
 		return err
 	}
 	if err := createOptionalBillingExportDataset(ctx, name, orgScope, info, spec, res); err != nil {
+		return err
+	}
+	if err := createOptionalAccountBudgets(ctx, name, spec, res); err != nil {
 		return err
 	}
 	return createOptionalAccountLB(ctx, name, orgScope, location, spec, res)

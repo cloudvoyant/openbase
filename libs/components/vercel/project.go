@@ -98,18 +98,24 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	if args == nil {
 		args = &ProjectArgs{}
 	}
+	spec := *args
+	if spec.Account == nil && spec.TeamID == "" && spec.TeamSlug == "" && spec.BaseDomain == "" {
+		if plat, err := core.DefaultPlatform(ctx); err == nil && plat != nil {
+			spec.Account = LookupAccount(plat, "")
+		}
+	}
 	name = defaultVercelStr(name, "vercel")
 	res := &Project{}
 	meta, err := core.InitStateless(ctx, "openbase:vercel:Project", "vercel-project", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
-		Project:     args.ProjectName,
-		Repo:        args.Repo,
+		Project:     spec.ProjectName,
+		Repo:        spec.Repo,
 		Environment: string(core.EnvShared),
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	if err := provisionVercelProject(ctx, name, meta, *args, res); err != nil {
+	if err := provisionVercelProject(ctx, name, meta, spec, res); err != nil {
 		return nil, err
 	}
 	res.PublishLink(ctx, buildVercelProjectLink(meta, res))
@@ -123,7 +129,7 @@ func LookupProject(shared *core.ScopeRef, name string) *ProjectRef {
 	}
 	alias := []string{name}
 	return &ProjectRef{
-		ProjectID:                shared.ManifestAttr("vercel-project", alias, "vercelProjectId", "projectId"),
+		ProjectID:                shared.ManifestAttr("vercel-project", alias, "vercelProjectId", "vercelProjectId"),
 		VercelProjectName:        shared.ManifestAttr("vercel-project", alias, "vercelProjectName"),
 		TeamID:                   shared.ManifestAttr("vercel-project", alias, "teamId"),
 		TeamSlug:                 shared.ManifestAttr("vercel-project", alias, "teamSlug"),

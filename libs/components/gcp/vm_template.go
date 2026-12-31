@@ -229,7 +229,7 @@ type resolvedVMConfig struct {
 	labels           pulumi.StringMap
 }
 
-func resolveVMConfig(meta core.ResourceMeta, args VMTemplateArgs) resolvedVMConfig {
+func resolveVMConfig(ctx *pulumi.Context, meta core.ResourceMeta, args VMTemplateArgs) resolvedVMConfig {
 	diskSizeGB := args.DiskSizeGB
 	if diskSizeGB == 0 {
 		diskSizeGB = DefaultVMDiskSizeGB
@@ -248,8 +248,9 @@ func resolveVMConfig(meta core.ResourceMeta, args VMTemplateArgs) resolvedVMConf
 	if args.AssignExternalIP != nil {
 		assignExternalIP = *args.AssignExternalIP
 	}
+	gcpProject, _ := resolveProductGCPProjectWithDefaultShared(ctx, args.Environment, args.GCPProject, args.Project, args.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 	return resolvedVMConfig{
-		gcpProject:       resolveProductGCPProject(args.GCPProject, args.Project, args.Account), //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+		gcpProject:       gcpProject,
 		zone:             defaultStr(args.Zone, DefaultVMZone),
 		network:          defaultStr(args.Network, "default"),
 		subnetwork:       args.Subnetwork,
@@ -279,7 +280,7 @@ func resolveIdleMinutes(v *int) int {
 
 func provisionVMTemplateResources(ctx *pulumi.Context, name string, meta core.ResourceMeta, args VMTemplateArgs, res *VMTemplate) error {
 	parent := pulumi.Parent(res)
-	cfg := resolveVMConfig(meta, args)
+	cfg := resolveVMConfig(ctx, meta, args)
 	res.resolved = cfg
 
 	if err := provisionVMServiceAccounts(ctx, name, meta, cfg, args, res, parent); err != nil {

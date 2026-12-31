@@ -172,7 +172,7 @@ func NewCloudRunService(
 	}
 	spec := *args
 	spec.Visibility = vis
-	spec.GCPProject = resolveProductGCPProject(spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+	spec.GCPProject, spec.Project = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
 	res := &CloudRunService{visibility: vis}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:CloudRunService", "gcp-cloud-run", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,

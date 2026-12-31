@@ -136,23 +136,29 @@ func NewProject(ctx *pulumi.Context, name string, args *ProjectArgs, opts ...pul
 	if args == nil {
 		args = &ProjectArgs{}
 	}
+	spec := *args
+	if spec.Account == nil && spec.GCPProject == nil {
+		if plat, err := core.DefaultPlatform(ctx); err == nil && plat != nil {
+			spec.Account = LookupAccount(plat, "")
+		}
+	}
 	name = defaultStr(name, "gcp")
 	res := &Project{
 		LogSinkWriterIdentity: pulumi.String("").ToStringOutput(),
 	}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:Project", "gcp-project", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
-		Project:     args.ProjectName,
-		Repo:        args.Repo,
+		Project:     spec.ProjectName,
+		Repo:        spec.Repo,
 		Environment: string(core.EnvShared),
 	}, opts...)
 	if err != nil {
 		return nil, err
 	}
-	if err := provisionGCPProject(ctx, name, meta, *args, res); err != nil {
+	if err := provisionGCPProject(ctx, name, meta, spec, res); err != nil {
 		return nil, err
 	}
-	res.PublishLink(ctx, buildGCPProjectLink(meta, *args, res))
+	res.PublishLink(ctx, buildGCPProjectLink(meta, spec, res))
 	return res, registerProjectOutputs(ctx, res)
 }
 
@@ -545,7 +551,13 @@ func resolveLogSourceProject(spec ProjectArgs, acc resolvedProjectAccount) (pulu
 	if spec.ManagedProject == nil && spec.GCPProject == nil {
 		return nil, ErrLogTargetProjectRequired
 	}
-	return acc.accountProject, nil
+	return acc.accountProject.ToStringPtrOutput().ApplyT(func(p *string) (*string, error) {
+		if p == nil || strings.TrimSpace(*p) == "" {
+			return nil, ErrLogSourceProjectRequired
+		}
+		trimmed := strings.TrimSpace(*p)
+		return &trimmed, nil
+	}).(pulumi.StringPtrOutput), nil
 }
 
 func resolveProjectAccountInputs(spec ProjectArgs) resolvedProjectAccount {
@@ -639,6 +651,30 @@ func resolveProductGCPProject(explicit pulumi.StringPtrInput, proj ProjectInput,
 		}
 	}
 	return nil
+}
+
+func resolveProductGCPProjectWithDefaultShared(
+	ctx *pulumi.Context,
+	envOverride string,
+	explicit pulumi.StringPtrInput,
+	proj ProjectInput,
+	acc AccountInput,
+) (pulumi.StringPtrInput, ProjectInput) {
+	if explicit != nil || proj != nil || acc != nil {
+		return resolveProductGCPProject(explicit, proj, acc), proj
+	}
+	if env, err := core.ResolveEnvironment(ctx, envOverride); err == nil && env == core.EnvShared {
+		return nil, nil
+	}
+	shared, err := core.DefaultShared(ctx)
+	if err != nil || shared == nil {
+		return nil, nil
+	}
+	ref := LookupProject(shared, "")
+	if ref == nil {
+		return nil, nil
+	}
+	return nonEmptyStrPtrOutput(ref.GCPProject), ref
 }
 
 func requireProjectGCPProject(out pulumi.StringOutput) pulumi.StringPtrOutput {

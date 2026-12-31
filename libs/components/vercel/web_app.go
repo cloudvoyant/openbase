@@ -153,7 +153,7 @@ func (r *WebAppRef) Link() core.LinkDescriptor {
 
 // NewWebApp provisions a Vercel WebApp component satisfying core.ServiceResource.
 func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulumi.ResourceOption) (*WebApp, error) {
-	spec, err := normalizeWebAppArgs(args)
+	spec, err := normalizeWebAppArgs(ctx, args)
 	if err != nil {
 		return nil, err
 	}
@@ -196,15 +196,22 @@ func NewWebApp(ctx *pulumi.Context, name string, args *WebAppArgs, opts ...pulum
 
 // Private helpers ------------------------------------------------------------
 
-func normalizeWebAppArgs(args *WebAppArgs) (WebAppArgs, error) {
-	if args == nil || (args.Project == nil && args.VercelProjectID == nil) {
-		return WebAppArgs{}, ErrProjectSourceRequired
+func normalizeWebAppArgs(ctx *pulumi.Context, args *WebAppArgs) (WebAppArgs, error) {
+	if args == nil {
+		args = &WebAppArgs{}
 	}
 	vis, err := core.ParseVisibility(args.Visibility)
 	if err != nil {
 		return WebAppArgs{}, err
 	}
 	spec := *args
+	if spec.Project == nil && spec.VercelProjectID == nil {
+		shared, err := core.DefaultShared(ctx)
+		if err != nil {
+			return WebAppArgs{}, err
+		}
+		spec.Project = LookupProject(shared, "")
+	}
 	spec.Visibility = vis
 	if spec.SourceDir != "" && spec.SourceDir != "." && spec.PathPrefix == "" {
 		spec.PathPrefix = spec.SourceDir
@@ -275,7 +282,7 @@ func applyProjectInputWebRefs(refs *webAppRefs, spec WebAppArgs) {
 	}
 	pv := spec.Project.vercelProjectValues()
 	if !isOutSet(refs.projectID) && isOutSet(pv.projectID) {
-		refs.projectID = pv.projectID
+		refs.projectID = requireVercelProjectID(pv.projectID)
 	}
 	if !isOutSet(refs.devEnvID) && isOutSet(pv.devCustomEnvironmentID) {
 		refs.devEnvID = pv.devCustomEnvironmentID
@@ -284,6 +291,16 @@ func applyProjectInputWebRefs(refs *webAppRefs, spec WebAppArgs) {
 		refs.stageEnvID = pv.stageCustomEnvironmentID
 	}
 	applyProjectInputNamingRefs(refs, pv, spec)
+}
+
+func requireVercelProjectID(out pulumi.StringOutput) pulumi.StringOutput {
+	return out.ApplyT(func(v string) (string, error) {
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return "", ErrProjectSourceRequired
+		}
+		return trimmed, nil
+	}).(pulumi.StringOutput)
 }
 
 func applyProjectInputNamingRefs(refs *webAppRefs, pv vercelProjectData, spec WebAppArgs) {
@@ -312,6 +329,12 @@ func resolveWebAppLinks(
 	spec WebAppArgs,
 	refs webAppRefs,
 ) (webAppEnvVars, error) {
+	brokers := spec.Brokers
+	if len(brokers) == 0 && hasGrantAccessLinks(spec.Links) {
+		if plat, err := core.DefaultPlatform(ctx); err == nil && plat != nil {
+			brokers = core.AutoPlatformBrokers(ctx, plat, "vercel")
+		}
+	}
 	resolved, err := core.ResolveLinks(core.LinkGrantContext{
 		Ctx:          ctx,
 		ConsumerName: meta.CanonicalName,
@@ -325,7 +348,7 @@ func resolveWebAppLinks(
 				"owner":      refs.teamSlug,
 			},
 		},
-		Brokers: spec.Brokers,
+		Brokers: brokers,
 	}, spec.Links)
 	if err != nil {
 		return webAppEnvVars{}, err
@@ -721,6 +744,15 @@ const (
 	vercelBlobHostPattern = "*.public.blob.vercel-storage.com"
 	defaultCDNCacheSource = "/(.*\\.(?:png|jpg|jpeg|webp|avif|gif|svg|ico|css|js|woff2))"
 )
+
+func hasGrantAccessLinks(links []core.Resource) bool {
+	for _, link := range links {
+		if link != nil && link.Link().GrantAccess != nil {
+			return true
+		}
+	}
+	return false
+}
 
 func hasLinkedBlobStore(links []core.Resource) bool {
 	for _, link := range links {

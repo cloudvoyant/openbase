@@ -226,7 +226,9 @@ func TestProjectUnit(t *testing.T) {
 		t.Run("when ClusterLogs is misconfigured without a dedicated target project or source project, then NewProject returns sentinel validation errors", func(t *testing.T) {
 			// Arrange.
 			mocksWithPlat := newGCPMocksWithStackOutputs(platformOutputs)
-			mocksNoPlat := newGCPMocks()
+			mocksNoPlat := newGCPMocksWithStackOutputs(resource.PropertyMap{
+				"empty": resource.NewStringProperty("true"),
+			})
 
 			// Act.
 			errNoTarget := pulumi.RunErr(func(ctx *pulumi.Context) error {

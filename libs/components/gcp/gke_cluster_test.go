@@ -314,6 +314,51 @@ func TestGKEClusterContracts(t *testing.T) {
 			// Assert.
 			require.ErrorIs(t, err, gcp.ErrInvalidGKEZone)
 		})
+
+		t.Run("when using gcp.GKE() ClusterDriver and gcp.Secret(), then GKE provisions cleanly under parent and Secret returns secret data", func(t *testing.T) {
+			// Arrange.
+			mocks := &gkeTestMocks{}
+			cloudCh := make(chan string, 1)
+			secCh := make(chan string, 1)
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:         "cloudvoyant",
+					GCPProject:  pulumi.String("cloudvoyant-openbase"),
+					SkipKeyRing: true,
+				})
+				if err != nil {
+					return err
+				}
+				driver := gcp.GKE(acc, &gcp.GKEConfig{
+					Zone:            "us-east1-b",
+					ACMEDNSZoneName: "acme.based.cloudvoyant.io",
+					LegacyAlias:     "platform-gke",
+				})
+				res, err := driver.Provision(ctx, "gcp-shared", acc, core.ClusterDriverSpec{
+					Org:          "cloudvoyant",
+					BaseDomain:   "based.cloudvoyant.io",
+					ProtectInfra: true,
+				})
+				if err != nil {
+					return err
+				}
+				cloudCh <- res.Cloud
+				gcp.Secret(ctx, acc, "platform-internal-oidc").ApplyT(func(v string) string {
+					secCh <- v
+					return v
+				})
+				return nil
+			}, pulumi.WithMocks("openbase", "platform", mocks))
+
+			// Assert.
+			require.NoError(t, err)
+			require.Equal(t, "gcp", <-cloudCh)
+			require.Equal(t, `{"clientId":"cid","clientSecret":"csec"}`, <-secCh)
+			require.Equal(t, 1, mocks.count("gcp:container/cluster:Cluster"))
+			require.Equal(t, 1, mocks.count("gcp:dns/managedZone:ManagedZone"))
+		})
 	})
 }
 
@@ -364,6 +409,9 @@ func (*gkeTestMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
 	outs := a.Args.Copy()
 	if a.Token == "gcp:organizations/getProject:getProject" {
 		outs["number"] = resource.NewStringProperty("785485436615")
+	}
+	if a.Token == "gcp:secretmanager/getSecretVersion:getSecretVersion" {
+		outs["secretData"] = resource.NewStringProperty(`{"clientId":"cid","clientSecret":"csec"}`)
 	}
 	return outs, nil
 }

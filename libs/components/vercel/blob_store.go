@@ -131,6 +131,13 @@ func NewBlobStore(ctx *pulumi.Context, name string, args *BlobStoreArgs, opts ..
 		args = &BlobStoreArgs{}
 	}
 	spec := *args
+	if spec.Project == nil && spec.VercelProjectID == nil {
+		if env, err := core.ResolveEnvironment(ctx, spec.Environment); err != nil || env != core.EnvShared {
+			if shared, err := core.DefaultShared(ctx); err == nil && shared != nil {
+				spec.Project = LookupProject(shared, "")
+			}
+		}
+	}
 	branchCfg := resolveBlobBranchConfig(ctx, spec)
 	res := &BlobStore{}
 	meta, err := core.InitStateful(ctx, "openbase:vercel:BlobStore", "vercel-blob", res, &res.StatefulMeta, core.StatefulSpec{

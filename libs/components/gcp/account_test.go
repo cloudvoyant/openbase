@@ -282,5 +282,59 @@ func TestAccountUnit(t *testing.T) {
 			require.Equal(t, "835144495", <-refOrgCh)
 			require.Equal(t, "012DEE-8FDFF0-2C02F1", <-refBillingCh)
 		})
+
+		t.Run("when Budgets are configured with Billing.AccountID, then billingbudgets API, quota-project provider, and monthly 50/80/100% budgets are provisioned without AllUpdatesRule", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing:    &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
+					Budgets: []gcp.BudgetSpec{
+						{ProjectID: "devops-466002", DisplayName: "Platform", MonthlyUSD: 150, LegacyTopLevelAlias: "budget-devops-466002"},
+						{ProjectID: "difflab-io", DisplayName: "Difflab", MonthlyUSD: 100, LegacyTopLevelAlias: "budget-difflab-io"},
+					},
+				})
+				return err
+			}, pulumi.WithMocks("openbase", "platform", mocks))
+
+			errNoBilling := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Budgets:    []gcp.BudgetSpec{{ProjectID: "devops-466002", MonthlyUSD: 150}},
+				})
+				return err
+			}, pulumi.WithMocks("openbase", "platform", newGCPMocks()))
+
+			errBadAmt := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing:    &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
+					Budgets:    []gcp.BudgetSpec{{ProjectID: "devops-466002", MonthlyUSD: 0}},
+				})
+				return err
+			}, pulumi.WithMocks("openbase", "platform", newGCPMocks()))
+
+			// Assert.
+			require.NoError(t, err)
+			require.ErrorIs(t, errNoBilling, gcp.ErrBillingAccountRequired)
+			require.ErrorIs(t, errBadAmt, gcp.ErrInvalidBudgetAmount)
+			mocks.assertCount(t, "gcp:billing/budget:Budget", 2)
+			mocks.assertCount(t, "pulumi:providers:gcp", 1)
+			provRec, ok := mocks.findFirst("pulumi:providers:gcp")
+			require.True(t, ok)
+			require.True(t, provRec.inputs["userProjectOverride"].BoolValue())
+			require.Equal(t, "devops-466002", provRec.inputs["billingProject"].StringValue())
+			bRec, ok := mocks.findFirst("gcp:billing/budget:Budget")
+			require.True(t, ok)
+			require.Equal(t, "012DEE-8FDFF0-2C02F1", bRec.inputs["billingAccount"].StringValue())
+			_, hasAllUpdates := bRec.inputs["allUpdatesRule"]
+			require.False(t, hasAllUpdates)
+		})
 	})
 }

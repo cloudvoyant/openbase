@@ -103,19 +103,31 @@ func TestKindeOidcApp(t *testing.T) {
 			}
 		})
 
-		t.Run("when environment credentials or OidcApp sources are missing, then NewProject and NewOidcApp reject with sentinel errors", func(t *testing.T) {
+		t.Run("when environment credentials or OidcApp sources are omitted, then DefaultPlatform/DefaultShared resolve automatically and empty manifests reject with sentinel errors", func(t *testing.T) {
 			// Arrange / Act.
-			errMissingCreds := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			errAutoProj := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, e := kinde.NewProject(ctx, "kinde", &kinde.ProjectArgs{})
 				return e
 			}, pulumi.WithMocks("storefront-shared", "shared", newKindeMocks()))
 
-			errMissingOidcSrc := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			errAutoOidc := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				_, e := kinde.NewOidcApp(ctx, "oidc", &kinde.OidcAppArgs{})
 				return e
 			}, pulumi.WithMocks("storefront", "dev", newKindeMocks()))
 
+			errMissingCreds := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, e := kinde.NewProject(ctx, "kinde", &kinde.ProjectArgs{})
+				return e
+			}, pulumi.WithMocks("storefront-shared", "shared", &emptyStackRefKindeMocks{}))
+
+			errMissingOidcSrc := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, e := kinde.NewOidcApp(ctx, "oidc", &kinde.OidcAppArgs{})
+				return e
+			}, pulumi.WithMocks("storefront", "dev", &emptyStackRefKindeMocks{}))
+
 			// Assert.
+			requireKindeNoErr(t, errAutoProj)
+			requireKindeNoErr(t, errAutoOidc)
 			if !errors.Is(errMissingCreds, kinde.ErrEnvironmentCredentialsRequired) {
 				t.Fatalf("expected ErrEnvironmentCredentialsRequired, got %v", errMissingCreds)
 			}
@@ -276,4 +288,18 @@ func assertKindeEq(t *testing.T, label, got, want string) {
 	if got != want {
 		t.Fatalf("%s = %q, want %q", label, got, want)
 	}
+}
+
+type emptyStackRefKindeMocks struct{}
+
+func (*emptyStackRefKindeMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.PropertyMap, error) {
+	outs := a.Inputs.Copy()
+	if a.TypeToken == "pulumi:pulumi:StackReference" {
+		outs["outputs"] = resource.NewObjectProperty(resource.PropertyMap{})
+	}
+	return a.Name + "_id", outs, nil
+}
+
+func (*emptyStackRefKindeMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	return a.Args, nil
 }
