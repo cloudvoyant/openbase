@@ -282,7 +282,7 @@ func TestClusterUnit(t *testing.T) {
 func ensurePlatformStack(t *testing.T, h *testutils.KindHarness) {
 	t.Helper()
 	h.EnsurePlatform(t, func() {
-		h.UpStack(t, "platform", "platform", func(ctx *pulumi.Context) error {
+		h.UpStack(t, "openbase", "platform", func(ctx *pulumi.Context) error {
 			primary, err := k8s.NewCluster(ctx, "k8s", &k8s.ClusterArgs{
 				Org:        "openbase-int",
 				Kubeconfig: pulumi.String(h.KubeYAML),
