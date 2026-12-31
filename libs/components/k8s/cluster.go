@@ -267,30 +267,15 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	}
 
 	// 2. Pulumi Kubernetes Provider targeting this cluster.
-	provArgs := &kubernetes.ProviderArgs{Kubeconfig: spec.Kubeconfig}
-	if spec.Context != "" {
-		provArgs.Context = pulumi.String(spec.Context)
-	}
-	provOpts := []pulumi.ResourceOption{pulumi.Parent(res)}
-	if len(spec.ProviderDependsOn) > 0 {
-		provOpts = append(provOpts, pulumi.DependsOn(spec.ProviderDependsOn))
-	}
-	prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, provOpts...)
+	prov, err := createClusterProvider(ctx, name, spec, res)
 	if err != nil {
 		return nil, err
 	}
 	res.Provider = prov
 
 	// 3. Optional pinned Apache-2.0 cluster controllers (Envoy Gateway, cert-manager, Knative, agent-sandbox) or caller PreGatewayHook.
-	if err := installClusterAddons(ctx, name, spec.InstallAddons, cfg.gw.TLSClusterIssuer != "", prov, res); err != nil {
+	if err := runClusterAddonsAndHook(ctx, name, spec, cfg, prov, res); err != nil {
 		return nil, err
-	}
-	if spec.PreGatewayHook != nil {
-		hookDeps, err := spec.PreGatewayHook(prov, res)
-		if err != nil {
-			return nil, err
-		}
-		res.AddonResources = append(res.AddonResources, hookDeps...)
 	}
 
 	// 4. Gateway Namespace hosting PublicGateway, optional InternalGateway, and TLS Secrets.
@@ -346,9 +331,7 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	}
 
 	// 8. Publish cross-stack manifest attributes and register Pulumi outputs.
-	if !spec.SkipManifestPublish {
-		res.PublishLink(ctx, buildClusterLink(info, res))
-	}
+	publishClusterLinkIfEnabled(ctx, info, spec, res)
 	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"clusterId":              res.ClusterID,
 		"gatewayNamespace":       res.GatewayNamespace,
@@ -524,6 +507,46 @@ func initClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, res *Cl
 	res.BypassPassword = pw
 	res.ProtectionBypassSecret = pulumix.Secret(pw.Result)
 	return nil
+}
+
+func createClusterProvider(ctx *pulumi.Context, name string, spec ClusterArgs, parent pulumi.Resource) (*kubernetes.Provider, error) {
+	provArgs := &kubernetes.ProviderArgs{Kubeconfig: spec.Kubeconfig}
+	if spec.Context != "" {
+		provArgs.Context = pulumi.String(spec.Context)
+	}
+	provOpts := []pulumi.ResourceOption{pulumi.Parent(parent)}
+	if len(spec.ProviderDependsOn) > 0 {
+		provOpts = append(provOpts, pulumi.DependsOn(spec.ProviderDependsOn))
+	}
+	return kubernetes.NewProvider(ctx, name+"-provider", provArgs, provOpts...)
+}
+
+func runClusterAddonsAndHook(
+	ctx *pulumi.Context,
+	name string,
+	spec ClusterArgs,
+	cfg normalizedClusterConfig,
+	prov *kubernetes.Provider,
+	res *Cluster,
+) error {
+	if err := installClusterAddons(ctx, name, spec.InstallAddons, cfg.gw.TLSClusterIssuer != "", prov, res); err != nil {
+		return err
+	}
+	if spec.PreGatewayHook == nil {
+		return nil
+	}
+	hookDeps, err := spec.PreGatewayHook(prov, res)
+	if err != nil {
+		return err
+	}
+	res.AddonResources = append(res.AddonResources, hookDeps...)
+	return nil
+}
+
+func publishClusterLinkIfEnabled(ctx *pulumi.Context, info core.AccountInfo, spec ClusterArgs, res *Cluster) {
+	if !spec.SkipManifestPublish {
+		res.PublishLink(ctx, buildClusterLink(info, res))
+	}
 }
 
 func installClusterAddons(ctx *pulumi.Context, name string, install, enableCertManager bool, prov *kubernetes.Provider, res *Cluster) error {

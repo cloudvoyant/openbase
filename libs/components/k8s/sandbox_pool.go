@@ -248,16 +248,12 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	}
 
 	// 8. agent-sandbox SandboxTemplate (extensions.agents.x-k8s.io/v1beta1).
-	tols := make([]crds.Toleration, len(spec.Tolerations))
-	for i, t := range spec.Tolerations {
-		tols[i] = crds.Toleration(t)
-	}
 	tmpl, err := crds.NewSandboxTemplate(ctx, name+"-template", crds.SandboxTemplateArgs{
 		Name: meta.CanonicalName, Namespace: nsName, Labels: labels,
 		IdleTTLSecs: spec.IdleTTLSecs, MaxSandboxes: spec.MaxSandboxes,
 		BaseImage: spec.BaseImage, Command: spec.Command, ContainerArgs: spec.ContainerArgs,
 		ServiceAccountName: DefaultSandboxServiceAccount, RuntimeClassName: spec.RuntimeClassName,
-		NodeSelector: spec.NodeSelector, Tolerations: tols,
+		NodeSelector: spec.NodeSelector, Tolerations: convertSandboxTolerations(spec.Tolerations),
 		CPURequest: r.cpuReq, MemoryRequest: r.memReq, CPULimit: r.cpuLim, MemoryLimit: r.memLim,
 	}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn([]pulumi.Resource{ns, sa, np}))
 	if err != nil {
@@ -273,21 +269,7 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	res.RuntimeClassName = pulumi.String(spec.RuntimeClassName).ToStringOutput()
 	res.ServiceAccountName = pulumi.String(DefaultSandboxServiceAccount).ToStringOutput()
 
-	if !spec.SkipManifestPublish {
-		res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
-	}
-	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
-		"canonicalName":      pulumi.String(meta.CanonicalName),
-		"namespace":          pulumi.String(res.Namespace),
-		"templateName":       res.TemplateName,
-		"runtimeClassName":   res.RuntimeClassName,
-		"serviceAccountName": res.ServiceAccountName,
-		"maxSandboxes":       pulumi.Int(res.MaxSandboxes),
-		"idleTtlSecs":        pulumi.Int(res.IdleTTLSecs),
-	}); err != nil {
-		return nil, err
-	}
-	return res, nil
+	return res, finalizeSandboxPoolOutputs(ctx, meta, spec, res)
 }
 
 // LookupSandboxPool resolves a linkable k8s.SandboxPool by alias name from an openbase.LookupEnv ScopeRef.
@@ -331,6 +313,29 @@ func (r *SandboxPoolRef) Link() core.LinkDescriptor {
 }
 
 // Private helpers ------------------------------------------------------------
+
+func convertSandboxTolerations(in []Toleration) []crds.Toleration {
+	out := make([]crds.Toleration, len(in))
+	for i, t := range in {
+		out[i] = crds.Toleration(t)
+	}
+	return out
+}
+
+func finalizeSandboxPoolOutputs(ctx *pulumi.Context, meta core.ResourceMeta, spec SandboxPoolArgs, res *SandboxPool) error {
+	if !spec.SkipManifestPublish {
+		res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
+	}
+	return ctx.RegisterResourceOutputs(res, pulumi.Map{
+		"canonicalName":      pulumi.String(meta.CanonicalName),
+		"namespace":          pulumi.String(res.Namespace),
+		"templateName":       res.TemplateName,
+		"runtimeClassName":   res.RuntimeClassName,
+		"serviceAccountName": res.ServiceAccountName,
+		"maxSandboxes":       pulumi.Int(res.MaxSandboxes),
+		"idleTtlSecs":        pulumi.Int(res.IdleTTLSecs),
+	})
+}
 
 func prepareSandboxPoolArgs(args *SandboxPoolArgs) (SandboxPoolArgs, error) {
 	if args == nil {
