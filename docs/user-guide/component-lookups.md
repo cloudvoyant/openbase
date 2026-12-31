@@ -28,7 +28,7 @@ kindeAcc := kinde.LookupAccount(plat, "kinde")
 cluster := k8s.LookupCluster(plat, "k8s") // or k8s.LookupCluster(plat, "k8s-prod")
 ```
 
-- **Default stack reference:** `<org>/platform/platform` (using `ctx.Organization()`, or `organization` on self-hosted GCS/filestate backends).
+- **Default stack reference (memoized per `*pulumi.Context`):** `<org>/openbase/platform` (using `ctx.Organization()`, or `organization` on self-hosted GCS/filestate backends). Override via Pulumi config `openbase:platformStack`, env var `OPENBASE_PLATFORM_STACK`, or an explicit `stackRef` argument. Components across `openbase`, `gcp`, `neon`, `kinde`, and `vercel` automatically resolve this memoized reference when `Account`, `Project`, or `Cluster` is omitted.
 - **Custom stack reference:** Pass an explicit stack coordinate as the optional second argument:
   ```go
   plat, err := openbase.LookupPlatform(ctx, "acme/custom-platform/platform")

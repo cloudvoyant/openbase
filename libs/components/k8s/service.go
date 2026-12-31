@@ -126,6 +126,8 @@ type ServiceArgs struct {
 	Secrets map[string]pulumi.StringInput
 	// ExtraLabels appends additional Kubernetes labels to managed service resources.
 	ExtraLabels map[string]string
+	// SkipManifestPublish omits publishing this k8s.Service into openbaseManifest when wrapped by a higher-level openbase.Service component.
+	SkipManifestPublish bool
 }
 
 // Service is the provisioned Kubernetes Service handle satisfying core.ServiceResource.
@@ -290,7 +292,9 @@ func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pul
 	}
 
 	// 5. Publish cross-stack Links and register Pulumi outputs.
-	res.PublishLink(ctx, buildServiceLink(meta, res))
+	if !spec.SkipManifestPublish {
+		res.PublishLink(ctx, buildServiceLink(meta, res))
+	}
 	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"canonicalName": pulumi.String(meta.CanonicalName),
 		"namespace":     pulumi.String(res.Namespace),

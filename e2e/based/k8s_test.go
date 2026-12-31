@@ -81,7 +81,7 @@ outputs:
 
 			// Assert.
 			require.NotEqual(t, 0, code)
-			require.Contains(t, stderr, "no k8s-cluster entry in platform stack")
+			require.Contains(t, stderr, "no openbase-cluster or k8s-cluster entry in platform stack")
 		})
 	})
 

@@ -79,6 +79,8 @@ type SandboxPoolArgs struct {
 	EgressAllowCIDRs []string
 	// ExtraLabels appends additional Kubernetes labels to sandbox pool resources.
 	ExtraLabels map[string]string
+	// SkipManifestPublish omits publishing this k8s.SandboxPool into openbaseManifest when wrapped by a higher-level openbase.SandboxPool component.
+	SkipManifestPublish bool
 }
 
 // SandboxPool is the provisioned isolated agent sandbox pool handle satisfying core.StatelessResource.
@@ -271,7 +273,9 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 	res.RuntimeClassName = pulumi.String(spec.RuntimeClassName).ToStringOutput()
 	res.ServiceAccountName = pulumi.String(DefaultSandboxServiceAccount).ToStringOutput()
 
-	res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
+	if !spec.SkipManifestPublish {
+		res.PublishLink(ctx, buildSandboxPoolLink(meta, res))
+	}
 	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"canonicalName":      pulumi.String(meta.CanonicalName),
 		"namespace":          pulumi.String(res.Namespace),
@@ -294,10 +298,10 @@ func LookupSandboxPool(scope *core.ScopeRef, name string) *SandboxPoolRef {
 	alias := []string{name}
 	return &SandboxPoolRef{
 		Name:         name,
-		Namespace:    scope.ManifestAttr("k8s-sandbox-pool", alias, "namespace"),
-		TemplateName: scope.ManifestAttr("k8s-sandbox-pool", alias, "templateName"),
-		IdleTTLSecs:  scope.ManifestAttr("k8s-sandbox-pool", alias, "idleTtlSecs"),
-		MaxSandboxes: scope.ManifestAttr("k8s-sandbox-pool", alias, "maxSandboxes"),
+		Namespace:    scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "namespace"),
+		TemplateName: scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "templateName"),
+		IdleTTLSecs:  scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "idleTtlSecs"),
+		MaxSandboxes: scope.ManifestKindsAttr([]string{"openbase-sandbox-pool", "k8s-sandbox-pool"}, alias, "maxSandboxes"),
 	}
 }
 

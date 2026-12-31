@@ -282,7 +282,7 @@ func findBoundService(c *Client, outputs *StackOutputs, env, svcName string) (*S
 
 func isServiceResource(res ManifestResource) bool {
 	switch res.Kind {
-	case "k8s-service", "gcp-cloud-run", "vercel-webapp", "vercel-web-app", "synthetic-service":
+	case "openbase-service", "k8s-service", "gcp-cloud-run", "vercel-webapp", "vercel-web-app", "synthetic-service":
 		return true
 	default:
 		_, hasVis := res.Attributes["visibility"]

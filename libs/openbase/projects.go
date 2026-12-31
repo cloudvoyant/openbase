@@ -149,10 +149,12 @@ func (c *Client) ListProjects(ctx context.Context) ([]ProjectGroup, error) {
 // Private helpers ------------------------------------------------------------
 
 func compareProjectGroup(a, b ProjectGroup) int {
-	if a.Project == "platform" && b.Project != "platform" {
+	aPlat := a.Project == "openbase" || a.Project == "platform"
+	bPlat := b.Project == "openbase" || b.Project == "platform"
+	if aPlat && !bPlat {
 		return -1
 	}
-	if b.Project == "platform" && a.Project != "platform" {
+	if bPlat && !aPlat {
 		return 1
 	}
 	return strings.Compare(a.Project, b.Project)

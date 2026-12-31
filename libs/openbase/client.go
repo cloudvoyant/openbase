@@ -98,10 +98,17 @@ func ProviderFromKind(kind string) string {
 	return trimmed
 }
 
-// Outputs reads the platform stack's outputs and openbaseManifest.
+// Outputs reads the platform stack's outputs and openbaseManifest (preferring <org>/openbase/platform with fallback to legacy <org>/platform/platform).
 func (p *Platform) Outputs(ctx context.Context) (*StackOutputs, error) {
-	org := p.client.ResolveOrg(ctx, "platform", "platform")
-	return p.client.ReadStackOutputs(ctx, FormatStackRef(org, "platform", "platform"))
+	if override := strings.TrimSpace(p.client.Env("OPENBASE_PLATFORM_STACK")); override != "" {
+		return p.client.ReadStackOutputs(ctx, override)
+	}
+	org := p.client.ResolveOrg(ctx, "openbase", "platform")
+	if out, err := p.client.ReadStackOutputs(ctx, FormatStackRef(org, "openbase", "platform")); err == nil {
+		return out, nil
+	}
+	legacyOrg := p.client.ResolveOrg(ctx, "platform", "platform")
+	return p.client.ReadStackOutputs(ctx, FormatStackRef(legacyOrg, "platform", "platform"))
 }
 
 // Accounts lists all Tier-1 organization accounts and foundations exported in the platform stack's openbaseManifest.

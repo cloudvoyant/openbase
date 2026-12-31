@@ -154,6 +154,12 @@ type ClusterArgs struct {
 	AllowedProjects []string
 	// InstallAddons optionally applies upstream Apache-2.0 Envoy Gateway, cert-manager, Knative Serving, and agent-sandbox manifests via Pulumi.
 	InstallAddons bool
+	// ProviderDependsOn optionally delays Kubernetes provider creation until backing cloud infrastructure (such as GKE nodes) is ready.
+	ProviderDependsOn []pulumi.Resource
+	// PreGatewayHook optionally installs cluster add-ons (such as Helm releases) using the created Provider before GatewayNamespace, Certificates, and Gateways are provisioned.
+	PreGatewayHook func(prov *kubernetes.Provider, cluster *Cluster) ([]pulumi.Resource, error)
+	// SkipManifestPublish omits publishing this k8s.Cluster into openbaseManifest when wrapped by a higher-level openbase.Cluster component.
+	SkipManifestPublish bool
 	// ExtraLabels appends additional Kubernetes labels to cluster-owned namespaces and resources.
 	ExtraLabels map[string]string
 }
@@ -265,15 +271,26 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	if spec.Context != "" {
 		provArgs.Context = pulumi.String(spec.Context)
 	}
-	prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, pulumi.Parent(res))
+	provOpts := []pulumi.ResourceOption{pulumi.Parent(res)}
+	if len(spec.ProviderDependsOn) > 0 {
+		provOpts = append(provOpts, pulumi.DependsOn(spec.ProviderDependsOn))
+	}
+	prov, err := kubernetes.NewProvider(ctx, name+"-provider", provArgs, provOpts...)
 	if err != nil {
 		return nil, err
 	}
 	res.Provider = prov
 
-	// 3. Optional pinned Apache-2.0 cluster controllers (Envoy Gateway, cert-manager, Knative, agent-sandbox).
+	// 3. Optional pinned Apache-2.0 cluster controllers (Envoy Gateway, cert-manager, Knative, agent-sandbox) or caller PreGatewayHook.
 	if err := installClusterAddons(ctx, name, spec.InstallAddons, cfg.gw.TLSClusterIssuer != "", prov, res); err != nil {
 		return nil, err
+	}
+	if spec.PreGatewayHook != nil {
+		hookDeps, err := spec.PreGatewayHook(prov, res)
+		if err != nil {
+			return nil, err
+		}
+		res.AddonResources = append(res.AddonResources, hookDeps...)
 	}
 
 	// 4. Gateway Namespace hosting PublicGateway, optional InternalGateway, and TLS Secrets.
@@ -329,7 +346,9 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	}
 
 	// 8. Publish cross-stack manifest attributes and register Pulumi outputs.
-	res.PublishLink(ctx, buildClusterLink(info, res))
+	if !spec.SkipManifestPublish {
+		res.PublishLink(ctx, buildClusterLink(info, res))
+	}
 	if err := ctx.RegisterResourceOutputs(res, pulumi.Map{
 		"clusterId":              res.ClusterID,
 		"gatewayNamespace":       res.GatewayNamespace,
@@ -343,7 +362,7 @@ func NewCluster(ctx *pulumi.Context, name string, args *ClusterArgs, opts ...pul
 	return res, nil
 }
 
-// LookupCluster resolves a k8s.Cluster by optional alias name from an infra/platform ScopeRef.
+// LookupCluster resolves a k8s.Cluster (or openbase.Cluster) by optional alias name from an infra/platform ScopeRef.
 // When multiple clusters exist in openbaseManifest and no alias is supplied, resolving outputs fails with core.ErrAmbiguousResource.
 func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	if plat == nil {
@@ -353,12 +372,38 @@ func LookupCluster(plat *core.ScopeRef, name ...string) *ClusterRef {
 	if len(name) > 0 {
 		providerKey = goutils.OrDefault(name[0], "k8s")
 	}
-	attr := func(key string, fallback ...string) pulumi.StringOutput {
-		return pulumix.Unsecret(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+	return buildClusterRef(providerKey, func(key string, fallback ...string) pulumi.StringOutput {
+		return pulumix.Unsecret(plat.ManifestKindsAttr([]string{"openbase-cluster", "k8s-cluster"}, name, key, fallback...))
+	}, func(key string, fallback ...string) pulumi.StringOutput {
+		return pulumix.Secret(plat.ManifestKindsAttr([]string{"openbase-cluster", "k8s-cluster"}, name, key, fallback...))
+	})
+}
+
+// LookupClusterByName resolves a k8s.Cluster (or openbase.Cluster) using a dynamic cluster alias Output (for example openbase.Project.DefaultCluster).
+func LookupClusterByName(plat *core.ScopeRef, dynamicName pulumi.StringOutput) *ClusterRef {
+	if plat == nil {
+		return nil
 	}
-	secAttr := func(key string, fallback ...string) pulumi.StringOutput {
-		return pulumix.Secret(plat.ManifestAttr("k8s-cluster", name, key, fallback...))
+	return buildClusterRef("openbase-dynamic", func(key string, fallback ...string) pulumi.StringOutput {
+		return pulumix.Unsecret(plat.ManifestKindsAttrByName([]string{"openbase-cluster", "k8s-cluster"}, dynamicName, key, fallback...))
+	}, func(key string, fallback ...string) pulumi.StringOutput {
+		return pulumix.Secret(plat.ManifestKindsAttrByName([]string{"openbase-cluster", "k8s-cluster"}, dynamicName, key, fallback...))
+	})
+}
+
+// ManifestAttributes returns all cross-stack manifest attributes describing this k8s.Cluster (used by openbase.NewCluster).
+func (c *Cluster) ManifestAttributes() map[string]pulumi.StringOutput {
+	if c == nil {
+		return nil
 	}
+	return buildClusterLink(c.OpenBaseAccount(), c).Attributes
+}
+
+func buildClusterRef(
+	providerKey string,
+	attr func(key string, fallback ...string) pulumi.StringOutput,
+	secAttr func(key string, fallback ...string) pulumi.StringOutput,
+) *ClusterRef {
 	clusterID := attr("clusterId")
 	baseDomain := attr("baseDomain", "k8sBaseDomain")
 	gwNS := attr("gatewayNamespace")
