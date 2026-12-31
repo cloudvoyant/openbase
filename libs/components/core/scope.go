@@ -259,8 +259,8 @@ func (r *ScopeRef) Output(key string) pulumi.StringOutput {
 	if r == nil || r.sr == nil {
 		return pulumi.String("").ToStringOutput()
 	}
-	return r.sr.GetOutput(pulumi.String(key)).ApplyT(func(v any) string {
-		if s, ok := v.(string); ok {
+	return r.sr.Outputs.ApplyT(func(outs map[string]any) string {
+		if s, ok := outs[key].(string); ok {
 			return s
 		}
 		return ""
@@ -307,15 +307,14 @@ func (r *ScopeRef) ManifestKindsAttrByName(kinds []string, dynamicName pulumi.St
 			return r.resolveLocalManifestAttr(kinds, strings.TrimSpace(name), attrKey), nil
 		}).(pulumi.StringOutput)
 	}
-	manifestOut := r.sr.GetOutput(pulumi.String(ManifestOutputKey))
-	fallbackOut := pulumi.String("").ToStringOutput()
-	if topKey != "" {
-		fallbackOut = r.Output(topKey)
-	}
-	return pulumi.All(dynamicName, manifestOut, fallbackOut).ApplyT(func(vals []any) (string, error) {
+	return pulumi.All(dynamicName, r.sr.Outputs).ApplyT(func(vals []any) (string, error) {
 		name, _ := vals[0].(string)
-		fallback, _ := vals[2].(string)
-		return extractRemoteAttrValue(vals[1], kinds, strings.TrimSpace(name), attrKey, fallback)
+		outs, _ := vals[1].(map[string]any)
+		fallback := ""
+		if topKey != "" {
+			fallback, _ = outs[topKey].(string)
+		}
+		return extractRemoteAttrValue(outs[ManifestOutputKey], kinds, strings.TrimSpace(name), attrKey, fallback)
 	}).(pulumi.StringOutput)
 }
 
@@ -635,14 +634,12 @@ func (r *ScopeRef) collectLocalDescriptorsByKinds(kinds []string) ([]LinkDescrip
 }
 
 func (r *ScopeRef) resolveRemoteManifestAttr(kinds []string, explicitName, attrKey, topKey string) pulumi.StringOutput {
-	manifestOut := r.sr.GetOutput(pulumi.String(ManifestOutputKey))
-	fallbackOut := pulumi.String("").ToStringOutput()
-	if topKey != "" {
-		fallbackOut = r.Output(topKey)
-	}
-	return pulumi.All(manifestOut, fallbackOut).ApplyT(func(vals []any) (string, error) {
-		fallback, _ := vals[1].(string)
-		return extractRemoteAttrValue(vals[0], kinds, explicitName, attrKey, fallback)
+	return r.sr.Outputs.ApplyT(func(outs map[string]any) (string, error) {
+		fallback := ""
+		if topKey != "" {
+			fallback, _ = outs[topKey].(string)
+		}
+		return extractRemoteAttrValue(outs[ManifestOutputKey], kinds, explicitName, attrKey, fallback)
 	}).(pulumi.StringOutput)
 }
 

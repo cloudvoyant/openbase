@@ -345,10 +345,10 @@ func TestGKEClusterContracts(t *testing.T) {
 					return err
 				}
 				cloudCh <- res.Cloud
-				gcp.Secret(ctx, acc, "platform-internal-oidc").ApplyT(func(v string) string {
+				ctx.Export("oidcSecret", gcp.Secret(ctx, acc, "platform-internal-oidc").ApplyT(func(v string) string {
 					secCh <- v
 					return v
-				})
+				}))
 				return nil
 			}, pulumi.WithMocks("openbase", "platform", mocks))
 
