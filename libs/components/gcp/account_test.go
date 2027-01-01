@@ -173,7 +173,10 @@ func TestAccountUnit(t *testing.T) {
 			require.Equal(t, "billing_export", <-refDSCh)
 			require.Equal(t, "https://console.cloud.google.com/billing/012DEE-8FDFF0-2C02F1/export", <-refURLCh)
 
-			platMocks.assertCount(t, "gcp:projects/service:Service", 9)
+			platMocks.assertCount(t, "gcp:projects/service:Service", 10)
+			billingSvc, ok := platMocks.findByName("gcp:projects/service:Service", "gcp-api-cloudbilling")
+			require.True(t, ok)
+			require.Equal(t, "cloudbilling.googleapis.com", billingSvc.inputs["service"].StringValue())
 			bqSvc, ok := platMocks.findByName("gcp:projects/service:Service", "gcp-api-bigquery")
 			require.True(t, ok)
 			require.Equal(t, "bigquery.googleapis.com", bqSvc.inputs["service"].StringValue())
@@ -324,7 +327,10 @@ func TestAccountUnit(t *testing.T) {
 			require.NoError(t, err)
 			require.ErrorIs(t, errNoBilling, gcp.ErrBillingAccountRequired)
 			require.ErrorIs(t, errBadAmt, gcp.ErrInvalidBudgetAmount)
-			mocks.assertCount(t, "gcp:projects/service:Service", 9)
+			mocks.assertCount(t, "gcp:projects/service:Service", 10)
+			billingSvc, ok := mocks.findByName("gcp:projects/service:Service", "gcp-api-cloudbilling")
+			require.True(t, ok)
+			require.Equal(t, "cloudbilling.googleapis.com", billingSvc.inputs["service"].StringValue())
 			budgetAPI, ok := mocks.findByName("gcp:projects/service:Service", "gcp-api-billingbudgets")
 			require.True(t, ok)
 			require.Equal(t, "billingbudgets.googleapis.com", budgetAPI.inputs["service"].StringValue())
@@ -435,6 +441,80 @@ func TestAccountUnit(t *testing.T) {
 			require.True(t, importRec.retainOnDelete)
 			require.Equal(t, "projects/devops-466002/locations/us-east1/repositories/cloudvoyant-docker-registry", importRec.importID)
 			require.Equal(t, "cloudvoyant-docker-registry", importRec.inputs["repositoryId"].StringValue())
+		})
+
+		t.Run("when Billing.UserMembers and Billing.ViewerMembers are configured", func(t *testing.T) {
+			// Arrange.
+			mocks := newGCPMocks()
+			var iamCount int
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing: &gcp.BillingConfig{
+						AccountID: "012DEE-8FDFF0-2C02F1",
+						UserMembers: []string{
+							"github-actions@devops-466002.iam.gserviceaccount.com",
+							"serviceAccount:github-actions@devops-466002.iam.gserviceaccount.com",
+							"   ",
+						},
+						ViewerMembers: []string{
+							"github-actions@devops-466002.iam.gserviceaccount.com",
+							"user:ops@cloudvoyant.io",
+						},
+					},
+				})
+				if err != nil {
+					return err
+				}
+				iamCount = len(acc.BillingIAMMembers)
+				return nil
+			}, pulumi.WithMocks("platform", "platform", mocks))
+
+			errMissingAccount := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					Billing: &gcp.BillingConfig{
+						UserMembers: []string{"github-actions@devops-466002.iam.gserviceaccount.com"},
+					},
+				})
+				return err
+			}, pulumi.WithMocks("platform", "platform", newGCPMocks()))
+
+			// Assert.
+			t.Run("then cloudbilling API is enabled and deduplicated normalized roles/billing.{user,viewer} bindings are provisioned", func(t *testing.T) {
+				require.NoError(t, err)
+				require.Equal(t, 3, iamCount)
+				mocks.assertCount(t, "gcp:projects/service:Service", 9)
+				billingSvc, ok := mocks.findByName("gcp:projects/service:Service", "gcp-api-cloudbilling")
+				require.True(t, ok)
+				require.Equal(t, "cloudbilling.googleapis.com", billingSvc.inputs["service"].StringValue())
+
+				mocks.assertCount(t, "gcp:billing/accountIamMember:AccountIamMember", 3)
+				userRec, ok := mocks.findByName("gcp:billing/accountIamMember:AccountIamMember", "gcp-billing-user-0")
+				require.True(t, ok)
+				require.Equal(t, "012DEE-8FDFF0-2C02F1", userRec.inputs["billingAccountId"].StringValue())
+				require.Equal(t, "roles/billing.user", userRec.inputs["role"].StringValue())
+				require.Equal(t, "serviceAccount:github-actions@devops-466002.iam.gserviceaccount.com", userRec.inputs["member"].StringValue())
+
+				viewerSA, ok := mocks.findByName("gcp:billing/accountIamMember:AccountIamMember", "gcp-billing-viewer-0")
+				require.True(t, ok)
+				require.Equal(t, "012DEE-8FDFF0-2C02F1", viewerSA.inputs["billingAccountId"].StringValue())
+				require.Equal(t, "roles/billing.viewer", viewerSA.inputs["role"].StringValue())
+				require.Equal(t, "serviceAccount:github-actions@devops-466002.iam.gserviceaccount.com", viewerSA.inputs["member"].StringValue())
+
+				viewerUser, ok := mocks.findByName("gcp:billing/accountIamMember:AccountIamMember", "gcp-billing-viewer-1")
+				require.True(t, ok)
+				require.Equal(t, "roles/billing.viewer", viewerUser.inputs["role"].StringValue())
+				require.Equal(t, "user:ops@cloudvoyant.io", viewerUser.inputs["member"].StringValue())
+			})
+
+			t.Run("then configuring Billing IAM members without Billing.AccountID returns ErrBillingAccountRequired", func(t *testing.T) {
+				require.ErrorIs(t, errMissingAccount, gcp.ErrBillingAccountRequired)
+			})
 		})
 	})
 }

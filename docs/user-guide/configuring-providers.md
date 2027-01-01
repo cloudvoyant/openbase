@@ -36,6 +36,8 @@ gcpAcc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
 	OrgID:      "835144495",
 	Billing: &gcp.BillingConfig{
 		AccountID:       "012DEE-8FDFF0-2C02F1",
+		UserMembers:     []string{"github-actions@devops-466002.iam.gserviceaccount.com"}, // optional: grants roles/billing.user for CI-managed product projects
+		ViewerMembers:   []string{"github-actions@devops-466002.iam.gserviceaccount.com"}, // optional: grants roles/billing.viewer for CI refresh/preview
 		ExportDatasetID: "billing_export", // optional: manages protected BigQuery dataset for Cloud Billing + GKE Cost Allocation
 	},
 	Location:   "us-east1",
