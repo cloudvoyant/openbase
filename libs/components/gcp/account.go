@@ -229,16 +229,8 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 
 	// 4. Optional Cloud Billing account IAM bindings (roles/billing.user and roles/billing.viewer).
 	billingAccountID := accountBillingID(spec)
-	for _, binding := range collectBillingIAMBindings(name, spec) {
-		iamMem, err := billing.NewAccountIamMember(ctx, binding.logicalName, &billing.AccountIamMemberArgs{
-			BillingAccountId: pulumi.String(billingAccountID),
-			Role:             pulumi.String(binding.role),
-			Member:           pulumi.String(binding.member),
-		}, parent, svcDeps)
-		if err != nil {
-			return nil, err
-		}
-		res.BillingIAMMembers = append(res.BillingIAMMembers, iamMem)
+	if err := attachAccountBillingIAM(ctx, name, billingAccountID, spec, parent, svcDeps, res); err != nil {
+		return nil, err
 	}
 
 	// 5. Optional protected BigQuery Cloud Billing export dataset.
@@ -261,42 +253,8 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 	}
 
 	// 6. Optional monthly Google Cloud Billing alert budgets (via explicit quota-project GCP provider).
-	var billingProv *gcppkg.Provider
-	if len(spec.Budgets) > 0 {
-		// Billing Budgets API requires an explicit quota/billing project header so local ADC quota defaults never trigger USER_PROJECT_DENIED.
-		billingProv, err = gcppkg.NewProvider(ctx, name+"-billing-budgets-provider", &gcppkg.ProviderArgs{
-			Project:             spec.GCPProject,
-			BillingProject:      spec.GCPProject,
-			UserProjectOverride: pulumi.Bool(true),
-		}, parent)
-		if err != nil {
-			return nil, err
-		}
-	}
-	for idx, b := range spec.Budgets {
-		projID := strings.TrimSpace(b.ProjectID)
-		logicalName := resolveBudgetLogicalName(name, idx, b, projID)
-		displayName := defaultStr(strings.TrimSpace(b.DisplayName), defaultStr(projID, logicalName))
-		// Omit AllUpdatesRule so Google Cloud Billing sends alerts to Billing Account Admins/Users by default without requiring a Pub/Sub topic or Monitoring channel.
-		budget, err := billing.NewBudget(ctx, logicalName, &billing.BudgetArgs{
-			BillingAccount: pulumi.String(billingAccountID),
-			DisplayName:    pulumi.String(displayName),
-			BudgetFilter: &billing.BudgetBudgetFilterArgs{
-				CalendarPeriod: pulumi.String("MONTH"),
-				Projects:       pulumi.StringArray{pulumi.Sprintf("projects/%s", resolveBudgetProjectNumber(ctx, projID, spec, res))},
-			},
-			Amount: &billing.BudgetAmountArgs{
-				SpecifiedAmount: &billing.BudgetAmountSpecifiedAmountArgs{
-					CurrencyCode: pulumi.String("USD"),
-					Units:        pulumi.String(strconv.Itoa(b.MonthlyUSD)),
-				},
-			},
-			ThresholdRules: buildBudgetThresholdRules(b.Thresholds),
-		}, parent, pulumi.Provider(billingProv), svcDeps)
-		if err != nil {
-			return nil, err
-		}
-		res.Budgets = append(res.Budgets, budget)
+	if err := provisionAccountBudgets(ctx, name, billingAccountID, spec, parent, svcDeps, res); err != nil {
+		return nil, err
 	}
 
 	// 7. Optional protected shared Docker Artifact Registry repository and wildcard Cloud Load Balancer.
@@ -535,6 +493,74 @@ func attachAccountOIDCProviders(ctx *pulumi.Context, name string, spec AccountAr
 		}
 		res.OIDCProviders[issuer.ID] = prov
 		res.OIDCProviderNames[issuer.ID] = prov.Name
+	}
+	return nil
+}
+
+func attachAccountBillingIAM(
+	ctx *pulumi.Context,
+	name, billingAccountID string,
+	spec AccountArgs,
+	parent, svcDeps pulumi.ResourceOption,
+	res *Account,
+) error {
+	for _, binding := range collectBillingIAMBindings(name, spec) {
+		iamMem, err := billing.NewAccountIamMember(ctx, binding.logicalName, &billing.AccountIamMemberArgs{
+			BillingAccountId: pulumi.String(billingAccountID),
+			Role:             pulumi.String(binding.role),
+			Member:           pulumi.String(binding.member),
+		}, parent, svcDeps)
+		if err != nil {
+			return err
+		}
+		res.BillingIAMMembers = append(res.BillingIAMMembers, iamMem)
+	}
+	return nil
+}
+
+func provisionAccountBudgets(
+	ctx *pulumi.Context,
+	name, billingAccountID string,
+	spec AccountArgs,
+	parent, svcDeps pulumi.ResourceOption,
+	res *Account,
+) error {
+	if len(spec.Budgets) == 0 {
+		return nil
+	}
+	// Billing Budgets API requires an explicit quota/billing project header so local ADC quota defaults never trigger USER_PROJECT_DENIED.
+	billingProv, err := gcppkg.NewProvider(ctx, name+"-billing-budgets-provider", &gcppkg.ProviderArgs{
+		Project:             spec.GCPProject,
+		BillingProject:      spec.GCPProject,
+		UserProjectOverride: pulumi.Bool(true),
+	}, parent)
+	if err != nil {
+		return err
+	}
+	for idx, b := range spec.Budgets {
+		projID := strings.TrimSpace(b.ProjectID)
+		logicalName := resolveBudgetLogicalName(name, idx, b, projID)
+		displayName := defaultStr(strings.TrimSpace(b.DisplayName), defaultStr(projID, logicalName))
+		// Omit AllUpdatesRule so Google Cloud Billing sends alerts to Billing Account Admins/Users by default without requiring a Pub/Sub topic or Monitoring channel.
+		budget, err := billing.NewBudget(ctx, logicalName, &billing.BudgetArgs{
+			BillingAccount: pulumi.String(billingAccountID),
+			DisplayName:    pulumi.String(displayName),
+			BudgetFilter: &billing.BudgetBudgetFilterArgs{
+				CalendarPeriod: pulumi.String("MONTH"),
+				Projects:       pulumi.StringArray{pulumi.Sprintf("projects/%s", resolveBudgetProjectNumber(ctx, projID, spec, res))},
+			},
+			Amount: &billing.BudgetAmountArgs{
+				SpecifiedAmount: &billing.BudgetAmountSpecifiedAmountArgs{
+					CurrencyCode: pulumi.String("USD"),
+					Units:        pulumi.String(strconv.Itoa(b.MonthlyUSD)),
+				},
+			},
+			ThresholdRules: buildBudgetThresholdRules(b.Thresholds),
+		}, parent, pulumi.Provider(billingProv), svcDeps)
+		if err != nil {
+			return err
+		}
+		res.Budgets = append(res.Budgets, budget)
 	}
 	return nil
 }
