@@ -28,7 +28,7 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | `GCPProject` | `pulumi.StringPtrInput` | No | Target GCP project ID (falls back to Pulumi `gcp:project` config). |
 | `GCPProjectNumber` | `string` | No | *Deprecated (`DIFF-453`):* Omit to auto-resolve from `GCPProject` via `organizations.LookupProjectOutput`. |
 | `OrgID` | `string` | No | Numeric GCP organization ID (e.g., `"835144495"`) inherited by managed per-product `gcp.Project` stacks. |
-| `Billing` | `*BillingConfig` | No | Optional GCP Cloud Billing account ID (`AccountID`) and protected BigQuery billing export dataset config (`ExportDatasetID`, `ExportLocation` default `"US"`, `ImportExportDatasetID`). |
+| `Billing` | `*BillingConfig` | No | Optional GCP Cloud Billing account ID (`AccountID`, auto-enables `cloudbilling.googleapis.com`), declarative billing IAM members (`UserMembers` for `roles/billing.user`, `ViewerMembers` for `roles/billing.viewer`), and protected BigQuery billing export dataset config (`ExportDatasetID`, `ExportLocation` default `"US"`, `ImportExportDatasetID`). |
 | `Budgets` | `[]BudgetSpec` | No | Optional monthly Google Cloud Billing alert budgets (50%/80%/100% spend thresholds) attached to `Billing.AccountID`. |
 | `ArtifactRegistry` | `*ArtifactRegistryConfig` | No | Optional shared platform-level Docker Artifact Registry (`RepositoryID`, `Location` default `AccountArgs.Location`, `Description`, `ImportRepositoryID`) always guarded with `Protect(true)` and `RetainOnDelete(true)` so GKE nodes in the platform project pull images natively with zero cross-project IAM. |
 | `Location` | `string` | No | Default GCP region (for example `"us-central1"`). |
@@ -50,6 +50,7 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | `GCPProjectNumber` | `pulumi.StringOutput` | Resolved GCP project number. |
 | `OrgID` | `pulumi.StringOutput` | Normalized GCP organization ID exported to `openbaseManifest` and `AccountRef`. |
 | `BillingAccount` | `pulumi.StringOutput` | Normalized GCP billing account ID exported to `openbaseManifest` and `AccountRef`. |
+| `BillingIAMMembers` | `[]*billing.AccountIamMember` | Optional Cloud Billing IAM bindings provisioned from `Billing.UserMembers` and `Billing.ViewerMembers` (`Account` only). |
 | `BillingExportDataset` | `*bigquery.Dataset` | Protected BigQuery billing export dataset (`Account` only; `nil` when omitted). |
 | `BillingExportDatasetID` | `pulumi.StringOutput` | BigQuery billing export dataset ID exported to `openbaseManifest` and `AccountRef`. |
 | `BillingExportSetupURL` | `pulumi.StringOutput` | 1-click Google Cloud Console billing export URL (`https://console.cloud.google.com/billing/<BillingAccount>/export`) because GCP has no API for enabling the billing export toggle itself. |

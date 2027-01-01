@@ -27,8 +27,8 @@ var (
 	_ AccountInput         = (*Account)(nil)
 	_ AccountInput         = (*AccountRef)(nil)
 
-	// ErrBillingAccountRequired reports Budgets configured on gcp.Account without Billing.AccountID.
-	ErrBillingAccountRequired = errors.New("gcp: Billing.AccountID is required when Budgets are configured")
+	// ErrBillingAccountRequired reports Budgets or Billing IAM members configured on gcp.Account without Billing.AccountID.
+	ErrBillingAccountRequired = errors.New("gcp: Billing.AccountID is required when Budgets or Billing IAM members are configured")
 	// ErrInvalidBudgetAmount reports a non-positive MonthlyUSD value on a BudgetSpec.
 	ErrInvalidBudgetAmount = errors.New("gcp: BudgetSpec MonthlyUSD must be greater than zero")
 )
@@ -38,10 +38,14 @@ type AccountInput interface {
 	gcpAccountValues() gcpAccountData
 }
 
-// BillingConfig configures GCP Cloud Billing linkage and optional BigQuery billing export dataset management on gcp.Account.
+// BillingConfig configures GCP Cloud Billing linkage, optional billing account IAM bindings, and optional BigQuery billing export dataset management on gcp.Account.
 type BillingConfig struct {
-	// AccountID is the GCP billing account ID (e.g. "012DEE-8FDFF0-2C02F1") inherited by managed per-product gcp.Project stacks.
+	// AccountID is the GCP billing account ID (e.g. "012DEE-8FDFF0-2C02F1") inherited by managed per-product gcp.Project stacks. When set, gcp.Account automatically enables cloudbilling.googleapis.com on the platform project.
 	AccountID string
+	// UserMembers lists GCP IAM principals granted roles/billing.user on AccountID (e.g. "serviceAccount:github-actions@devops-466002.iam.gserviceaccount.com" or a bare "*.gserviceaccount.com" email) so CI can associate managed product projects with the billing account.
+	UserMembers []string
+	// ViewerMembers lists GCP IAM principals granted roles/billing.viewer on AccountID (e.g. "serviceAccount:github-actions@devops-466002.iam.gserviceaccount.com" or a bare "*.gserviceaccount.com" email) so CI can inspect billing linkage during refresh and preview.
+	ViewerMembers []string
 	// ExportDatasetID optionally creates or adopts a protected BigQuery dataset (e.g. "billing_export") for Cloud Billing and GKE Cost Allocation export.
 	ExportDatasetID string
 	// ExportLocation optionally sets the BigQuery dataset location for ExportDatasetID (defaults to "US").
@@ -114,6 +118,8 @@ type Account struct {
 	OIDCProviders        map[string]*iam.WorkloadIdentityPoolProvider
 	OIDCProviderNames    map[string]pulumi.StringOutput
 	KeyRing              *kms.KeyRing
+	// BillingIAMMembers lists the optional Cloud Billing account IAM bindings provisioned from Billing.UserMembers and Billing.ViewerMembers.
+	BillingIAMMembers []*billing.AccountIamMember
 	// BillingExportDataset is the optional protected BigQuery dataset for Cloud Billing and GKE Cost Allocation export (nil when BillingExportDatasetID is unset).
 	BillingExportDataset *bigquery.Dataset
 	// Budgets lists the optional monthly Google Cloud Billing budgets provisioned by AccountArgs.Budgets.
@@ -186,7 +192,7 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 	}
 	parent := pulumi.Parent(res)
 
-	// 1. Account-level GCP service APIs (plus bigquery/billingbudgets when Billing features are configured).
+	// 1. Account-level GCP service APIs (plus cloudbilling/bigquery/billingbudgets when Billing features are configured).
 	if err := enableAccountServices(ctx, name, spec, res); err != nil {
 		return nil, err
 	}
@@ -221,7 +227,21 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		res.KeyRingID = kr.ID().ToStringOutput()
 	}
 
-	// 4. Optional protected BigQuery Cloud Billing export dataset.
+	// 4. Optional Cloud Billing account IAM bindings (roles/billing.user and roles/billing.viewer).
+	billingAccountID := accountBillingID(spec)
+	for _, binding := range collectBillingIAMBindings(name, spec) {
+		iamMem, err := billing.NewAccountIamMember(ctx, binding.logicalName, &billing.AccountIamMemberArgs{
+			BillingAccountId: pulumi.String(billingAccountID),
+			Role:             pulumi.String(binding.role),
+			Member:           pulumi.String(binding.member),
+		}, parent, svcDeps)
+		if err != nil {
+			return nil, err
+		}
+		res.BillingIAMMembers = append(res.BillingIAMMembers, iamMem)
+	}
+
+	// 5. Optional protected BigQuery Cloud Billing export dataset.
 	if hasBillingExportDataset(spec) {
 		dsCfg := resolveBillingExportConfig(spec)
 		ds, err := bigquery.NewDataset(ctx, name+"-billing-export", &bigquery.DatasetArgs{
@@ -237,10 +257,10 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		}
 		res.BillingExportDataset = ds
 		res.BillingExportDatasetID = ds.DatasetId
-		res.BillingExportSetupURL = billingExportSetupURL(accountBillingID(spec))
+		res.BillingExportSetupURL = billingExportSetupURL(billingAccountID)
 	}
 
-	// 5. Optional monthly Google Cloud Billing alert budgets (via explicit quota-project GCP provider).
+	// 6. Optional monthly Google Cloud Billing alert budgets (via explicit quota-project GCP provider).
 	var billingProv *gcppkg.Provider
 	if len(spec.Budgets) > 0 {
 		// Billing Budgets API requires an explicit quota/billing project header so local ADC quota defaults never trigger USER_PROJECT_DENIED.
@@ -253,7 +273,6 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 			return nil, err
 		}
 	}
-	billingAccountID := accountBillingID(spec)
 	for idx, b := range spec.Budgets {
 		projID := strings.TrimSpace(b.ProjectID)
 		logicalName := resolveBudgetLogicalName(name, idx, b, projID)
@@ -280,7 +299,7 @@ func NewAccount(ctx *pulumi.Context, name string, args *AccountArgs, opts ...pul
 		res.Budgets = append(res.Budgets, budget)
 	}
 
-	// 6. Optional protected shared Docker Artifact Registry repository and wildcard Cloud Load Balancer.
+	// 7. Optional protected shared Docker Artifact Registry repository and wildcard Cloud Load Balancer.
 	if err := provisionOptionalAccountRegistryAndLB(ctx, name, orgScope, location, info, spec, parent, svcDeps, res); err != nil {
 		return nil, err
 	}
@@ -431,14 +450,12 @@ func prepareAccountSpec(ctx *pulumi.Context, name string, args *AccountArgs) (Ac
 		args = &AccountArgs{}
 	}
 	spec := *args
-	if len(spec.Budgets) > 0 {
-		if accountBillingID(spec) == "" {
-			return AccountArgs{}, "", "", "", ErrBillingAccountRequired
-		}
-		for _, b := range spec.Budgets {
-			if b.MonthlyUSD <= 0 {
-				return AccountArgs{}, "", "", "", fmt.Errorf("%w: project %q has MonthlyUSD=%d", ErrInvalidBudgetAmount, b.ProjectID, b.MonthlyUSD)
-			}
+	if (len(spec.Budgets) > 0 || hasBillingIAMMembers(spec)) && accountBillingID(spec) == "" {
+		return AccountArgs{}, "", "", "", ErrBillingAccountRequired
+	}
+	for _, b := range spec.Budgets {
+		if b.MonthlyUSD <= 0 {
+			return AccountArgs{}, "", "", "", fmt.Errorf("%w: project %q has MonthlyUSD=%d", ErrInvalidBudgetAmount, b.ProjectID, b.MonthlyUSD)
 		}
 	}
 	name = defaultStr(name, "gcp")
@@ -571,6 +588,9 @@ func resolveAccountServicesList(spec AccountArgs) []string {
 		base = defaultAccountServices
 	}
 	list := append([]string(nil), base...)
+	if accountBillingID(spec) != "" && !containsService(list, "cloudbilling.googleapis.com") {
+		list = append(list, "cloudbilling.googleapis.com")
+	}
 	if hasBillingExportDataset(spec) && !containsService(list, "bigquery.googleapis.com") {
 		list = append(list, "bigquery.googleapis.com")
 	}
@@ -604,6 +624,72 @@ func hasBillingExportDataset(spec AccountArgs) bool {
 		return false
 	}
 	return strings.TrimSpace(spec.Billing.ExportDatasetID) != "" || strings.TrimSpace(spec.Billing.ImportExportDatasetID) != ""
+}
+
+type billingIAMBinding struct {
+	logicalName string
+	role        string
+	member      string
+}
+
+func hasBillingIAMMembers(spec AccountArgs) bool {
+	if spec.Billing == nil {
+		return false
+	}
+	return len(normalizeBillingIAMMembers(spec.Billing.UserMembers)) > 0 ||
+		len(normalizeBillingIAMMembers(spec.Billing.ViewerMembers)) > 0
+}
+
+func collectBillingIAMBindings(accountName string, spec AccountArgs) []billingIAMBinding {
+	if spec.Billing == nil {
+		return nil
+	}
+	users := normalizeBillingIAMMembers(spec.Billing.UserMembers)
+	viewers := normalizeBillingIAMMembers(spec.Billing.ViewerMembers)
+	bindings := make([]billingIAMBinding, 0, len(users)+len(viewers))
+	for idx, member := range users {
+		bindings = append(bindings, billingIAMBinding{
+			logicalName: fmt.Sprintf("%s-billing-user-%d", accountName, idx),
+			role:        "roles/billing.user",
+			member:      member,
+		})
+	}
+	for idx, member := range viewers {
+		bindings = append(bindings, billingIAMBinding{
+			logicalName: fmt.Sprintf("%s-billing-viewer-%d", accountName, idx),
+			role:        "roles/billing.viewer",
+			member:      member,
+		})
+	}
+	return bindings
+}
+
+func normalizeBillingIAMMembers(members []string) []string {
+	out := make([]string, 0, len(members))
+	seen := make(map[string]struct{}, len(members))
+	for _, raw := range members {
+		normalized := normalizeBillingIAMMember(raw)
+		if normalized == "" {
+			continue
+		}
+		if _, dup := seen[normalized]; dup {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		out = append(out, normalized)
+	}
+	return out
+}
+
+func normalizeBillingIAMMember(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if !strings.Contains(trimmed, ":") && strings.HasSuffix(trimmed, ".gserviceaccount.com") {
+		return "serviceAccount:" + trimmed
+	}
+	return trimmed
 }
 
 func hasAccountLoadBalancer(spec AccountArgs) bool {
