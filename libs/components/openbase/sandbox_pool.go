@@ -15,6 +15,7 @@ import (
 
 	"github.com/cloudvoyant/openbase/libs/components/core"
 	"github.com/cloudvoyant/openbase/libs/components/openbase/internal/crds"
+	"github.com/cloudvoyant/openbase/libs/goutils/pulumix"
 )
 
 // Public API -----------------------------------------------------------------
@@ -254,7 +255,7 @@ func NewSandboxPool(ctx *pulumi.Context, name string, args *SandboxPoolArgs, opt
 			PodSelector: &metav1.LabelSelectorArgs{},
 			PolicyTypes: pulumi.ToStringArray([]string{"Ingress", "Egress"}),
 			Ingress:     networkingv1.NetworkPolicyIngressRuleArray{},
-			Egress:      buildSandboxEgressRules(spec.EgressAllowCIDRs),
+			Egress:      buildSandboxEgressRules(spec.EgressAllowCIDRs, clusterData.gatewayNamespace, clusterData.publicGatewayName),
 		},
 	}, pulumi.Parent(res), pulumi.Provider(prov), nsDep)
 	if err != nil {
@@ -421,7 +422,7 @@ var defaultBlockedEgressCIDRs = []string{
 	"100.64.0.0/10",  // CGNAT / overlay CIDR range
 }
 
-func buildSandboxEgressRules(allowCIDRs []string) networkingv1.NetworkPolicyEgressRuleArray {
+func buildSandboxEgressRules(allowCIDRs []string, gwNamespace, publicGatewayName pulumi.StringOutput) networkingv1.NetworkPolicyEgressRuleArray {
 	rules := networkingv1.NetworkPolicyEgressRuleArray{
 		// Permit DNS lookups strictly on port 53 (UDP/TCP) to kube-dns, node-local-dns, and GKE NodeLocal DNSCache (169.254.20.10/32)
 		// while keeping cloud metadata (169.254.169.254/32) and all other link-local/RFC1918 addresses blocked.
@@ -442,6 +443,24 @@ func buildSandboxEgressRules(allowCIDRs []string) networkingv1.NetworkPolicyEgre
 			Ports: networkingv1.NetworkPolicyPortArray{
 				&networkingv1.NetworkPolicyPortArgs{Protocol: pulumi.String("UDP"), Port: pulumi.Int(53)},
 				&networkingv1.NetworkPolicyPortArgs{Protocol: pulumi.String("TCP"), Port: pulumi.Int(53)},
+			},
+		},
+		// Permit hairpin HTTPS traffic to the cluster's public Envoy Gateway proxy pods (GKE Dataplane V2 / Cilium DNATs
+		// LoadBalancer VIP traffic to the Envoy proxy pod IP on port 10443 before egress NetworkPolicy evaluation),
+		// while keeping all other RFC1918 cluster pods, private services, knative-local-gateway, and IMDS blocked.
+		&networkingv1.NetworkPolicyEgressRuleArgs{
+			To: networkingv1.NetworkPolicyPeerArray{
+				&networkingv1.NetworkPolicyPeerArgs{
+					NamespaceSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"kubernetes.io/metadata.name": pulumi.String("envoy-gateway-system")}},
+					PodSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{
+						"gateway.envoyproxy.io/owning-gateway-namespace": pulumix.OrDefaultString(gwNamespace, DefaultGatewayNamespace),
+						"gateway.envoyproxy.io/owning-gateway-name":      publicGatewayName,
+					}},
+				},
+			},
+			Ports: networkingv1.NetworkPolicyPortArray{
+				&networkingv1.NetworkPolicyPortArgs{Protocol: pulumi.String("TCP"), Port: pulumi.Int(10443)},
+				&networkingv1.NetworkPolicyPortArgs{Protocol: pulumi.String("TCP"), Port: pulumi.Int(443)},
 			},
 		},
 	}

@@ -217,6 +217,17 @@ func TestManagedClusterUnit(t *testing.T) {
 				require.Equal(t, "https://auth.based.cloudvoyant.io/oauth2/callback", oidcSpec["redirectURL"].StringValue())
 				require.Equal(t, "based.cloudvoyant.io", oidcSpec["cookieDomain"].StringValue())
 				require.Equal(t, openbase.DefaultOIDCCookieSuffix, oidcSpec["cookieNames"].ObjectValue()["suffix"].StringValue())
+
+				btp, ok := mocks.findByName("kubernetes:gateway.envoyproxy.io/v1alpha1:BackendTrafficPolicy", "gcp-shared-knative-local-gw-timeouts")
+				require.True(t, ok, "expected BackendTrafficPolicy disabling 15s default timeout on knative-local-gateway")
+				btpSpec := btp.inputs["spec"].ObjectValue()
+				targetRef := btpSpec["targetRefs"].ArrayValue()[0].ObjectValue()
+				require.Equal(t, "Gateway", targetRef["kind"].StringValue())
+				require.Equal(t, "knative-local-gateway", targetRef["name"].StringValue())
+				httpTimeouts := btpSpec["timeout"].ObjectValue()["http"].ObjectValue()
+				require.Equal(t, "0s", httpTimeouts["requestTimeout"].StringValue())
+				require.Equal(t, "0s", httpTimeouts["maxStreamDuration"].StringValue())
+				require.Equal(t, "3600s", httpTimeouts["streamIdleTimeout"].StringValue())
 			})
 		})
 

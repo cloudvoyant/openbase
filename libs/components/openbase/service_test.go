@@ -69,6 +69,16 @@ func TestServiceIntegration(t *testing.T) {
 				require.Contains(t, resp.Body, "dev-a1b2")
 			})
 
+			t.Run("then a >15s request through PublicGateway and knative-local-gateway completes with HTTP 200 instead of 504", func(t *testing.T) {
+				btpStatus := strings.TrimSpace(h.Kubectl(t, "get", "backendtrafficpolicy", "knative-local-gateway-timeouts", "-n", "knative-serving",
+					"-o", "jsonpath={.status.ancestors[0].conditions[?(@.type=='Accepted')].status}"))
+				require.Equal(t, "True", btpStatus)
+
+				resp := h.ProbeGatewayOnce(t, testutils.OutputStr(providerDev.Outputs, "providerApiHost"), "/slow?ms=16000", nil, nil)
+				require.Equal(t, http.StatusOK, resp.StatusCode, "expected >15s Knative request to succeed without 504; body=%s", resp.Body)
+				require.Contains(t, resp.Body, `"sleptMs":16000`)
+			})
+
 			t.Run("then a vanity hostname outside Cluster.BaseDomain (ExtraHostnames) also routes via PublicGateway", func(t *testing.T) {
 				resp := h.ProbeGateway(t, "difflab.example", "/", nil)
 				require.Equal(t, http.StatusOK, resp.StatusCode, "body=%s", resp.Body)

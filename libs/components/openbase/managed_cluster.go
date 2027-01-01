@@ -962,7 +962,21 @@ func installManagedClusterAddons(
 	}
 	allDeps = append(allDeps, knDeps...)
 
-	// 5. Knative local ClusterIP EnvoyProxy + Gateway + ConfigMap patches.
+	// 5. Knative local ClusterIP EnvoyProxy + Gateway + BackendTrafficPolicy timeout override + ConfigMap patches.
+	localResources, err := installKnativeLocalGateway(ctx, prefix, gwClassName, parent, k8sProv, gwClass, knDeps)
+	if err != nil {
+		return nil, err
+	}
+	return append(allDeps, localResources...), nil
+}
+
+func installKnativeLocalGateway(
+	ctx *pulumi.Context,
+	prefix, gwClassName string,
+	parent, k8sProv pulumi.ResourceOption,
+	gwClass pulumi.Resource,
+	knDeps []pulumi.Resource,
+) ([]pulumi.Resource, error) {
 	localProxy, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-proxy", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("gateway.envoyproxy.io/v1alpha1"),
 		Kind:       pulumi.String("EnvoyProxy"),
@@ -1002,8 +1016,33 @@ func installManagedClusterAddons(
 	if err != nil {
 		return nil, err
 	}
-	allDeps = append(allDeps, localProxy, localGW)
 
+	// Disable Envoy Gateway's 15s default HTTP request timeout on the internal Knative hop so the outer
+	// service HTTPRoute timeouts (Scale.TimeoutSecs) and Knative revision timeoutSeconds govern long requests and SSE streams.
+	localTimeouts, err := apiextensions.NewCustomResource(ctx, prefix+"-knative-local-gw-timeouts", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("gateway.envoyproxy.io/v1alpha1"),
+		Kind:       pulumi.String("BackendTrafficPolicy"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("knative-local-gateway-timeouts"), Namespace: pulumi.String("knative-serving")},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": map[string]any{
+				"targetRefs": []map[string]any{
+					{"group": "gateway.networking.k8s.io", "kind": "Gateway", "name": "knative-local-gateway"},
+				},
+				"timeout": map[string]any{
+					"http": map[string]any{
+						"requestTimeout":    "0s",
+						"maxStreamDuration": "0s",
+						"streamIdleTimeout": "3600s",
+					},
+				},
+			},
+		},
+	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{localGW}))
+	if err != nil {
+		return nil, err
+	}
+
+	out := []pulumi.Resource{localProxy, localGW, localTimeouts}
 	patchDeps := append(append([]pulumi.Resource(nil), knDeps...), localGW)
 	for _, p := range knativeConfigPatches(gwClassName) {
 		cm, err := corev1.NewConfigMapPatch(ctx, prefix+"-"+p.resSuffix, &corev1.ConfigMapPatchArgs{
@@ -1013,9 +1052,9 @@ func installManagedClusterAddons(
 		if err != nil {
 			return nil, err
 		}
-		allDeps = append(allDeps, cm)
+		out = append(out, cm)
 	}
-	return allDeps, nil
+	return out, nil
 }
 
 var managedClusterManifests = []struct{ suffix, url string }{
