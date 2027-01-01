@@ -423,12 +423,20 @@ var defaultBlockedEgressCIDRs = []string{
 
 func buildSandboxEgressRules(allowCIDRs []string) networkingv1.NetworkPolicyEgressRuleArray {
 	rules := networkingv1.NetworkPolicyEgressRuleArray{
-		// Permit DNS lookups strictly to kube-dns in kube-system.
+		// Permit DNS lookups strictly on port 53 (UDP/TCP) to kube-dns, node-local-dns, and GKE NodeLocal DNSCache (169.254.20.10/32)
+		// while keeping cloud metadata (169.254.169.254/32) and all other link-local/RFC1918 addresses blocked.
 		&networkingv1.NetworkPolicyEgressRuleArgs{
 			To: networkingv1.NetworkPolicyPeerArray{
 				&networkingv1.NetworkPolicyPeerArgs{
 					NamespaceSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"kubernetes.io/metadata.name": pulumi.String("kube-system")}},
 					PodSelector:       &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"k8s-app": pulumi.String("kube-dns")}},
+				},
+				&networkingv1.NetworkPolicyPeerArgs{
+					NamespaceSelector: &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"kubernetes.io/metadata.name": pulumi.String("kube-system")}},
+					PodSelector:       &metav1.LabelSelectorArgs{MatchLabels: pulumi.StringMap{"k8s-app": pulumi.String("node-local-dns")}},
+				},
+				&networkingv1.NetworkPolicyPeerArgs{
+					IpBlock: &networkingv1.IPBlockArgs{Cidr: pulumi.String("169.254.20.10/32")},
 				},
 			},
 			Ports: networkingv1.NetworkPolicyPortArray{

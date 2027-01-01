@@ -356,54 +356,12 @@ func NewManagedCluster(ctx *pulumi.Context, name string, args *ManagedClusterArg
 	res.GatewayNamespaceResource = gwNamespace
 	gwNSDep := pulumi.DependsOn([]pulumi.Resource{gwNamespace})
 
-	// 5. Optional cert-manager wildcard Certificate and vanity ExtraDomains Certificates.
-	if cfg.mintWildcardCert {
-		cert, err := crds.NewCertificate(ctx, name+"-wildcard-cert", crds.CertificateArgs{
-			Name: cfg.tlsSecret, Namespace: cfg.gwNS, Labels: labels,
-			SecretName: cfg.tlsSecret, ClusterIssuer: cfg.gw.TLSClusterIssuer,
-			DNSNames: pulumi.StringArray{pulumi.Sprintf("*.%s", cfg.baseDomain)},
-		}, parent, k8sProv, gwNSDep)
-		if err != nil {
-			return nil, err
-		}
-		res.WildcardCertificate = cert
-	}
-
-	if err := createExtraDomainCerts(ctx, name, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
+	// 5. Optional cert-manager Certificates, PublicGateway, InternalGateway, and shared OIDC callback route.
+	if err := createManagedClusterGateways(ctx, name, spec.InternalAuth, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
 		return nil, err
 	}
 
-	// 6. PublicGateway (Gateway API v1) handling external HTTP/HTTPS routes and vanity SNI listeners.
-	pubGW, err := crds.NewGateway(ctx, name+"-public-gw", crds.GatewayArgs{
-		Name: cfg.pubGWName, Namespace: cfg.gwNS, Labels: labels,
-		GatewayClassName: cfg.gwClass, BaseDomain: cfg.baseDomain, TLSSecretName: cfg.tlsSecret,
-		ExtraListeners: cfg.extraDomains,
-	}, parent, k8sProv, gwNSDep)
-	if err != nil {
-		return nil, err
-	}
-	res.PublicGateway = pubGW
-	res.PublicGatewayIP = extractGatewayIP(pubGW)
-
-	// 7. Optional separate InternalGateway when InternalClassName is set.
-	if cfg.gw.InternalClassName != "" {
-		intGW, err := crds.NewGateway(ctx, name+"-internal-gw", crds.GatewayArgs{
-			Name: cfg.intGWName, Namespace: cfg.gwNS, Labels: labels,
-			GatewayClassName: cfg.gw.InternalClassName, BaseDomain: cfg.internalDomain, TLSSecretName: cfg.tlsSecret,
-		}, parent, k8sProv, gwNSDep)
-		if err != nil {
-			return nil, err
-		}
-		res.InternalGateway = intGW
-		res.data.internalGatewayName = pulumi.String(cfg.intGWName).ToStringOutput()
-	}
-
-	// 8. Optional shared OIDC callback HTTPRoute + SecurityPolicy when InternalAuth.OIDC.RedirectURL is configured.
-	if err := createManagedClusterOIDCCallback(ctx, name, spec.InternalAuth, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
-		return nil, err
-	}
-
-	// 9. Publish cross-stack manifest attributes and register Pulumi outputs.
+	// 6. Publish cross-stack manifest attributes and register Pulumi outputs.
 	res.PublishLink(ctx, buildManagedClusterLink(info, res))
 	if err := ctx.RegisterResourceOutputs(res, buildManagedClusterResourceOutputs(res)); err != nil {
 		return nil, err
@@ -750,6 +708,54 @@ func initManagedClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, 
 	res.BypassPassword = pw
 	res.ProtectionBypassSecret = pulumix.Secret(pw.Result)
 	return nil
+}
+
+func createManagedClusterGateways(
+	ctx *pulumi.Context,
+	name string,
+	auth *AuthConfig,
+	cfg normalizedClusterConfig,
+	labels pulumi.StringMap,
+	parent, k8sProv, gwNSDep pulumi.ResourceOption,
+	res *ManagedCluster,
+) error {
+	if cfg.mintWildcardCert {
+		cert, err := crds.NewCertificate(ctx, name+"-wildcard-cert", crds.CertificateArgs{
+			Name: cfg.tlsSecret, Namespace: cfg.gwNS, Labels: labels,
+			SecretName: cfg.tlsSecret, ClusterIssuer: cfg.gw.TLSClusterIssuer,
+			DNSNames: pulumi.StringArray{pulumi.Sprintf("*.%s", cfg.baseDomain)},
+		}, parent, k8sProv, gwNSDep)
+		if err != nil {
+			return err
+		}
+		res.WildcardCertificate = cert
+	}
+	if err := createExtraDomainCerts(ctx, name, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
+		return err
+	}
+	pubGW, err := crds.NewGateway(ctx, name+"-public-gw", crds.GatewayArgs{
+		Name: cfg.pubGWName, Namespace: cfg.gwNS, Labels: labels,
+		GatewayClassName: cfg.gwClass, BaseDomain: cfg.baseDomain, TLSSecretName: cfg.tlsSecret,
+		ExtraListeners: cfg.extraDomains,
+	}, parent, k8sProv, gwNSDep)
+	if err != nil {
+		return err
+	}
+	res.PublicGateway = pubGW
+	res.PublicGatewayIP = extractGatewayIP(pubGW)
+
+	if cfg.gw.InternalClassName != "" {
+		intGW, err := crds.NewGateway(ctx, name+"-internal-gw", crds.GatewayArgs{
+			Name: cfg.intGWName, Namespace: cfg.gwNS, Labels: labels,
+			GatewayClassName: cfg.gw.InternalClassName, BaseDomain: cfg.internalDomain, TLSSecretName: cfg.tlsSecret,
+		}, parent, k8sProv, gwNSDep)
+		if err != nil {
+			return err
+		}
+		res.InternalGateway = intGW
+		res.data.internalGatewayName = pulumi.String(cfg.intGWName).ToStringOutput()
+	}
+	return createManagedClusterOIDCCallback(ctx, name, auth, cfg, labels, parent, k8sProv, gwNSDep, res)
 }
 
 func createExtraDomainCerts(

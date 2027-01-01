@@ -259,6 +259,51 @@ func TestSandboxPoolUnit(t *testing.T) {
 			require.Equal(t, openbase.DefaultSandboxCPULimit, lims["cpu"].StringValue())
 			require.Equal(t, openbase.DefaultSandboxMemoryLimit, lims["memory"].StringValue())
 		})
+
+		t.Run("then sandbox-isolation NetworkPolicy allows GKE NodeLocal DNSCache (169.254.20.10/32 + node-local-dns) strictly on port 53 while blocking 169.254.0.0/16 on general egress", func(t *testing.T) {
+			nps := mocks.Find("kubernetes:networking.k8s.io/v1:NetworkPolicy")
+			require.Len(t, nps, 1)
+			egress := nps[0].Inputs["spec"].ObjectValue()["egress"].ArrayValue()
+			require.Len(t, egress, 2)
+
+			dnsRule := egress[0].ObjectValue()
+			dnsPorts := dnsRule["ports"].ArrayValue()
+			require.Len(t, dnsPorts, 2)
+			for _, p := range dnsPorts {
+				require.Equal(t, float64(53), p.ObjectValue()["port"].NumberValue())
+			}
+			var hasKubeDNS, hasNodeLocalDNS, hasNodeLocalIP bool
+			for _, peerVal := range dnsRule["to"].ArrayValue() {
+				peer := peerVal.ObjectValue()
+				if ps, ok := peer["podSelector"]; ok && ps.IsObject() {
+					app := ps.ObjectValue()["matchLabels"].ObjectValue()["k8s-app"].StringValue()
+					if app == "kube-dns" {
+						hasKubeDNS = true
+					}
+					if app == "node-local-dns" {
+						hasNodeLocalDNS = true
+					}
+				}
+				if ipb, ok := peer["ipBlock"]; ok && ipb.IsObject() && ipb.ObjectValue()["cidr"].StringValue() == "169.254.20.10/32" {
+					hasNodeLocalIP = true
+				}
+			}
+			require.True(t, hasKubeDNS, "expected kube-dns podSelector on port-53 rule")
+			require.True(t, hasNodeLocalDNS, "expected node-local-dns podSelector on port-53 rule")
+			require.True(t, hasNodeLocalIP, "expected 169.254.20.10/32 ipBlock on port-53 rule")
+
+			genRule := egress[1].ObjectValue()
+			_, hasGenPorts := genRule["ports"]
+			require.False(t, hasGenPorts)
+			excepts := genRule["to"].ArrayValue()[0].ObjectValue()["ipBlock"].ObjectValue()["except"].ArrayValue()
+			var blockedLinkLocal bool
+			for _, ex := range excepts {
+				if ex.StringValue() == "169.254.0.0/16" {
+					blockedLinkLocal = true
+				}
+			}
+			require.True(t, blockedLinkLocal, "expected 169.254.0.0/16 (including 169.254.169.254 IMDS) blocked on general egress")
+		})
 	})
 
 	t.Run("given SandboxPoolArgs with mise Env bindings and ephemeral-storage bounds", func(t *testing.T) {
