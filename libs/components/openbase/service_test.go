@@ -108,7 +108,7 @@ func TestServiceIntegration(t *testing.T) {
 
 			t.Run("then Envoy returns HTTP 302 redirecting to OIDC", func(t *testing.T) {
 				require.Equal(t, http.StatusFound, resp.StatusCode, "body=%s", resp.Body)
-				require.Contains(t, resp.Location, "accounts.google.com")
+				require.Contains(t, resp.Location, testutils.KindOIDCAuthEndpoint)
 			})
 
 			t.Run("then the redirect uses the configured fixed OIDCRedirectURL callback", func(t *testing.T) {
@@ -117,10 +117,13 @@ func TestServiceIntegration(t *testing.T) {
 				require.Equal(t, testutils.KindOIDCRedirect, parsed.Query().Get("redirect_uri"))
 			})
 
-			t.Run("then the browser SecurityPolicy sets cookieDomain", func(t *testing.T) {
+			t.Run("then the browser SecurityPolicy sets cookieDomain and aligned cookieNames.suffix", func(t *testing.T) {
 				cd := strings.TrimSpace(h.Kubectl(t, "get", "securitypolicy", "ops-internal-browser", "-n", "provider-app-dev",
 					"-o", "jsonpath={.spec.oidc.cookieDomain}"))
 				require.Equal(t, testutils.KindCookieDomain, cd)
+				suffix := strings.TrimSpace(h.Kubectl(t, "get", "securitypolicy", "ops-internal-browser", "-n", "provider-app-dev",
+					"-o", "jsonpath={.spec.oidc.cookieNames.suffix}"))
+				require.Equal(t, openbase.DefaultOIDCCookieSuffix, suffix)
 			})
 		})
 
@@ -160,11 +163,78 @@ func TestServiceIntegration(t *testing.T) {
 
 	t.Run("given a public service on a preview-* stack", func(t *testing.T) {
 		previewHost := testutils.OutputStr(consumerPR42.Outputs, "webHost")
+		opsHost := testutils.OutputStr(providerDev.Outputs, "opsInternalHost")
 
 		t.Run("when called unauthenticated, then Envoy returns HTTP 302 to staff OIDC", func(t *testing.T) {
 			resp := h.ProbeGateway(t, previewHost, "/", nil)
 			require.Equal(t, http.StatusFound, resp.StatusCode)
-			require.Contains(t, resp.Location, "accounts.google.com")
+			require.Contains(t, resp.Location, testutils.KindOIDCAuthEndpoint)
+		})
+
+		t.Run("when completing a full cross-subdomain OIDC login via auth.<baseDomain>/oauth2/callback with zero bypass header", func(t *testing.T) {
+			// Arrange — start unauthenticated on previewHost, collecting OAuth2 pre-auth cookies scoped to cookieDomain.
+			jar := map[string]*http.Cookie{}
+			mergeCookies := func(incoming []*http.Cookie) {
+				for _, c := range incoming {
+					if c.MaxAge < 0 {
+						delete(jar, c.Name)
+						continue
+					}
+					jar[c.Name] = c
+				}
+			}
+			cookiesForHost := func(host string) []*http.Cookie {
+				var out []*http.Cookie
+				for _, c := range jar {
+					dom := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(c.Domain)), ".")
+					hLower := strings.ToLower(host)
+					if dom == "" || hLower == dom || strings.HasSuffix(hLower, "."+dom) {
+						out = append(out, c)
+					}
+				}
+				return out
+			}
+
+			// Act 1: hit previewHost unauthenticated -> 302 to IdP /authorize with redirect_uri=https://auth.localtest.me/oauth2/callback.
+			initResp := h.ProbeGateway(t, previewHost, "/", nil)
+			require.Equal(t, http.StatusFound, initResp.StatusCode, "body=%s", initResp.Body)
+			require.Contains(t, initResp.Location, testutils.KindOIDCAuthEndpoint)
+			mergeCookies(initResp.Cookies)
+			require.Contains(t, jar, "OauthNonce-"+openbase.DefaultOIDCCookieSuffix, "expected aligned OauthNonce cookie")
+			require.Equal(t, testutils.KindCookieDomain, strings.TrimPrefix(jar["OauthNonce-"+openbase.DefaultOIDCCookieSuffix].Domain, "."))
+
+			// Act 2: complete authorization on the in-cluster IdP -> 302 to https://auth.localtest.me/oauth2/callback?code=...&state=...
+			cbLocation := h.AuthStubAuthorize(t, initResp.Location)
+			cbParsed, err := url.Parse(cbLocation)
+			require.NoError(t, err)
+			require.Equal(t, "auth.localtest.me", cbParsed.Hostname())
+			require.Equal(t, "/oauth2/callback", cbParsed.Path)
+
+			// Act 3: deliver callback to auth.localtest.me through Envoy Gateway (must NOT 404; must exchange code and mint cookieDomain session cookies).
+			cbResp := h.ProbeGatewayOnce(t, cbParsed.Hostname(), cbParsed.RequestURI(), nil, cookiesForHost(cbParsed.Hostname()))
+			require.Equal(t, http.StatusFound, cbResp.StatusCode, "callback on %s returned %d body=%s", cbParsed.Hostname(), cbResp.StatusCode, cbResp.Body)
+			mergeCookies(cbResp.Cookies)
+			require.Contains(t, jar, "IdToken-"+openbase.DefaultOIDCCookieSuffix, "expected aligned IdToken cookie from callback")
+			require.Contains(t, jar, "OauthHMAC-"+openbase.DefaultOIDCCookieSuffix, "expected aligned OauthHMAC cookie from callback")
+			require.Equal(t, testutils.KindCookieDomain, strings.TrimPrefix(jar["IdToken-"+openbase.DefaultOIDCCookieSuffix].Domain, "."))
+			require.Contains(t, cbResp.Location, previewHost)
+
+			// Assert 1: replay previewHost with ONLY the cookieDomain session cookies (zero bypass header, zero Authorization header) -> 200 OK.
+			authedResp := h.ProbeGatewayOnce(t, previewHost, "/", nil, cookiesForHost(previewHost))
+			require.Equal(t, http.StatusOK, authedResp.StatusCode, "authenticated preview request failed: location=%s body=%s", authedResp.Location, authedResp.Body)
+			require.Contains(t, authedResp.Body, "preview-pr-42")
+
+			// Assert 2: reuse the exact same cookieDomain session cookies on a second protected subdomain (opsHost) -> 200 OK with zero re-login.
+			ssoResp := h.ProbeGatewayOnce(t, opsHost, "/", nil, cookiesForHost(opsHost))
+			require.Equal(t, http.StatusOK, ssoResp.StatusCode, "cross-subdomain SSO request to %s failed: location=%s body=%s", opsHost, ssoResp.Location, ssoResp.Body)
+			require.Contains(t, ssoResp.Body, "internal-ops-v1")
+
+			h.LogEvent(t, "INFO", "k8s.oidc_roundtrip.verified", map[string]any{
+				"preview_host":  previewHost,
+				"callback_host": cbParsed.Hostname(),
+				"sso_host":      opsHost,
+				"cookie_suffix": openbase.DefaultOIDCCookieSuffix,
+			})
 		})
 
 		t.Run("when called with a valid bypass header, then the minScale=0 service wakes and returns HTTP 200", func(t *testing.T) {
@@ -674,9 +744,136 @@ func TestServiceUnit(t *testing.T) {
 		t.Run("then redirectURL defaults to the service externalURL /oauth2/callback", func(t *testing.T) {
 			require.Equal(t, "https://difflab-io-pr-42.gcp.cloudvoyant.io/oauth2/callback", oidc["redirectURL"].StringValue())
 		})
-		t.Run("then cookieDomain is omitted", func(t *testing.T) {
+		t.Run("then cookieDomain is omitted and cookieNames.suffix defaults to openbase", func(t *testing.T) {
 			_, hasCookieDomain := oidc["cookieDomain"]
 			require.False(t, hasCookieDomain)
+			require.Equal(t, openbase.DefaultOIDCCookieSuffix, oidc["cookieNames"].ObjectValue()["suffix"].StringValue())
+		})
+	})
+
+	t.Run("given a custom OIDC CookieSuffix configured on ManagedCluster", func(t *testing.T) {
+		// Arrange.
+		mocks := testutils.NewPulumiMocks()
+
+		// Act.
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Org:        "cloudvoyant",
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				BaseDomain: "based.cloudvoyant.io",
+				SkipAddons: true,
+				InternalAuth: &openbase.AuthConfig{
+					OIDC: &openbase.OIDCAuthConfig{
+						IssuerURL:    pulumi.String("https://accounts.google.com"),
+						ClientID:     pulumi.String("staff-client"),
+						ClientSecret: pulumi.String("staff-secret"),
+						RedirectURL:  pulumi.String("https://auth.based.cloudvoyant.io/oauth2/callback"),
+						CookieDomain: pulumi.String("based.cloudvoyant.io"),
+						CookieSuffix: "staff",
+					},
+				},
+			})
+			if err != nil {
+				return err
+			}
+			_, err = openbase.NewService(ctx, "web", &openbase.ServiceArgs{
+				Cluster:    cl,
+				Image:      pulumi.String("ghcr.io/cloudvoyant/web:pr-42"),
+				Visibility: openbase.VisibilityPublic,
+			})
+			return err
+		}, pulumi.WithMocks("difflab-io", "preview-pr-42", mocks))
+		require.NoError(t, err)
+
+		// Assert.
+		oidc := findBrowserOIDCSpec(t, mocks)
+		t.Run("then both the callback SecurityPolicy and service SecurityPolicy align on the custom cookieNames.suffix", func(t *testing.T) {
+			require.Equal(t, "staff", oidc["cookieNames"].ObjectValue()["suffix"].StringValue())
+			var cbSuffix string
+			for _, pol := range mocks.Find("kubernetes:gateway.envoyproxy.io/v1alpha1:SecurityPolicy") {
+				if pol.Name == "k8s-oidc-callback-policy" {
+					cbSuffix = pol.Inputs["spec"].ObjectValue()["oidc"].ObjectValue()["cookieNames"].ObjectValue()["suffix"].StringValue()
+				}
+			}
+			require.Equal(t, "staff", cbSuffix)
+		})
+	})
+
+	t.Run("given HTTPRoute timeout propagation (CLO-323) and Knative terminationGracePeriodSeconds omission (CLO-321)", func(t *testing.T) {
+		// Arrange.
+		mocks := testutils.NewPulumiMocks()
+
+		// Act.
+		err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+			cl, err := openbase.NewManagedCluster(ctx, "k8s", &openbase.ManagedClusterArgs{
+				Org:        "cloudvoyant",
+				Target:     openbase.Kubeconfig(pulumi.String("kc")),
+				BaseDomain: "based.cloudvoyant.io",
+				SkipAddons: true,
+				InternalAuth: &openbase.AuthConfig{
+					Bypass: &openbase.BypassAuthConfig{Secret: pulumi.String("bypass-123")},
+				},
+			})
+			if err != nil {
+				return err
+			}
+			if _, err := openbase.NewService(ctx, "web", &openbase.ServiceArgs{
+				Cluster:                    cl,
+				Image:                      pulumi.String("ghcr.io/cloudvoyant/web:dev"),
+				Visibility:                 openbase.VisibilityPublic,
+				TerminationGracePeriodSecs: 45,
+			}); err != nil {
+				return err
+			}
+			if _, err := openbase.NewService(ctx, "slow-api", &openbase.ServiceArgs{
+				Cluster:                    cl,
+				Image:                      pulumi.String("ghcr.io/cloudvoyant/api:dev"),
+				Visibility:                 openbase.VisibilityInternal,
+				Scale:                      &openbase.ScaleConfig{TimeoutSecs: 120},
+				TerminationGracePeriodSecs: 45,
+				DisableKnative:             true,
+			}); err != nil {
+				return err
+			}
+			return nil
+		}, pulumi.WithMocks("difflab-io", "preview-pr-99", mocks))
+		require.NoError(t, err)
+
+		// Assert.
+		t.Run("then HTTPRoute rules propagate default 3600s and custom Scale.TimeoutSecs into request and backendRequest timeouts", func(t *testing.T) {
+			routes := mocks.Find("kubernetes:gateway.networking.k8s.io/v1:HTTPRoute")
+			require.Len(t, routes, 2)
+			byName := map[string]testutils.MockRecord{}
+			for _, r := range routes {
+				byName[r.Name] = r
+			}
+			for _, tc := range []struct {
+				name, want string
+			}{
+				{"web-httproute", "3600s"},
+				{"slow-api-httproute", "120s"},
+			} {
+				rules := byName[tc.name].Inputs["spec"].ObjectValue()["rules"].ArrayValue()
+				require.NotEmpty(t, rules)
+				for _, ruleVal := range rules {
+					timeouts := ruleVal.ObjectValue()["timeouts"].ObjectValue()
+					require.Equal(t, tc.want, timeouts["request"].StringValue())
+					require.Equal(t, tc.want, timeouts["backendRequest"].StringValue())
+				}
+			}
+		})
+
+		t.Run("then Knative Service omits unsupported terminationGracePeriodSeconds while DisableKnative Deployment retains it", func(t *testing.T) {
+			ksvcs := mocks.Find("kubernetes:serving.knative.dev/v1:Service")
+			require.Len(t, ksvcs, 1)
+			ksvcPodSpec := ksvcs[0].Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
+			_, hasTermGrace := ksvcPodSpec["terminationGracePeriodSeconds"]
+			require.False(t, hasTermGrace, "serving.knative.dev/v1 Service CRD rejects terminationGracePeriodSeconds")
+
+			deps := mocks.Find("kubernetes:apps/v1:Deployment")
+			require.Len(t, deps, 1)
+			depPodSpec := deps[0].Inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()
+			require.Equal(t, float64(45), depPodSpec["terminationGracePeriodSeconds"].NumberValue())
 		})
 	})
 

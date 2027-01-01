@@ -45,8 +45,8 @@ type KnativeServiceArgs struct {
 	CPURequest, MemoryRequest, CPULimit, MemoryLimit pulumi.StringOutput
 	// ReadyPath and HealthPath optionally set HTTP readiness and liveness probe paths (empty omits HTTP probes).
 	ReadyPath, HealthPath string
-	// MinScale, MaxScale, IdleDownSecs, TimeoutSecs, TerminationGracePeriodSecs configure Knative scaling and lifecycle.
-	MinScale, MaxScale, IdleDownSecs, TimeoutSecs, TerminationGracePeriodSecs int
+	// MinScale, MaxScale, IdleDownSecs, TimeoutSecs configure Knative scaling and revision request timeout/drain.
+	MinScale, MaxScale, IdleDownSecs, TimeoutSecs int
 }
 
 // NewKnativeService creates a cluster-local serving.knative.dev/v1 Service resource.
@@ -72,9 +72,8 @@ func NewKnativeService(
 		"timeoutSeconds":     args.TimeoutSecs,
 		"containers":         []any{buildKnativeContainer(args)},
 	}
-	if args.TerminationGracePeriodSecs > 0 {
-		podSpec["terminationGracePeriodSeconds"] = args.TerminationGracePeriodSecs
-	}
+	// Note: serving.knative.dev/v1 Service CRD rejects podSpec.terminationGracePeriodSeconds in Kubernetes API schema validation;
+	// Knative manages graceful drain via timeoutSeconds instead.
 	return apiextensions.NewCustomResource(ctx, logicalName, &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("serving.knative.dev/v1"),
 		Kind:       pulumi.String("Service"),

@@ -62,6 +62,21 @@ func TestManagedClusterIntegration(t *testing.T) {
 				require.Equal(t, "True", status)
 			})
 
+			t.Run("then the shared auth.<baseDomain> OIDC callback HTTPRoute and SecurityPolicy are Accepted with aligned cookieNames.suffix", func(t *testing.T) {
+				hosts := strings.TrimSpace(h.Kubectl(t, "get", "httproute", "k8s-oidc-callback-route", "-n", "openbase-gateway",
+					"-o", "jsonpath={.spec.hostnames[0]}"))
+				require.Equal(t, "auth.localtest.me", hosts)
+				routeStatus := strings.TrimSpace(h.Kubectl(t, "get", "httproute", "k8s-oidc-callback-route", "-n", "openbase-gateway",
+					"-o", "jsonpath={.status.parents[0].conditions[?(@.type=='Accepted')].status}"))
+				require.Equal(t, "True", routeStatus)
+				polStatus := strings.TrimSpace(h.Kubectl(t, "get", "securitypolicy", "k8s-oidc-callback", "-n", "openbase-gateway",
+					"-o", "jsonpath={.status.ancestors[0].conditions[?(@.type=='Accepted')].status}"))
+				require.Equal(t, "True", polStatus)
+				suffix := strings.TrimSpace(h.Kubectl(t, "get", "securitypolicy", "k8s-oidc-callback", "-n", "openbase-gateway",
+					"-o", "jsonpath={.spec.oidc.cookieNames.suffix}"))
+				require.Equal(t, openbase.DefaultOIDCCookieSuffix, suffix)
+			})
+
 			t.Run("then LookupManagedCluster resolves clusterId and baseDomain without secret taint", func(t *testing.T) {
 				require.Equal(t, "openbase-int-k8s", testutils.OutputStr(lookupRes.Outputs, "clusterId"))
 				require.False(t, lookupRes.Outputs["clusterId"].Secret)
@@ -183,13 +198,25 @@ func TestManagedClusterUnit(t *testing.T) {
 				require.Contains(t, saAnns["iam.gke.io/gcp-service-account"].StringValue(), "@devops-466002.iam.gserviceaccount.com")
 			})
 
-			t.Run("then GatewayClass, ClusterIssuer, Knative local Gateway, and wildcard Certificate are provisioned", func(t *testing.T) {
+			t.Run("then GatewayClass, ClusterIssuer, Knative local Gateway, wildcard Certificate, and shared OIDC callback route/policy are provisioned", func(t *testing.T) {
 				// Assert.
 				require.Equal(t, 1, mocks.count("kubernetes:gateway.networking.k8s.io/v1:GatewayClass"))
 				require.Equal(t, 1, mocks.count("kubernetes:cert-manager.io/v1:ClusterIssuer"))
 				require.Equal(t, 1, mocks.count("kubernetes:cert-manager.io/v1:Certificate"))
 				require.Equal(t, 2, mocks.count("kubernetes:gateway.networking.k8s.io/v1:Gateway"))
 				require.Equal(t, 4, mocks.count("kubernetes:yaml/v2:ConfigFile"))
+
+				cbRoute, ok := mocks.findByName("kubernetes:gateway.networking.k8s.io/v1:HTTPRoute", "gcp-shared-oidc-callback-route")
+				require.True(t, ok, "expected shared OIDC callback HTTPRoute when InternalAuth.OIDC.RedirectURL is set")
+				routeSpec := cbRoute.inputs["spec"].ObjectValue()
+				require.Equal(t, "auth.based.cloudvoyant.io", routeSpec["hostnames"].ArrayValue()[0].StringValue())
+
+				cbPol, ok := mocks.findByName("kubernetes:gateway.envoyproxy.io/v1alpha1:SecurityPolicy", "gcp-shared-oidc-callback-policy")
+				require.True(t, ok, "expected shared OIDC callback SecurityPolicy when InternalAuth.OIDC.RedirectURL is set")
+				oidcSpec := cbPol.inputs["spec"].ObjectValue()["oidc"].ObjectValue()
+				require.Equal(t, "https://auth.based.cloudvoyant.io/oauth2/callback", oidcSpec["redirectURL"].StringValue())
+				require.Equal(t, "based.cloudvoyant.io", oidcSpec["cookieDomain"].StringValue())
+				require.Equal(t, openbase.DefaultOIDCCookieSuffix, oidcSpec["cookieNames"].ObjectValue()["suffix"].StringValue())
 			})
 		})
 
@@ -441,11 +468,13 @@ func ensurePlatformStack(t *testing.T, h *testutils.KindHarness) {
 				},
 				InternalAuth: &openbase.AuthConfig{
 					OIDC: &openbase.OIDCAuthConfig{
-						IssuerURL:    pulumi.String(testutils.KindOIDCIssuer),
-						ClientID:     pulumi.String("openbase-staff-client"),
-						ClientSecret: pulumi.String("openbase-staff-secret"),
-						RedirectURL:  pulumi.String(testutils.KindOIDCRedirect),
-						CookieDomain: pulumi.String(testutils.KindCookieDomain),
+						IssuerURL:             pulumi.String(testutils.KindOIDCIssuer),
+						AuthorizationEndpoint: pulumi.String(testutils.KindOIDCAuthEndpoint),
+						TokenEndpoint:         pulumi.String(testutils.KindOIDCTokenEndpoint),
+						ClientID:              pulumi.String("openbase-staff-client"),
+						ClientSecret:          pulumi.String("openbase-staff-secret"),
+						RedirectURL:           pulumi.String(testutils.KindOIDCRedirect),
+						CookieDomain:          pulumi.String(testutils.KindCookieDomain),
 					},
 					JWT: &openbase.JWTAuthConfig{
 						IssuerURL: pulumi.String(testutils.KindJWTIssuer),

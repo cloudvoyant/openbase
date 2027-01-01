@@ -13,6 +13,9 @@ import (
 
 // Public API -----------------------------------------------------------------
 
+// DefaultOIDCCookieSuffix is the shared Envoy Gateway OIDC cookieNames.suffix pinned across callback and service SecurityPolicies.
+const DefaultOIDCCookieSuffix = "openbase"
+
 // BypassSecurityPolicyArgs configures an Envoy Gateway apiKeyAuth SecurityPolicy targeting an HTTPRoute section.
 type BypassSecurityPolicyArgs struct {
 	// Name, Namespace, RouteName identify the SecurityPolicy and target HTTPRoute.
@@ -48,10 +51,26 @@ type BrowserSecurityPolicyArgs struct {
 	DefaultBypassHeader string
 	// ExternalURL is used to derive the default /oauth2/callback redirect URL when OIDCRedirectURL is empty.
 	ExternalURL pulumi.StringOutput
-	// OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain configure browser OIDC login.
-	OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain pulumi.StringOutput
+	// OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain, OIDCCookieSuffix configure browser OIDC login.
+	OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain, OIDCCookieSuffix pulumi.StringOutput
+	// OIDCAuthorizationEndpoint and OIDCTokenEndpoint optionally override OIDC discovery endpoints.
+	OIDCAuthorizationEndpoint, OIDCTokenEndpoint pulumi.StringOutput
 	// BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences configure fail-closed fallback auth when OIDC is unset.
 	BypassHeader, JWTIssuerURL, JWTJWKSURI, JWTAudiences pulumi.StringOutput
+}
+
+// OIDCCallbackSecurityPolicyArgs configures an Envoy Gateway OIDC SecurityPolicy attached to the shared cluster callback HTTPRoute.
+type OIDCCallbackSecurityPolicyArgs struct {
+	// Name, Namespace, RouteName identify the SecurityPolicy and target callback HTTPRoute.
+	Name, Namespace, RouteName string
+	// Labels are Kubernetes labels attached to the SecurityPolicy metadata.
+	Labels pulumi.StringMap
+	// OIDCSecretName references the Kubernetes Secret holding the OIDC client-secret key in Namespace.
+	OIDCSecretName string
+	// OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain, OIDCCookieSuffix configure the shared OIDC callback policy.
+	OIDCIssuerURL, OIDCClientID, OIDCRedirectURL, OIDCCookieDomain, OIDCCookieSuffix pulumi.StringOutput
+	// OIDCAuthorizationEndpoint and OIDCTokenEndpoint optionally override OIDC discovery endpoints.
+	OIDCAuthorizationEndpoint, OIDCTokenEndpoint pulumi.StringOutput
 }
 
 // NewBypassSecurityPolicy creates an Envoy Gateway SecurityPolicy enforcing API-key bypass header auth.
@@ -97,35 +116,35 @@ func NewBrowserSecurityPolicy(
 	opts ...pulumi.ResourceOption,
 ) (*apiextensions.CustomResource, error) {
 	spec := pulumi.All(
-		args.OIDCIssuerURL, args.OIDCClientID, args.OIDCRedirectURL, args.OIDCCookieDomain,
+		args.OIDCIssuerURL, args.OIDCClientID, args.OIDCRedirectURL, args.OIDCCookieDomain, args.OIDCCookieSuffix,
+		args.OIDCAuthorizationEndpoint, args.OIDCTokenEndpoint,
 		args.BypassHeader, args.ExternalURL, args.JWTIssuerURL, args.JWTJWKSURI, args.JWTAudiences,
 	).ApplyT(func(vs []any) map[string]any {
 		issuer, _ := vs[0].(string)
 		clientID, _ := vs[1].(string)
 		redirectURL, _ := vs[2].(string)
 		cookieDomain, _ := vs[3].(string)
-		bypassHdr, _ := vs[4].(string)
-		extURL, _ := vs[5].(string)
-		jwtIssuer, _ := vs[6].(string)
-		jwtJWKS, _ := vs[7].(string)
-		jwtAuds, _ := vs[8].(string)
+		cookieSuffix, _ := vs[4].(string)
+		authEndpoint, _ := vs[5].(string)
+		tokenEndpoint, _ := vs[6].(string)
+		bypassHdr, _ := vs[7].(string)
+		extURL, _ := vs[8].(string)
+		jwtIssuer, _ := vs[9].(string)
+		jwtJWKS, _ := vs[10].(string)
+		jwtAuds, _ := vs[11].(string)
 		out := map[string]any{"targetRefs": routeSectionTarget(args.RouteName, "browser")}
 		if issuer != "" {
-			oidcSpec := map[string]any{
-				"provider":     map[string]any{"issuer": issuer},
-				"clientID":     clientID,
-				"clientSecret": map[string]any{"name": args.OIDCSecretName},
-				"logoutPath":   "/oauth2/logout",
-			}
-			if custom := strings.TrimSpace(redirectURL); custom != "" {
-				oidcSpec["redirectURL"] = custom
-			} else if extURL != "" {
-				oidcSpec["redirectURL"] = strings.TrimRight(extURL, "/") + "/oauth2/callback"
-			}
-			if domain := strings.TrimSpace(cookieDomain); domain != "" {
-				oidcSpec["cookieDomain"] = domain
-			}
-			out["oidc"] = oidcSpec
+			out["oidc"] = buildOIDCSpec(oidcSpecParams{
+				issuer:        issuer,
+				clientID:      clientID,
+				secretName:    args.OIDCSecretName,
+				redirectURL:   redirectURL,
+				externalURL:   extURL,
+				cookieDomain:  cookieDomain,
+				cookieSuffix:  cookieSuffix,
+				authEndpoint:  authEndpoint,
+				tokenEndpoint: tokenEndpoint,
+			})
 			return out
 		}
 		if args.BypassSecretName != "" {
@@ -138,7 +157,80 @@ func NewBrowserSecurityPolicy(
 	return newSecurityPolicy(ctx, logicalName, args.Name, args.Namespace, args.Labels, spec, opts...)
 }
 
+// NewOIDCCallbackSecurityPolicy creates an Envoy Gateway OIDC SecurityPolicy targeting the cluster's shared callback HTTPRoute.
+func NewOIDCCallbackSecurityPolicy(
+	ctx *pulumi.Context,
+	logicalName string,
+	args OIDCCallbackSecurityPolicyArgs,
+	opts ...pulumi.ResourceOption,
+) (*apiextensions.CustomResource, error) {
+	spec := pulumi.All(
+		args.OIDCIssuerURL, args.OIDCClientID, args.OIDCRedirectURL, args.OIDCCookieDomain, args.OIDCCookieSuffix,
+		args.OIDCAuthorizationEndpoint, args.OIDCTokenEndpoint,
+	).ApplyT(func(vs []any) map[string]any {
+		issuer, _ := vs[0].(string)
+		clientID, _ := vs[1].(string)
+		redirectURL, _ := vs[2].(string)
+		cookieDomain, _ := vs[3].(string)
+		cookieSuffix, _ := vs[4].(string)
+		authEndpoint, _ := vs[5].(string)
+		tokenEndpoint, _ := vs[6].(string)
+		return map[string]any{
+			"targetRefs": routeSectionTarget(args.RouteName, "oidc-callback"),
+			"oidc": buildOIDCSpec(oidcSpecParams{
+				issuer:        issuer,
+				clientID:      clientID,
+				secretName:    args.OIDCSecretName,
+				redirectURL:   redirectURL,
+				cookieDomain:  cookieDomain,
+				cookieSuffix:  cookieSuffix,
+				authEndpoint:  authEndpoint,
+				tokenEndpoint: tokenEndpoint,
+			}),
+		}
+	})
+	return newSecurityPolicy(ctx, logicalName, args.Name, args.Namespace, args.Labels, spec, opts...)
+}
+
 // Private helpers ------------------------------------------------------------
+
+type oidcSpecParams struct {
+	issuer        string
+	clientID      string
+	secretName    string
+	redirectURL   string
+	externalURL   string
+	cookieDomain  string
+	cookieSuffix  string
+	authEndpoint  string
+	tokenEndpoint string
+}
+
+func buildOIDCSpec(p oidcSpecParams) map[string]any {
+	provider := map[string]any{"issuer": p.issuer}
+	if authEP := strings.TrimSpace(p.authEndpoint); authEP != "" {
+		provider["authorizationEndpoint"] = authEP
+	}
+	if tokenEP := strings.TrimSpace(p.tokenEndpoint); tokenEP != "" {
+		provider["tokenEndpoint"] = tokenEP
+	}
+	oidcSpec := map[string]any{
+		"provider":     provider,
+		"clientID":     p.clientID,
+		"clientSecret": map[string]any{"name": p.secretName},
+		"logoutPath":   "/oauth2/logout",
+		"cookieNames":  map[string]any{"suffix": goutils.OrDefault(strings.TrimSpace(p.cookieSuffix), DefaultOIDCCookieSuffix)},
+	}
+	if custom := strings.TrimSpace(p.redirectURL); custom != "" {
+		oidcSpec["redirectURL"] = custom
+	} else if p.externalURL != "" {
+		oidcSpec["redirectURL"] = strings.TrimRight(p.externalURL, "/") + "/oauth2/callback"
+	}
+	if domain := strings.TrimSpace(p.cookieDomain); domain != "" {
+		oidcSpec["cookieDomain"] = domain
+	}
+	return oidcSpec
+}
 
 func newSecurityPolicy(
 	ctx *pulumi.Context,

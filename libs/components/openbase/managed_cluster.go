@@ -52,6 +52,8 @@ const (
 	DefaultGatewayNamespace = "openbase-gateway"
 	// DefaultBypassHeaderName is the default HTTP header carrying the OpenBase protection bypass secret.
 	DefaultBypassHeaderName = "x-openbase-protection-bypass"
+	// DefaultOIDCCookieSuffix is the default Envoy Gateway oidc.cookieNames.suffix shared between the callback route and service SecurityPolicies.
+	DefaultOIDCCookieSuffix = crds.DefaultOIDCCookieSuffix
 	// DefaultCPURequest is the default pod CPU request stamped for LimitRange and GKE Cost Allocation.
 	DefaultCPURequest = "100m"
 	// DefaultMemoryRequest is the default pod memory request stamped for LimitRange and GKE Cost Allocation.
@@ -100,6 +102,12 @@ type OIDCAuthConfig struct {
 	RedirectURL pulumi.StringInput
 	// CookieDomain optionally scopes Envoy Gateway's OIDC session cookie to a shared parent domain (e.g. "based.cloudvoyant.io") so one fixed callback host authenticates all subdomains.
 	CookieDomain pulumi.StringInput
+	// CookieSuffix optionally overrides Envoy Gateway's oidc.cookieNames.suffix (defaults to DefaultOIDCCookieSuffix "openbase") so the shared callback SecurityPolicy and all protected service SecurityPolicies share OAuth2 cookies across namespaces.
+	CookieSuffix string
+	// AuthorizationEndpoint optionally overrides the OIDC discovery authorization endpoint URL.
+	AuthorizationEndpoint pulumi.StringInput
+	// TokenEndpoint optionally overrides the OIDC discovery token endpoint URL.
+	TokenEndpoint pulumi.StringInput
 }
 
 // JWTAuthConfig configures Bearer JWT validation via JWKS on an Envoy Gateway SecurityPolicy (works on both HTTP/1.1 and gRPC h2c).
@@ -197,6 +205,12 @@ type ManagedCluster struct {
 	WildcardCertificate *apiextensions.CustomResource
 	// ExtraCertificates holds optional cert-manager Certificates minted for Gateway.ExtraDomains.
 	ExtraCertificates []*apiextensions.CustomResource
+	// OIDCCallbackSecret is the Kubernetes Secret storing InternalAuth.OIDC.ClientSecret in GatewayNamespace for the shared callback route.
+	OIDCCallbackSecret *corev1.Secret
+	// OIDCCallbackHTTPRoute is the shared Gateway API HTTPRoute serving InternalAuth.OIDC.RedirectURL (such as auth.<baseDomain>/oauth2/callback).
+	OIDCCallbackHTTPRoute *apiextensions.CustomResource
+	// OIDCCallbackSecurityPolicy is the Envoy Gateway SecurityPolicy enforcing OIDC token exchange on OIDCCallbackHTTPRoute with aligned cookieNames.suffix.
+	OIDCCallbackSecurityPolicy *apiextensions.CustomResource
 	// BypassPassword is the auto-generated random password backing ProtectionBypassSecret when Bypass.Secret is omitted.
 	BypassPassword *random.RandomPassword
 	// AddonResources lists the Helm releases and controller manifests provisioned by NewManagedCluster.
@@ -342,49 +356,12 @@ func NewManagedCluster(ctx *pulumi.Context, name string, args *ManagedClusterArg
 	res.GatewayNamespaceResource = gwNamespace
 	gwNSDep := pulumi.DependsOn([]pulumi.Resource{gwNamespace})
 
-	// 5. Optional cert-manager wildcard Certificate and vanity ExtraDomains Certificates.
-	if cfg.mintWildcardCert {
-		cert, err := crds.NewCertificate(ctx, name+"-wildcard-cert", crds.CertificateArgs{
-			Name: cfg.tlsSecret, Namespace: cfg.gwNS, Labels: labels,
-			SecretName: cfg.tlsSecret, ClusterIssuer: cfg.gw.TLSClusterIssuer,
-			DNSNames: pulumi.StringArray{pulumi.Sprintf("*.%s", cfg.baseDomain)},
-		}, parent, k8sProv, gwNSDep)
-		if err != nil {
-			return nil, err
-		}
-		res.WildcardCertificate = cert
-	}
-
-	if err := createExtraDomainCerts(ctx, name, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
+	// 5. Optional cert-manager Certificates, PublicGateway, InternalGateway, and shared OIDC callback route.
+	if err := createManagedClusterGateways(ctx, name, spec.InternalAuth, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
 		return nil, err
 	}
 
-	// 6. PublicGateway (Gateway API v1) handling external HTTP/HTTPS routes and vanity SNI listeners.
-	pubGW, err := crds.NewGateway(ctx, name+"-public-gw", crds.GatewayArgs{
-		Name: cfg.pubGWName, Namespace: cfg.gwNS, Labels: labels,
-		GatewayClassName: cfg.gwClass, BaseDomain: cfg.baseDomain, TLSSecretName: cfg.tlsSecret,
-		ExtraListeners: cfg.extraDomains,
-	}, parent, k8sProv, gwNSDep)
-	if err != nil {
-		return nil, err
-	}
-	res.PublicGateway = pubGW
-	res.PublicGatewayIP = extractGatewayIP(pubGW)
-
-	// 7. Optional separate InternalGateway when InternalClassName is set.
-	if cfg.gw.InternalClassName != "" {
-		intGW, err := crds.NewGateway(ctx, name+"-internal-gw", crds.GatewayArgs{
-			Name: cfg.intGWName, Namespace: cfg.gwNS, Labels: labels,
-			GatewayClassName: cfg.gw.InternalClassName, BaseDomain: cfg.internalDomain, TLSSecretName: cfg.tlsSecret,
-		}, parent, k8sProv, gwNSDep)
-		if err != nil {
-			return nil, err
-		}
-		res.InternalGateway = intGW
-		res.data.internalGatewayName = pulumi.String(cfg.intGWName).ToStringOutput()
-	}
-
-	// 8. Publish cross-stack manifest attributes and register Pulumi outputs.
+	// 6. Publish cross-stack manifest attributes and register Pulumi outputs.
 	res.PublishLink(ctx, buildManagedClusterLink(info, res))
 	if err := ctx.RegisterResourceOutputs(res, buildManagedClusterResourceOutputs(res)); err != nil {
 		return nil, err
@@ -466,6 +443,9 @@ type managedClusterData struct {
 	oidcClientSecret     pulumi.StringOutput
 	oidcRedirectURL      pulumi.StringOutput
 	oidcCookieDomain     pulumi.StringOutput
+	oidcCookieSuffix     pulumi.StringOutput
+	oidcAuthEndpoint     pulumi.StringOutput
+	oidcTokenEndpoint    pulumi.StringOutput
 	jwtIssuerURL         pulumi.StringOutput
 	jwtJWKSURI           pulumi.StringOutput
 	jwtAudiences         pulumi.StringOutput
@@ -671,6 +651,8 @@ func initManagedClusterState(
 		defaultCPULimit:      pulumi.String(goutils.OrDefault(cfg.limits.CPULimit, DefaultCPULimit)).ToStringOutput(),
 		defaultMemoryLimit:   pulumi.String(goutils.OrDefault(cfg.limits.MemoryLimit, DefaultMemoryLimit)).ToStringOutput(),
 		oidcIssuerURL:        empty, oidcClientID: empty, oidcClientSecret: empty, oidcRedirectURL: empty, oidcCookieDomain: empty,
+		oidcCookieSuffix: pulumi.String(DefaultOIDCCookieSuffix).ToStringOutput(),
+		oidcAuthEndpoint: empty, oidcTokenEndpoint: empty,
 		jwtIssuerURL: empty, jwtJWKSURI: empty, jwtAudiences: empty, publicPaths: empty,
 		allowedProjectsKnown: true,
 		allowedProjects:      append([]string(nil), spec.AllowedProjects...),
@@ -728,6 +710,54 @@ func initManagedClusterAuth(ctx *pulumi.Context, name string, auth *AuthConfig, 
 	return nil
 }
 
+func createManagedClusterGateways(
+	ctx *pulumi.Context,
+	name string,
+	auth *AuthConfig,
+	cfg normalizedClusterConfig,
+	labels pulumi.StringMap,
+	parent, k8sProv, gwNSDep pulumi.ResourceOption,
+	res *ManagedCluster,
+) error {
+	if cfg.mintWildcardCert {
+		cert, err := crds.NewCertificate(ctx, name+"-wildcard-cert", crds.CertificateArgs{
+			Name: cfg.tlsSecret, Namespace: cfg.gwNS, Labels: labels,
+			SecretName: cfg.tlsSecret, ClusterIssuer: cfg.gw.TLSClusterIssuer,
+			DNSNames: pulumi.StringArray{pulumi.Sprintf("*.%s", cfg.baseDomain)},
+		}, parent, k8sProv, gwNSDep)
+		if err != nil {
+			return err
+		}
+		res.WildcardCertificate = cert
+	}
+	if err := createExtraDomainCerts(ctx, name, cfg, labels, parent, k8sProv, gwNSDep, res); err != nil {
+		return err
+	}
+	pubGW, err := crds.NewGateway(ctx, name+"-public-gw", crds.GatewayArgs{
+		Name: cfg.pubGWName, Namespace: cfg.gwNS, Labels: labels,
+		GatewayClassName: cfg.gwClass, BaseDomain: cfg.baseDomain, TLSSecretName: cfg.tlsSecret,
+		ExtraListeners: cfg.extraDomains,
+	}, parent, k8sProv, gwNSDep)
+	if err != nil {
+		return err
+	}
+	res.PublicGateway = pubGW
+	res.PublicGatewayIP = extractGatewayIP(pubGW)
+
+	if cfg.gw.InternalClassName != "" {
+		intGW, err := crds.NewGateway(ctx, name+"-internal-gw", crds.GatewayArgs{
+			Name: cfg.intGWName, Namespace: cfg.gwNS, Labels: labels,
+			GatewayClassName: cfg.gw.InternalClassName, BaseDomain: cfg.internalDomain, TLSSecretName: cfg.tlsSecret,
+		}, parent, k8sProv, gwNSDep)
+		if err != nil {
+			return err
+		}
+		res.InternalGateway = intGW
+		res.data.internalGatewayName = pulumi.String(cfg.intGWName).ToStringOutput()
+	}
+	return createManagedClusterOIDCCallback(ctx, name, auth, cfg, labels, parent, k8sProv, gwNSDep, res)
+}
+
 func createExtraDomainCerts(
 	ctx *pulumi.Context,
 	name string,
@@ -753,6 +783,55 @@ func createExtraDomainCerts(
 	return nil
 }
 
+func createManagedClusterOIDCCallback(
+	ctx *pulumi.Context,
+	name string,
+	auth *AuthConfig,
+	cfg normalizedClusterConfig,
+	labels pulumi.StringMap,
+	parent, k8sProv, gwNSDep pulumi.ResourceOption,
+	res *ManagedCluster,
+) error {
+	if auth == nil || auth.OIDC == nil || auth.OIDC.IssuerURL == nil || auth.OIDC.RedirectURL == nil {
+		return nil
+	}
+	secretName := core.BoundedName(name+"-oidc-callback-auth", 63)
+	cbSec, err := corev1.NewSecret(ctx, name+"-oidc-callback-auth", &corev1.SecretArgs{
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(secretName), Namespace: pulumi.String(cfg.gwNS), Labels: labels},
+		Type:       pulumi.String("Opaque"),
+		StringData: pulumi.StringMap{"client-secret": res.data.oidcClientSecret},
+	}, parent, k8sProv, gwNSDep)
+	if err != nil {
+		return err
+	}
+	res.OIDCCallbackSecret = cbSec
+
+	routeName := core.BoundedName(name+"-oidc-callback-route", 63)
+	cbRoute, err := crds.NewOIDCCallbackHTTPRoute(ctx, name+"-oidc-callback-route", crds.OIDCCallbackHTTPRouteArgs{
+		Name: routeName, Namespace: cfg.gwNS, Labels: labels,
+		GatewayName: res.PublicGatewayName, GatewayNamespace: res.GatewayNamespace,
+		RedirectURL: res.data.oidcRedirectURL, FallbackHost: res.BaseDomain,
+	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{res.PublicGateway}))
+	if err != nil {
+		return err
+	}
+	res.OIDCCallbackHTTPRoute = cbRoute
+
+	cbPol, err := crds.NewOIDCCallbackSecurityPolicy(ctx, name+"-oidc-callback-policy", crds.OIDCCallbackSecurityPolicyArgs{
+		Name: core.BoundedName(name+"-oidc-callback", 63), Namespace: cfg.gwNS, RouteName: routeName,
+		Labels: labels, OIDCSecretName: secretName,
+		OIDCIssuerURL: res.data.oidcIssuerURL, OIDCClientID: res.data.oidcClientID,
+		OIDCRedirectURL: res.data.oidcRedirectURL, OIDCCookieDomain: res.data.oidcCookieDomain,
+		OIDCCookieSuffix:          res.data.oidcCookieSuffix,
+		OIDCAuthorizationEndpoint: res.data.oidcAuthEndpoint, OIDCTokenEndpoint: res.data.oidcTokenEndpoint,
+	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{cbRoute, cbSec}))
+	if err != nil {
+		return err
+	}
+	res.OIDCCallbackSecurityPolicy = cbPol
+	return nil
+}
+
 func populateClusterAuthFields(auth *AuthConfig, res *ManagedCluster) {
 	res.hasInternalAuth = true
 	res.data.publicPaths = pulumi.String(strings.Join(auth.PublicPaths, ",")).ToStringOutput()
@@ -766,6 +845,9 @@ func populateClusterAuthFields(auth *AuthConfig, res *ManagedCluster) {
 		res.data.oidcClientSecret = pulumix.OptionalSecretString(oidc.ClientSecret)
 		res.data.oidcRedirectURL = pulumix.OptionalString(oidc.RedirectURL)
 		res.data.oidcCookieDomain = pulumix.OptionalString(oidc.CookieDomain)
+		res.data.oidcCookieSuffix = pulumi.String(goutils.OrDefault(strings.TrimSpace(oidc.CookieSuffix), DefaultOIDCCookieSuffix)).ToStringOutput()
+		res.data.oidcAuthEndpoint = pulumix.OptionalString(oidc.AuthorizationEndpoint)
+		res.data.oidcTokenEndpoint = pulumix.OptionalString(oidc.TokenEndpoint)
 	}
 	if jwt := auth.JWT; jwt != nil {
 		res.hasJWTAuth = jwt.IssuerURL != nil
@@ -1081,6 +1163,9 @@ func buildManagedClusterRef(
 			oidcClientSecret:     secAttr("internalAuthOidcClientSecret"),
 			oidcRedirectURL:      attr("internalAuthOidcRedirectUrl"),
 			oidcCookieDomain:     attr("internalAuthOidcCookieDomain"),
+			oidcCookieSuffix:     pulumix.OrDefaultString(attr("internalAuthOidcCookieSuffix"), DefaultOIDCCookieSuffix),
+			oidcAuthEndpoint:     attr("internalAuthOidcAuthorizationEndpoint"),
+			oidcTokenEndpoint:    attr("internalAuthOidcTokenEndpoint"),
 			jwtIssuerURL:         attr("internalAuthJwtIssuerUrl"),
 			jwtJWKSURI:           attr("internalAuthJwtJwksUri"),
 			jwtAudiences:         attr("internalAuthJwtAudiences"),
@@ -1093,45 +1178,48 @@ func buildManagedClusterRef(
 
 func buildManagedClusterLink(info core.AccountInfo, res *ManagedCluster) core.LinkDescriptor {
 	attrs := map[string]pulumi.StringOutput{
-		"clusterId":                    res.ClusterID,
-		"clusterName":                  res.ClusterName,
-		"cloud":                        res.Cloud,
-		"orchestrator":                 res.Orchestrator,
-		"default":                      pulumi.String(strconv.FormatBool(res.isDefault)).ToStringOutput(),
-		"endpoint":                     res.Endpoint,
-		"kubeconfig":                   res.data.kubeconfig,
-		"context":                      res.data.contextName,
-		"gatewayClassName":             res.data.gatewayClassName,
-		"gatewayNamespace":             res.GatewayNamespace,
-		"publicGatewayName":            res.PublicGatewayName,
-		"publicGatewayIp":              res.PublicGatewayIP,
-		"internalGatewayName":          res.data.internalGatewayName,
-		"baseDomain":                   res.BaseDomain,
-		"internalBaseDomain":           res.data.internalBaseDomain,
-		"tlsSecretName":                res.data.tlsSecretName,
-		"protectionBypassHeader":       res.ProtectionBypassHeader,
-		"protectionBypassSecret":       res.ProtectionBypassSecret,
-		"defaultCpuRequest":            res.data.defaultCPURequest,
-		"defaultMemoryRequest":         res.data.defaultMemoryRequest,
-		"defaultCpuLimit":              res.data.defaultCPULimit,
-		"defaultMemoryLimit":           res.data.defaultMemoryLimit,
-		"hasInternalAuth":              pulumi.String(strconv.FormatBool(res.hasInternalAuth)).ToStringOutput(),
-		"internalAuthOidcIssuerUrl":    res.data.oidcIssuerURL,
-		"internalAuthOidcClientId":     res.data.oidcClientID,
-		"internalAuthOidcClientSecret": res.data.oidcClientSecret,
-		"internalAuthOidcRedirectUrl":  res.data.oidcRedirectURL,
-		"internalAuthOidcCookieDomain": res.data.oidcCookieDomain,
-		"internalAuthJwtIssuerUrl":     res.data.jwtIssuerURL,
-		"internalAuthJwtJwksUri":       res.data.jwtJWKSURI,
-		"internalAuthJwtAudiences":     res.data.jwtAudiences,
-		"internalAuthPublicPaths":      res.data.publicPaths,
-		"allowedProjects":              res.data.allowedProjectsOut,
-		"workloadIdentityPool":         res.WorkloadIdentityPool,
-		"gcpProject":                   res.GCPProject,
-		"gcpProjectNumber":             res.GCPProjectNumber,
-		"acmeClusterIssuer":            res.ACMEClusterIssuer,
-		"acmeDnsZoneName":              res.ACMEDNSZoneName,
-		"acmeServiceAccountEmail":      res.ACMEServiceAccountEmail,
+		"clusterId":                             res.ClusterID,
+		"clusterName":                           res.ClusterName,
+		"cloud":                                 res.Cloud,
+		"orchestrator":                          res.Orchestrator,
+		"default":                               pulumi.String(strconv.FormatBool(res.isDefault)).ToStringOutput(),
+		"endpoint":                              res.Endpoint,
+		"kubeconfig":                            res.data.kubeconfig,
+		"context":                               res.data.contextName,
+		"gatewayClassName":                      res.data.gatewayClassName,
+		"gatewayNamespace":                      res.GatewayNamespace,
+		"publicGatewayName":                     res.PublicGatewayName,
+		"publicGatewayIp":                       res.PublicGatewayIP,
+		"internalGatewayName":                   res.data.internalGatewayName,
+		"baseDomain":                            res.BaseDomain,
+		"internalBaseDomain":                    res.data.internalBaseDomain,
+		"tlsSecretName":                         res.data.tlsSecretName,
+		"protectionBypassHeader":                res.ProtectionBypassHeader,
+		"protectionBypassSecret":                res.ProtectionBypassSecret,
+		"defaultCpuRequest":                     res.data.defaultCPURequest,
+		"defaultMemoryRequest":                  res.data.defaultMemoryRequest,
+		"defaultCpuLimit":                       res.data.defaultCPULimit,
+		"defaultMemoryLimit":                    res.data.defaultMemoryLimit,
+		"hasInternalAuth":                       pulumi.String(strconv.FormatBool(res.hasInternalAuth)).ToStringOutput(),
+		"internalAuthOidcIssuerUrl":             res.data.oidcIssuerURL,
+		"internalAuthOidcClientId":              res.data.oidcClientID,
+		"internalAuthOidcClientSecret":          res.data.oidcClientSecret,
+		"internalAuthOidcRedirectUrl":           res.data.oidcRedirectURL,
+		"internalAuthOidcCookieDomain":          res.data.oidcCookieDomain,
+		"internalAuthOidcCookieSuffix":          res.data.oidcCookieSuffix,
+		"internalAuthOidcAuthorizationEndpoint": res.data.oidcAuthEndpoint,
+		"internalAuthOidcTokenEndpoint":         res.data.oidcTokenEndpoint,
+		"internalAuthJwtIssuerUrl":              res.data.jwtIssuerURL,
+		"internalAuthJwtJwksUri":                res.data.jwtJWKSURI,
+		"internalAuthJwtAudiences":              res.data.jwtAudiences,
+		"internalAuthPublicPaths":               res.data.publicPaths,
+		"allowedProjects":                       res.data.allowedProjectsOut,
+		"workloadIdentityPool":                  res.WorkloadIdentityPool,
+		"gcpProject":                            res.GCPProject,
+		"gcpProjectNumber":                      res.GCPProjectNumber,
+		"acmeClusterIssuer":                     res.ACMEClusterIssuer,
+		"acmeDnsZoneName":                       res.ACMEDNSZoneName,
+		"acmeServiceAccountEmail":               res.ACMEServiceAccountEmail,
 	}
 	for k, v := range res.targetInfo.ExtraAttributes {
 		attrs[k] = v

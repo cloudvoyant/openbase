@@ -106,7 +106,7 @@ type ServiceArgs struct {
 	Scale *ScaleConfig
 	// Resources optionally overrides container CPU/memory requests and limits (defaults to cluster policy).
 	Resources *ResourceLimits
-	// TerminationGracePeriodSecs sets the pod termination grace period for graceful drain (defaults to 30 on Deployment).
+	// TerminationGracePeriodSecs sets the pod termination grace period for graceful drain on DisableKnative Deployments (defaults to 30; omitted on Knative ksvc where serving.knative.dev/v1 rejects the field).
 	TerminationGracePeriodSecs int
 	// DisableKnative renders a standard apps/v1 Deployment + ClusterIP v1 Service instead of a Knative ksvc.
 	DisableKnative bool
@@ -279,7 +279,7 @@ func NewService(ctx *pulumi.Context, name string, args *ServiceArgs, opts ...pul
 			CPURequest: r.cpuReq, MemoryRequest: r.memReq, CPULimit: r.cpuLim, MemoryLimit: r.memLim,
 			ReadyPath: spec.ReadyPath, HealthPath: spec.HealthPath,
 			MinScale: minScale, MaxScale: spec.Scale.Max, IdleDownSecs: spec.Scale.IdleDownSecs,
-			TimeoutSecs: spec.Scale.TimeoutSecs, TerminationGracePeriodSecs: spec.TerminationGracePeriodSecs,
+			TimeoutSecs: spec.Scale.TimeoutSecs,
 		}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(workloadDeps))
 		if err != nil {
 			return nil, err
@@ -558,7 +558,8 @@ func createGatewayRouting(
 		GatewayName: gwName, GatewayNamespace: gwNS,
 		PrimaryHostname: res.Hostname, ExtraHostnames: spec.ExtraHostnames,
 		ServiceName: name, KnativeBackendName: knativeBackendName, KnativeRewriteHost: knativeRewriteHost,
-		AuthActive: authCfg.active, NeedsBrowserRule: authCfg.hasOIDCStatic || authCfg.isRemoteCluster,
+		TimeoutSecs: spec.Scale.TimeoutSecs,
+		AuthActive:  authCfg.active, NeedsBrowserRule: authCfg.hasOIDCStatic || authCfg.isRemoteCluster,
 		DefaultBypassHeader: DefaultBypassHeaderName,
 		BypassHeader:        authCfg.bypassHeader, BypassSecret: authCfg.bypassSecret,
 		JWTIssuerURL: authCfg.jwtIssuerURL, PublicPaths: authCfg.publicPaths,
@@ -618,6 +619,7 @@ func createGatewayRouting(
 			BypassSecretName: bypassSecName, OIDCSecretName: oidcSecName, DefaultBypassHeader: DefaultBypassHeaderName,
 			ExternalURL: res.ExternalURL, OIDCIssuerURL: authCfg.oidcIssuerURL, OIDCClientID: authCfg.oidcClientID,
 			OIDCRedirectURL: authCfg.oidcRedirectURL, OIDCCookieDomain: authCfg.oidcCookieDomain,
+			OIDCCookieSuffix: authCfg.oidcCookieSuffix, OIDCAuthorizationEndpoint: authCfg.oidcAuthEndpoint, OIDCTokenEndpoint: authCfg.oidcTokenEndpoint,
 			BypassHeader: authCfg.bypassHeader, JWTIssuerURL: authCfg.jwtIssuerURL, JWTJWKSURI: authCfg.jwtJWKSURI, JWTAudiences: authCfg.jwtAudiences,
 		}, pulumi.Parent(res), pulumi.Provider(prov), pulumi.DependsOn(append(browserDeps, oidcSec)))
 		if err != nil {
@@ -633,7 +635,8 @@ type resolvedGatewayAuth struct {
 	hasBypassStatic, hasOIDCStatic, hasJWTStatic        bool
 	bypassHeader, bypassSecret                          pulumi.StringOutput
 	oidcIssuerURL, oidcClientID, oidcClientSecret       pulumi.StringOutput
-	oidcRedirectURL, oidcCookieDomain                   pulumi.StringOutput
+	oidcRedirectURL, oidcCookieDomain, oidcCookieSuffix pulumi.StringOutput
+	oidcAuthEndpoint, oidcTokenEndpoint                 pulumi.StringOutput
 	jwtIssuerURL, jwtJWKSURI, jwtAudiences, publicPaths pulumi.StringOutput
 }
 
@@ -754,7 +757,9 @@ func buildExplicitGatewayAuth(cfg *AuthConfig) resolvedGatewayAuth {
 	out := resolvedGatewayAuth{
 		active: true, bypassHeader: pulumi.String(DefaultBypassHeaderName).ToStringOutput(),
 		bypassSecret: empty, oidcIssuerURL: empty, oidcClientID: empty, oidcClientSecret: empty,
-		oidcRedirectURL: empty, oidcCookieDomain: empty, jwtIssuerURL: empty, jwtJWKSURI: empty, jwtAudiences: empty, publicPaths: empty,
+		oidcRedirectURL: empty, oidcCookieDomain: empty, oidcCookieSuffix: pulumi.String(DefaultOIDCCookieSuffix).ToStringOutput(),
+		oidcAuthEndpoint: empty, oidcTokenEndpoint: empty,
+		jwtIssuerURL: empty, jwtJWKSURI: empty, jwtAudiences: empty, publicPaths: empty,
 	}
 	applyAuthConfig(&out, cfg)
 	return out
@@ -766,6 +771,8 @@ func mergeClusterGatewayAuth(spec ServiceArgs, clusterData managedClusterData, h
 		bypassHeader: pulumix.OrDefaultString(clusterData.bypassHeader, DefaultBypassHeaderName),
 		bypassSecret: clusterData.bypassSecret, oidcIssuerURL: clusterData.oidcIssuerURL, oidcClientID: clusterData.oidcClientID,
 		oidcClientSecret: clusterData.oidcClientSecret, oidcRedirectURL: clusterData.oidcRedirectURL, oidcCookieDomain: clusterData.oidcCookieDomain,
+		oidcCookieSuffix: pulumix.OrDefaultString(clusterData.oidcCookieSuffix, DefaultOIDCCookieSuffix),
+		oidcAuthEndpoint: clusterData.oidcAuthEndpoint, oidcTokenEndpoint: clusterData.oidcTokenEndpoint,
 		jwtIssuerURL: clusterData.jwtIssuerURL, jwtJWKSURI: clusterData.jwtJWKSURI, jwtAudiences: clusterData.jwtAudiences,
 		publicPaths:     clusterData.publicPaths,
 		hasBypassStatic: clusterData.local != nil && clusterData.hasInternalAuth,
@@ -826,6 +833,15 @@ func applyOIDCOverrides(out *resolvedGatewayAuth, oidc *OIDCAuthConfig) {
 	}
 	if oidc.CookieDomain != nil {
 		out.oidcCookieDomain = oidc.CookieDomain.ToStringOutput()
+	}
+	if s := strings.TrimSpace(oidc.CookieSuffix); s != "" {
+		out.oidcCookieSuffix = pulumi.String(s).ToStringOutput()
+	}
+	if oidc.AuthorizationEndpoint != nil {
+		out.oidcAuthEndpoint = oidc.AuthorizationEndpoint.ToStringOutput()
+	}
+	if oidc.TokenEndpoint != nil {
+		out.oidcTokenEndpoint = oidc.TokenEndpoint.ToStringOutput()
 	}
 }
 

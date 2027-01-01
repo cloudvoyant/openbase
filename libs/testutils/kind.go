@@ -34,9 +34,13 @@ const (
 	KindAppImage = "kind.local/openbase-k8s-int-app:e2e"
 	// KindBypassSecret is the fixed bypass header secret used in local kind integration tests.
 	KindBypassSecret = "openbase-int-bypass-secret-99"
-	// KindOIDCIssuer is the HTTPS OIDC discovery issuer used by Envoy Gateway SecurityPolicy in kind tests.
-	KindOIDCIssuer = "https://accounts.google.com"
-	// KindOIDCRedirect is the fixed OAuth2 callback URL verified in kind OIDC redirect tests.
+	// KindOIDCIssuer is the HTTPS OIDC issuer identifier used by Envoy Gateway SecurityPolicy in kind tests.
+	KindOIDCIssuer = "https://auth-stub.openbase-int-auth.svc.cluster.local"
+	// KindOIDCAuthEndpoint is the in-cluster authorization endpoint hosted by auth-stub for kind OIDC round-trip tests.
+	KindOIDCAuthEndpoint = "http://auth-stub.openbase-int-auth.svc.cluster.local/authorize"
+	// KindOIDCTokenEndpoint is the in-cluster token exchange endpoint hosted by auth-stub for kind OIDC round-trip tests.
+	KindOIDCTokenEndpoint = "http://auth-stub.openbase-int-auth.svc.cluster.local/token"
+	// KindOIDCRedirect is the fixed OAuth2 callback URL verified in kind OIDC redirect and round-trip tests.
 	KindOIDCRedirect = "https://auth.localtest.me/oauth2/callback"
 	// KindCookieDomain is the shared parent cookie domain verified in kind OIDC SecurityPolicy tests.
 	KindCookieDomain = "localtest.me"
@@ -54,6 +58,8 @@ type GatewayResponse struct {
 	Body string
 	// Proto is the negotiated HTTP protocol string (such as "HTTP/1.1" or "HTTP/2.0").
 	Proto string
+	// Cookies captures all Set-Cookie headers returned by Envoy Gateway or the upstream workload.
+	Cookies []*http.Cookie
 }
 
 // KindHarness manages one shared disposable local kind cluster, inline Pulumi Automation API stacks, and Gateway probes.
@@ -188,7 +194,21 @@ func (h *KindHarness) ProbeGateway(t *testing.T, host, path string, headers map[
 			return http.ErrUseLastResponse
 		},
 	}
-	return h.doGatewayProbe(t, client, host, path, headers)
+	return h.doGatewayProbe(t, client, host, path, headers, nil)
+}
+
+// ProbeGatewayOnce sends a single HTTP/1.1 GET request with optional cookies through Envoy Gateway without retrying 404s.
+func (h *KindHarness) ProbeGatewayOnce(t *testing.T, host, path string, headers map[string]string, cookies []*http.Cookie) GatewayResponse {
+	t.Helper()
+	client := &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, ok := h.singleGatewayAttempt(t, client, host, path, headers, cookies)
+	require.True(t, ok, "gateway request failed for host=%s path=%s", host, path)
+	return resp
 }
 
 // ProbeGatewayH2C sends an unencrypted HTTP/2 (h2c) GET request through the port-forwarded Envoy Gateway.
@@ -206,7 +226,22 @@ func (h *KindHarness) ProbeGatewayH2C(t *testing.T, host, path string, headers m
 			return http.ErrUseLastResponse
 		},
 	}
-	return h.doGatewayProbe(t, client, host, path, headers)
+	return h.doGatewayProbe(t, client, host, path, headers, nil)
+}
+
+// AuthStubAuthorize invokes the in-cluster mock IdP /authorize endpoint and returns the 302 Location callback URL.
+func (h *KindHarness) AuthStubAuthorize(t *testing.T, authorizeURL string) string {
+	t.Helper()
+	pod := strings.TrimSpace(h.Kubectl(t, "get", "pod", "-n", "openbase-int-auth", "-l", "app=auth-stub", "-o", "jsonpath={.items[0].metadata.name}"))
+	raw := h.Kubectl(t, "exec", "-n", "openbase-int-auth", pod, "--", "curl", "-sS", "-D", "-", "-o", "/dev/null", authorizeURL)
+	for _, line := range strings.Split(raw, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if len(trimmed) > len("location:") && strings.EqualFold(trimmed[:len("location:")], "location:") {
+			return strings.TrimSpace(trimmed[len("location:"):])
+		}
+	}
+	t.Fatalf("auth-stub /authorize did not return a Location header for %s:\n%s", authorizeURL, raw)
+	return ""
 }
 
 // MintJWT requests a freshly signed RS256 Bearer JWT from the in-cluster test auth-stub Deployment.
@@ -476,6 +511,8 @@ spec:
           value: auth-stub
         - name: OIDC_ISSUER
           value: %s
+        - name: OIDC_ID_TOKEN_ISSUER
+          value: %s
         - name: JWT_AUDIENCE
           value: openbase-e2e
         ports:
@@ -492,7 +529,7 @@ spec:
   ports:
   - port: 80
     targetPort: 8080
-`, KindAppImage, KindJWTIssuer))
+`, KindAppImage, KindJWTIssuer, KindOIDCIssuer))
 	h.Kubectl(t, "rollout", "status", "deployment/auth-stub", "-n", "openbase-int-auth", "--timeout=120s")
 }
 
@@ -589,11 +626,11 @@ func ksvcReadyMatches(raw string) bool {
 		parts[5] == "True"
 }
 
-func (h *KindHarness) doGatewayProbe(t *testing.T, client *http.Client, host, path string, headers map[string]string) GatewayResponse {
+func (h *KindHarness) doGatewayProbe(t *testing.T, client *http.Client, host, path string, headers map[string]string, cookies []*http.Cookie) GatewayResponse {
 	t.Helper()
 	var last GatewayResponse
 	for attempt := 0; attempt < 30; attempt++ {
-		resp, ok := h.singleGatewayAttempt(t, client, host, path, headers)
+		resp, ok := h.singleGatewayAttempt(t, client, host, path, headers, cookies)
 		if !ok {
 			time.Sleep(time.Second)
 			continue
@@ -612,6 +649,7 @@ func (h *KindHarness) singleGatewayAttempt(
 	client *http.Client,
 	host, path string,
 	headers map[string]string,
+	cookies []*http.Cookie,
 ) (GatewayResponse, bool) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d%s", h.gwPort, path), nil)
@@ -619,6 +657,9 @@ func (h *KindHarness) singleGatewayAttempt(
 	req.Host = host
 	for k, v := range headers {
 		req.Header.Set(k, v)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -631,6 +672,7 @@ func (h *KindHarness) singleGatewayAttempt(
 		Location:   resp.Header.Get("Location"),
 		Body:       string(body),
 		Proto:      resp.Proto,
+		Cookies:    resp.Cookies(),
 	}, true
 }
 
@@ -704,14 +746,17 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"math/big"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -801,17 +846,27 @@ func proxyTarget(w http.ResponseWriter, client *http.Client, raw string) {
 	_, _ = w.Write(body)
 }
 
+type authCodeRecord struct {
+	clientID      string
+	redirectURI   string
+	nonce         string
+	codeChallenge string
+}
+
 func registerAuthStubRoutes(mux *http.ServeMux) {
 	priv, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		log.Fatal(err)
 	}
 	issuer := strings.TrimRight(envOr("OIDC_ISSUER", "http://auth-stub.openbase-int-auth.svc.cluster.local"), "/")
+	idTokenIssuer := strings.TrimRight(envOr("OIDC_ID_TOKEN_ISSUER", issuer), "/")
 	kid := "openbase-e2e-key-1"
+	var codeMu sync.Mutex
+	codes := map[string]authCodeRecord{}
 
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"issuer":                 issuer,
+			"issuer":                 idTokenIssuer,
 			"authorization_endpoint": issuer + "/authorize",
 			"token_endpoint":         issuer + "/token",
 			"jwks_uri":               issuer + "/.well-known/jwks.json",
@@ -831,8 +886,84 @@ func registerAuthStubRoutes(mux *http.ServeMux) {
 			},
 		})
 	})
+	mux.HandleFunc("/authorize", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		redirectURI := strings.TrimSpace(q.Get("redirect_uri"))
+		if redirectURI == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing redirect_uri"})
+			return
+		}
+		buf := make([]byte, 16)
+		_, _ = rand.Read(buf)
+		code := hex.EncodeToString(buf)
+		codeMu.Lock()
+		codes[code] = authCodeRecord{
+			clientID:      q.Get("client_id"),
+			redirectURI:   redirectURI,
+			nonce:         q.Get("nonce"),
+			codeChallenge: q.Get("code_challenge"),
+		}
+		codeMu.Unlock()
+		dest, err := url.Parse(redirectURI)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		dq := dest.Query()
+		dq.Set("code", code)
+		if st := q.Get("state"); st != "" {
+			dq.Set("state", st)
+		}
+		dest.RawQuery = dq.Encode()
+		http.Redirect(w, r, dest.String(), http.StatusFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseForm(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		code := strings.TrimSpace(r.FormValue("code"))
+		codeMu.Lock()
+		rec, ok := codes[code]
+		delete(codes, code)
+		codeMu.Unlock()
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant"})
+			return
+		}
+		if rec.codeChallenge != "" {
+			verifier := r.FormValue("code_verifier")
+			sum := sha256.Sum256([]byte(verifier))
+			if base64.RawURLEncoding.EncodeToString(sum[:]) != rec.codeChallenge {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_pkce_verifier"})
+				return
+			}
+		}
+		aud := rec.clientID
+		if cid, _, hasBasic := r.BasicAuth(); hasBasic && cid != "" {
+			aud = cid
+		} else if fc := r.FormValue("client_id"); fc != "" {
+			aud = fc
+		}
+		idTok, err := signRS256JWT(priv, kid, idTokenIssuer, aud, rec.nonce)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		accessTok, err := signRS256JWT(priv, kid, idTokenIssuer, aud, "")
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token": accessTok,
+			"id_token":     idTok,
+			"token_type":   "Bearer",
+			"expires_in":   3600,
+		})
+	})
 	mux.HandleFunc("/mint-jwt", func(w http.ResponseWriter, _ *http.Request) {
-		tok, err := signRS256JWT(priv, kid, issuer, envOr("JWT_AUDIENCE", "openbase-e2e"))
+		tok, err := signRS256JWT(priv, kid, issuer, envOr("JWT_AUDIENCE", "openbase-e2e"), "")
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 			return
@@ -841,16 +972,20 @@ func registerAuthStubRoutes(mux *http.ServeMux) {
 	})
 }
 
-func signRS256JWT(priv *rsa.PrivateKey, kid, issuer, aud string) (string, error) {
+func signRS256JWT(priv *rsa.PrivateKey, kid, issuer, aud, nonce string) (string, error) {
 	hdrJSON, _ := json.Marshal(map[string]string{"alg": "RS256", "typ": "JWT", "kid": kid})
 	now := time.Now().Unix()
-	payJSON, _ := json.Marshal(map[string]any{
+	claims := map[string]any{
 		"iss": issuer,
 		"sub": "openbase-ci-bot",
 		"aud": aud,
 		"iat": now,
 		"exp": now + 3600,
-	})
+	}
+	if nonce != "" {
+		claims["nonce"] = nonce
+	}
+	payJSON, _ := json.Marshal(claims)
 	signingInput := base64.RawURLEncoding.EncodeToString(hdrJSON) + "." + base64.RawURLEncoding.EncodeToString(payJSON)
 	sum := sha256.Sum256([]byte(signingInput))
 	sig, err := rsa.SignPKCS1v15(rand.Reader, priv, crypto.SHA256, sum[:])

@@ -25,7 +25,7 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 | `Default` | `bool` | No | Marks this cluster as the default placement target when multiple clusters exist (at most one `Default: true` allowed per stack). |
 | `Target` | `core.ClusterTarget` | Yes | Provisioned backing cluster target (for example a `*gcp.GKECluster` from `gcp.NewGKECluster` or `openbase.Kubeconfig(...)`). |
 | `BaseDomain` | `string` | No | Wildcard base domain served by `PublicGateway` (for example `"based.cloudvoyant.io"`). |
-| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDC`, `JWT`, `Bypass`, `PublicPaths`). |
+| `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDC`, `JWT`, `Bypass`, `PublicPaths`). When `OIDC.RedirectURL` is configured, `NewManagedCluster` also provisions the shared callback `HTTPRoute`, `SecurityPolicy`, and `Secret` in `GatewayNamespace` with aligned `oidc.cookieNames.suffix` (default `"openbase"`). |
 | `Gateway` | `*GatewayConfig` | No | Optional Gateway API class, namespace, `InternalGateway`, `ExtraDomains`, or TLS overrides. |
 | `Resources` | `*ResourceLimits` | No | Default container CPU/memory requests and limits. |
 | `AllowedProjects` | `[]string` | No | Restricts which OpenBase projects may deploy onto this cluster (empty allows all projects). |
@@ -33,7 +33,7 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 | `SkipAddons` | `bool` | No | Disables installing cluster controllers (useful for pre-bootstrapped BYO clusters). |
 | `ExtraLabels` | `map[string]string` | No | Additional labels applied to cluster-owned Kubernetes resources. |
 
-`ManagedCluster` directly exposes `Provider`, `GatewayNamespaceResource`, `PublicGateway`, `InternalGateway`, `WildcardCertificate`, `ExtraCertificates`, `BypassPassword`, and `AddonResources`.
+`ManagedCluster` directly exposes `Provider`, `GatewayNamespaceResource`, `PublicGateway`, `InternalGateway`, `WildcardCertificate`, `ExtraCertificates`, `OIDCCallbackSecret`, `OIDCCallbackHTTPRoute`, `OIDCCallbackSecurityPolicy`, `BypassPassword`, and `AddonResources`.
 
 ## `NewService`
 

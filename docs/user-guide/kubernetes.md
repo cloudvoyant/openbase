@@ -188,7 +188,7 @@ curl --http2 -H "Authorization: Bearer $ACCESS_TOKEN" \
 kubectl port-forward -n difflab-io-dev svc/private-api 8080:80
 ```
 
-- **Browser access (`preview-*` and `VisibilityInternal`):** Open the `https://<hostname>` URL in a browser to sign in through `Cluster.InternalAuth.OIDC` (for example Google Workspace). When `OIDC.CookieDomain` is set to your shared parent domain, one login covers all `*.<BaseDomain>` services.
+- **Browser access (`preview-*` and `VisibilityInternal`):** Open the `https://<hostname>` URL in a browser to sign in through `InternalAuth.OIDC` (for example Google Workspace). When `OIDC.RedirectURL` and `OIDC.CookieDomain` are set, `openbase.NewManagedCluster` provisions the shared callback `HTTPRoute` + `SecurityPolicy` in `openbase-gateway` (serving `auth.<BaseDomain>/oauth2/callback`) and aligns `oidc.cookieNames.suffix` (default `"openbase"`) across the callback policy and every service `SecurityPolicy`, so one login covers all `*.<BaseDomain>` services.
 - **External consumers via `Links`:** When a `vercel.WebApp` or a `k8s.Service` on a different cluster links a `public`, `authenticated`, or `internal` service, `Links` automatically injects its `ExternalURL` (`https://<hostname>`). Linking a `VisibilityPrivate` service from outside its cluster fails fast during `pulumi preview` with `k8s.ErrCrossClusterPrivateLink`.
 
 ### Calling and proxying with the `based` CLI
