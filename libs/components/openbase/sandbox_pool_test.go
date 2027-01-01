@@ -260,11 +260,11 @@ func TestSandboxPoolUnit(t *testing.T) {
 			require.Equal(t, openbase.DefaultSandboxMemoryLimit, lims["memory"].StringValue())
 		})
 
-		t.Run("then sandbox-isolation NetworkPolicy allows GKE NodeLocal DNSCache (169.254.20.10/32 + node-local-dns) strictly on port 53 while blocking 169.254.0.0/16 on general egress", func(t *testing.T) {
+		t.Run("then sandbox-isolation NetworkPolicy allows GKE NodeLocal DNSCache on port 53 and public Envoy Gateway hairpin NAT on TCP 10443/443 while blocking 169.254.0.0/16 on general egress", func(t *testing.T) {
 			nps := mocks.Find("kubernetes:networking.k8s.io/v1:NetworkPolicy")
 			require.Len(t, nps, 1)
 			egress := nps[0].Inputs["spec"].ObjectValue()["egress"].ArrayValue()
-			require.Len(t, egress, 2)
+			require.Len(t, egress, 3)
 
 			dnsRule := egress[0].ObjectValue()
 			dnsPorts := dnsRule["ports"].ArrayValue()
@@ -292,7 +292,22 @@ func TestSandboxPoolUnit(t *testing.T) {
 			require.True(t, hasNodeLocalDNS, "expected node-local-dns podSelector on port-53 rule")
 			require.True(t, hasNodeLocalIP, "expected 169.254.20.10/32 ipBlock on port-53 rule")
 
-			genRule := egress[1].ObjectValue()
+			gwRule := egress[1].ObjectValue()
+			gwPeer := gwRule["to"].ArrayValue()[0].ObjectValue()
+			require.Equal(t, "envoy-gateway-system", gwPeer["namespaceSelector"].ObjectValue()["matchLabels"].ObjectValue()["kubernetes.io/metadata.name"].StringValue())
+			gwPodLabels := gwPeer["podSelector"].ObjectValue()["matchLabels"].ObjectValue()
+			require.Equal(t, openbase.DefaultGatewayNamespace, gwPodLabels["gateway.envoyproxy.io/owning-gateway-namespace"].StringValue())
+			require.Equal(t, "k8s-public", gwPodLabels["gateway.envoyproxy.io/owning-gateway-name"].StringValue())
+			gwPorts := gwRule["ports"].ArrayValue()
+			require.Len(t, gwPorts, 2)
+			var gotPorts []float64
+			for _, p := range gwPorts {
+				require.Equal(t, "TCP", p.ObjectValue()["protocol"].StringValue())
+				gotPorts = append(gotPorts, p.ObjectValue()["port"].NumberValue())
+			}
+			require.ElementsMatch(t, []float64{10443, 443}, gotPorts)
+
+			genRule := egress[2].ObjectValue()
 			_, hasGenPorts := genRule["ports"]
 			require.False(t, hasGenPorts)
 			excepts := genRule["to"].ArrayValue()[0].ObjectValue()["ipBlock"].ObjectValue()["except"].ArrayValue()

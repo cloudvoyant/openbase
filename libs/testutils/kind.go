@@ -460,6 +460,22 @@ spec:
     allowedRoutes:
       namespaces:
         from: All
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: knative-local-gateway-timeouts
+  namespace: knative-serving
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: knative-local-gateway
+  timeout:
+    http:
+      requestTimeout: "0s"
+      maxStreamDuration: "0s"
+      streamIdleTimeout: "3600s"
 `)
 	localGwSvc := h.waitEnvoyProxyService(t, "knative-serving", "knative-local-gateway")
 	h.Kubectl(t, "rollout", "status", "deployment/webhook", "-n", "knative-serving", "--timeout=240s")
@@ -755,6 +771,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -797,6 +814,20 @@ func main() {
 }
 
 func registerProviderRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/slow", func(w http.ResponseWriter, r *http.Request) {
+		ms, _ := strconv.Atoi(r.URL.Query().Get("ms"))
+		if ms < 0 {
+			ms = 0
+		}
+		if ms > 25000 {
+			ms = 25000
+		}
+		time.Sleep(time.Duration(ms) * time.Millisecond)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"upstream": envOr("APP_SERVICE", "provider-api"),
+			"sleptMs":  ms,
+		})
+	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"upstream": envOr("APP_SERVICE", "provider-api"),
