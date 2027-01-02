@@ -77,7 +77,7 @@ func TestBucketUnit(t *testing.T) {
 			require.Equal(t, 2, mocks.count("gcp:storage/bucketIAMMember:BucketIAMMember"))
 		})
 
-		t.Run("when SeedDisabled is true, then SeedSource is empty and no seed hook is registered", func(t *testing.T) {
+		t.Run("when Branch.Disabled is true, then SeedSource is empty and no seed hook is registered", func(t *testing.T) {
 			// Arrange.
 			mocks := &bucketTestMocks{}
 			seedSrcCh := make(chan string, 1)
@@ -89,7 +89,7 @@ func TestBucketUnit(t *testing.T) {
 					ProjectName:     "storefront",
 					Environment:     "preview-pr-43",
 					BucketNamespace: "cv-openbase",
-					Seed:            &core.SeedConfig{Disabled: true}, //nolint:staticcheck // Verifies temporary SeedConfig shim for difflab-io (DIFF-451).
+					Branch:          &core.BranchConfig{Disabled: true},
 				})
 				if err != nil {
 					return err
@@ -254,13 +254,9 @@ func TestBucketUnit(t *testing.T) {
 					GCPProject:       pulumi.String("difflab-io").ToStringOutput(),
 					GCPProjectNumber: pulumi.String("850911899305").ToStringOutput(),
 				}
-				accRef := &AccountRef{
-					GCPProject: pulumi.String("devops-466002").ToStringOutput(),
-				}
 				bkt, err := NewBucket(ctx, "artifacts", &BucketArgs{
 					ProjectName:     "difflab-io",
 					Environment:     "dev",
-					Account:         accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
 					Project:         projRef,
 					BucketNamespace: "cv",
 				})
@@ -296,7 +292,7 @@ func TestBucketUnit(t *testing.T) {
 			require.Equal(t, wifPrincipal, iamRec.inputs["member"].StringValue())
 		})
 
-		t.Run("when Project has an empty gcpProject output at runtime even if Account is also provided, then NewBucket fails with ErrProjectGCPProjectRequired instead of falling back to the platform account", func(t *testing.T) {
+		t.Run("when Project has an empty gcpProject output at runtime, then NewBucket fails with ErrProjectGCPProjectRequired", func(t *testing.T) {
 			// Arrange.
 			mocks := &bucketTestMocks{}
 
@@ -305,13 +301,9 @@ func TestBucketUnit(t *testing.T) {
 				projRef := &ProjectRef{
 					GCPProject: pulumi.String("").ToStringOutput(),
 				}
-				accRef := &AccountRef{
-					GCPProject: pulumi.String("devops-466002").ToStringOutput(),
-				}
 				_, err := NewBucket(ctx, "artifacts", &BucketArgs{
 					ProjectName:     "difflab-io",
 					Environment:     "dev",
-					Account:         accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
 					Project:         projRef,
 					BucketNamespace: "cv",
 				})

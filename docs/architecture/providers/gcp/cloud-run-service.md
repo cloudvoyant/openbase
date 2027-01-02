@@ -72,7 +72,6 @@ During `NewCloudRunService`, the component resolves `Links`, writes secrets to S
 
 ```go
 api, err := gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
-	Account: gcp.LookupAccount(plat, "gcp"),
 	Project: gcp.LookupProject(shared, "gcp"),
 	Links:   []core.Resource{uploads},
 	Env: map[string]pulumi.StringInput{

@@ -248,13 +248,12 @@ func TestAccountUnit(t *testing.T) {
 			// Act.
 			errPlat := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-					Org:              "cloudvoyant",
-					GCPProject:       pulumi.String("devops-466002"),
-					GCPProjectNumber: "486452932134", //nolint:staticcheck // Verifies deprecated override shim (DIFF-453).
-					OrgID:            "835144495",
-					Billing:          &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
-					Location:         "us-east1",
-					BaseDomain:       "gcp.cloudvoyant.io",
+					Org:        "cloudvoyant",
+					GCPProject: pulumi.String("devops-466002"),
+					OrgID:      "835144495",
+					Billing:    &gcp.BillingConfig{AccountID: "012DEE-8FDFF0-2C02F1"},
+					Location:   "us-east1",
+					BaseDomain: "gcp.cloudvoyant.io",
 				})
 				if err != nil {
 					return err

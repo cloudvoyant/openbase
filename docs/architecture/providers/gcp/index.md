@@ -59,7 +59,7 @@ flowchart TD
 - `gcp.Account` enables `run`, `artifactregistry`, `iam`, `iamcredentials`, `sts`, `storage`, `secretmanager`, and `cloudkms` APIs, creates the OIDC pool and providers, and exports `workloadIdentityPoolName`, `<id>OidcProviderName`, `keyRingId`, and `gcpBaseDomain`.
 - `gcp.Project` creates `<project>-<name>` in Artifact Registry (omitting `shared` from the repository ID) and exports `repositoryId`, `repositoryUrl`, and `baseDomain`.
 - `gcp.FederatedIdentity` and `gcp.WIFBroker` implement `core.IdentityBroker`, minting a federated GCP service account and `roles/iam.workloadIdentityUser` binding when non-GCP workloads (such as `vercel.WebApp`) link GCP resources.
-- [gcp.CloudRunService](./cloud-run-service.md) and [gcp.Bucket](./bucket.md) consume `Account: gcp.LookupAccount(plat, "gcp")` and `Project: gcp.LookupProject(shared, "gcp")` on `dev`, `stage`, `prod`, and `preview-<slug>`.
+- [gcp.CloudRunService](./cloud-run-service.md) and [gcp.Bucket](./bucket.md) consume `Project: gcp.LookupProject(shared, "gcp")` on `dev`, `stage`, `prod`, and `preview-<slug>`.
 
 ### Data and Control Flow
 
@@ -86,7 +86,6 @@ sequenceDiagram
 acc, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
 	Org:                "cloudvoyant",
 	GCPProject:         pulumi.String("cloudvoyant-openbase"),
-	GCPProjectNumber:   "785485436615",
 	Links:              []core.OIDCProviderSource{vercelAcc, core.GitHubActionsOIDC("cloudvoyant")},
 	BaseDomain:         "gcp.cloudvoyant.io",
 	EnableLoadBalancer: true,

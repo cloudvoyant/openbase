@@ -21,10 +21,12 @@ func main() {
 			return err
 		}
 		gcpAcc := gcp.LookupAccount(plat, "gcp")
-		if _, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
+		gcpProj, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
 			ProjectName: appProject,
 			Account:     gcpAcc,
-		}); err != nil {
+			GCPProject:  pulumi.String(gcpProject),
+		})
+		if err != nil {
 			return err
 		}
 		if _, err := vercel.NewProject(ctx, "vercel", &vercel.ProjectArgs{
@@ -37,7 +39,7 @@ func main() {
 		}
 		_, err = gcp.NewBucket(ctx, "shared-assets", &gcp.BucketArgs{
 			ProjectName:     appProject,
-			Account:         gcpAcc,
+			Project:         gcpProj,
 			BucketNamespace: gcpProject,
 			ForceDestroy:    &forceDestroy,
 		})

@@ -237,18 +237,16 @@ func TestCloudRunServiceUnit(t *testing.T) {
 			})
 		})
 
-		t.Run("when Project is passed alongside Account, then CloudRunService targets the product GCP project instead of the platform account", func(t *testing.T) {
+		t.Run("when Project is passed, then CloudRunService targets the product GCP project", func(t *testing.T) {
 			// Arrange.
 			mocks := newGCPMocks()
 
 			// Act.
 			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
 				projRef := &gcp.ProjectRef{GCPProject: pulumi.String("difflab-io").ToStringOutput()}
-				accRef := &gcp.AccountRef{GCPProject: pulumi.String("devops-466002").ToStringOutput()}
 				_, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
 					ProjectName: "difflab-io",
 					Environment: "dev",
-					Account:     accRef, //nolint:staticcheck // Verifies Project precedence over deprecated Account shim (DIFF-453).
 					Project:     projRef,
 					Image:       pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
 				})

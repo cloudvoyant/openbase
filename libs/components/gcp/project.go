@@ -104,7 +104,7 @@ type Project struct {
 	LogExclusion *logging.ProjectExclusion
 	// GCPProject is the effective GCP project ID for this application's resources.
 	GCPProject pulumi.StringOutput
-	// GCPProjectNumber is the numeric GCP project number (populated from ManagedProject or inherited from Account).
+	// GCPProjectNumber is the numeric GCP project number (populated when ManagedProject is configured).
 	GCPProjectNumber pulumi.StringOutput
 	// BaseDomain is the normalized base domain propagated to environment resources.
 	BaseDomain pulumi.StringOutput
@@ -221,14 +221,13 @@ func (r *ProjectRef) gcpProjectValues() gcpProjectData {
 }
 
 type resolvedProjectAccount struct {
-	baseDomain       pulumi.StringOutput
-	accountProject   pulumi.StringPtrInput
-	gcpProjectNumber pulumi.StringOutput
-	orgID            pulumi.StringOutput
-	billingAccount   pulumi.StringOutput
-	repositoryID     pulumi.StringOutput
-	repositoryURL    pulumi.StringOutput
-	deps             []pulumi.Resource
+	baseDomain     pulumi.StringOutput
+	accountProject pulumi.StringPtrInput
+	orgID          pulumi.StringOutput
+	billingAccount pulumi.StringOutput
+	repositoryID   pulumi.StringOutput
+	repositoryURL  pulumi.StringOutput
+	deps           []pulumi.Resource
 }
 
 func provisionGCPProject(ctx *pulumi.Context, name string, meta core.ResourceMeta, spec ProjectArgs, res *Project) error {
@@ -269,16 +268,7 @@ func resolveOrCreateManagedProject(
 ) (pulumi.StringPtrInput, pulumi.StringOutput, []pulumi.Resource, error) {
 	deps := append([]pulumi.Resource(nil), acc.deps...)
 	if spec.ManagedProject == nil {
-		gcpProj := spec.GCPProject
-		projNum := pulumi.String("").ToStringOutput()
-		if gcpProj == nil {
-			// Legacy compatibility fallback for unmigrated infra/shared stacks (tracked for removal in DIFF-453).
-			gcpProj = acc.accountProject
-			if pulumix.IsSet(acc.gcpProjectNumber) {
-				projNum = acc.gcpProjectNumber
-			}
-		}
-		return gcpProj, projNum, deps, nil
+		return spec.GCPProject, pulumi.String("").ToStringOutput(), deps, nil
 	}
 
 	cfg := *spec.ManagedProject
@@ -615,7 +605,6 @@ func resolveProjectAccountInputs(spec ProjectArgs) resolvedProjectAccount {
 	if pulumix.IsSet(acc.gcpProject) {
 		out.accountProject = nonEmptyStrPtrOutput(acc.gcpProject)
 	}
-	out.gcpProjectNumber = acc.gcpProjectNumber
 	out.orgID = acc.orgID
 	out.billingAccount = acc.billingAccount
 	if pulumix.IsSet(acc.repositoryID) {
@@ -682,18 +671,12 @@ func nonEmptyStrPtrOutput(out pulumi.StringOutput) pulumi.StringPtrOutput {
 	}).(pulumi.StringPtrOutput)
 }
 
-func resolveProductGCPProject(explicit pulumi.StringPtrInput, proj ProjectInput, acc AccountInput) pulumi.StringPtrInput {
+func resolveProductGCPProject(explicit pulumi.StringPtrInput, proj ProjectInput) pulumi.StringPtrInput {
 	if explicit != nil {
 		return explicit
 	}
 	if proj != nil {
 		return requireProjectGCPProject(proj.gcpProjectValues().gcpProject)
-	}
-	if acc != nil {
-		accProj := acc.gcpAccountValues().gcpProject
-		if pulumix.IsSet(accProj) {
-			return nonEmptyStrPtrOutput(accProj)
-		}
 	}
 	return nil
 }
@@ -703,10 +686,9 @@ func resolveProductGCPProjectWithDefaultShared(
 	envOverride string,
 	explicit pulumi.StringPtrInput,
 	proj ProjectInput,
-	acc AccountInput,
 ) (pulumi.StringPtrInput, ProjectInput) {
-	if explicit != nil || proj != nil || acc != nil {
-		return resolveProductGCPProject(explicit, proj, acc), proj
+	if explicit != nil || proj != nil {
+		return resolveProductGCPProject(explicit, proj), proj
 	}
 	if env, err := core.ResolveEnvironment(ctx, envOverride); err == nil && env == core.EnvShared {
 		return nil, nil

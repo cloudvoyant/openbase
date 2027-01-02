@@ -29,7 +29,7 @@ func main() {
 		if ctx.Stack() == "dev" {
 			forceDestroy := true
 			bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-				Account:         gcpAcc,
+				GCPProject:      gcpAcc.GCPProject,
 				BucketNamespace: os.Getenv("OPENBASE_E2E_RUN"),
 				ForceDestroy:    &forceDestroy,
 				ExtraLabels: map[string]string{

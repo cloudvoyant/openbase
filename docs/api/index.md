@@ -165,5 +165,3 @@ Unified cross-environment data lineage struct shared by `neon.DatabaseArgs.Branc
 | `StackRef` | `string` | Explicit parent Pulumi `StackReference` override (`"<org>/<project>/<parent>"`). |
 | `Source` | `pulumi.StringInput` | Explicit raw upstream native identifier override (Neon branch ID, GCS bucket name, or Blob RW token). |
 | `Seed` | `*SeedLimits` | Optional eager copy caps (`MaxObjects`, `MaxBytes`) for non-CoW storage resources. |
-
-> **Deprecated:** `core.SeedConfig` remains available temporarily on `gcp.BucketArgs.Seed` for `difflab-io` compatibility (removal tracked in `DIFF-451`).

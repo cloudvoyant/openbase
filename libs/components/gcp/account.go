@@ -84,10 +84,6 @@ type ArtifactRegistryConfig struct {
 type AccountArgs struct {
 	Org        string
 	GCPProject pulumi.StringPtrInput
-	// GCPProjectNumber is the numeric GCP project number override.
-	//
-	// Deprecated: Omit GCPProjectNumber; NewAccount auto-resolves it from GCPProject via organizations.LookupProjectOutput (tracked for removal in DIFF-453).
-	GCPProjectNumber string
 	// OrgID optionally sets the numeric GCP organization ID (e.g. "835144495") inherited by managed per-product gcp.Project stacks.
 	OrgID string
 	// Billing optionally configures GCP billing account inheritance and a protected BigQuery Cloud Billing export dataset.
@@ -627,9 +623,6 @@ func resolveAccountServicesList(spec AccountArgs) []string {
 }
 
 func resolveAccountProjectNumber(ctx *pulumi.Context, spec AccountArgs) pulumi.StringOutput {
-	if num := strings.TrimSpace(spec.GCPProjectNumber); num != "" { //nolint:staticcheck // Temporary compatibility shim (DIFF-453).
-		return pulumi.String(num).ToStringOutput()
-	}
 	if spec.GCPProject == nil {
 		return pulumi.String("").ToStringOutput()
 	}
@@ -982,8 +975,6 @@ func collectGCPAccountExports(spec AccountArgs, res *Account) map[string]pulumi.
 	}
 	if spec.GCPProject != nil {
 		exports["gcpProject"] = spec.GCPProject
-		exports["gcpProjectNumber"] = res.GCPProjectNumber
-	} else if spec.GCPProjectNumber != "" { //nolint:staticcheck // Temporary compatibility shim (DIFF-453).
 		exports["gcpProjectNumber"] = res.GCPProjectNumber
 	}
 	if strings.TrimSpace(spec.OrgID) != "" {

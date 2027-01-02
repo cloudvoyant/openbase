@@ -62,7 +62,7 @@ flowchart LR
 ```go
 // Stateless template for dynamic runners
 tmpl, err := gcp.NewVMTemplate(ctx, "runner", &gcp.VMTemplateArgs{
-	Account:             gcpAcc,
+	Project:             gcp.LookupProject(shared, "gcp"),
 	EnableDynamicRunner: true,
 	Idle: gcp.VMIdleConfig{
 		ActiveCheckCommand: pulumi.String("test -f /var/run/job-active"),

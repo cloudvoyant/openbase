@@ -104,13 +104,12 @@ func deployHybridPreview(
 	}
 	orders, err := gcp.NewCloudRunService(ctx, "orders", &gcp.CloudRunServiceArgs{
 		ProjectName: appProject,
-		Account:     gcpAcc,
 		Project:     gcp.LookupProject(shared, "gcp"),
 		Links:       []core.Resource{uploads, sharedAssets},
 		Env: map[string]pulumi.StringInput{
 			"STORAGE_BUCKET":       uploads.BucketName,
 			"SHARED_ASSETS_BUCKET": sharedAssets.Attr("bucketName"),
-			"RAW_SECRET_VERSION":      rawSecretVer.Name,
+			"RAW_SECRET_VERSION":   rawSecretVer.Name,
 		},
 		Image:      pulumi.String("mirror.gcr.io/library/python:3.12-slim"),
 		Command:    []string{"python3", "-c", ordersPythonServer},
