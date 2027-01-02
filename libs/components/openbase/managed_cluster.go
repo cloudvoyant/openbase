@@ -9,6 +9,7 @@ import (
 
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes"
 	"github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apiextensions"
+	appsv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/apps/v1"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	helm "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/helm/v3"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
@@ -62,6 +63,22 @@ const (
 	DefaultCPULimit = "1"
 	// DefaultMemoryLimit is the default pod memory limit configured in stack-root LimitRange objects.
 	DefaultMemoryLimit = "1Gi"
+	// DefaultEnvoyControllerCPURequest is the default CPU request for the Envoy Gateway controller Deployment.
+	DefaultEnvoyControllerCPURequest = "25m"
+	// DefaultEnvoyControllerMemoryRequest is the default memory request for the Envoy Gateway controller Deployment.
+	DefaultEnvoyControllerMemoryRequest = "128Mi"
+	// DefaultEnvoyControllerCPULimit is the default burst CPU limit for the Envoy Gateway controller Deployment.
+	DefaultEnvoyControllerCPULimit = "1"
+	// DefaultEnvoyControllerMemoryLimit is the default memory limit for the Envoy Gateway controller Deployment.
+	DefaultEnvoyControllerMemoryLimit = "1Gi"
+	// DefaultEnvoyProxyCPURequest is the default CPU request for EnvoyProxy data-plane containers (PublicGateway and knative-local-gateway).
+	DefaultEnvoyProxyCPURequest = "50m"
+	// DefaultEnvoyProxyMemoryRequest is the default memory request for EnvoyProxy data-plane containers.
+	DefaultEnvoyProxyMemoryRequest = "128Mi"
+	// DefaultEnvoyProxyCPULimit is the default burst CPU limit for EnvoyProxy data-plane containers.
+	DefaultEnvoyProxyCPULimit = "1"
+	// DefaultEnvoyProxyMemoryLimit is the default memory limit for EnvoyProxy data-plane containers.
+	DefaultEnvoyProxyMemoryLimit = "512Mi"
 )
 
 var (
@@ -162,6 +179,39 @@ type ResourceLimits struct {
 	EphemeralStorageLimit string
 }
 
+// AddonResourcesConfig configures CPU and memory requests and limits for cluster add-on workloads installed by NewManagedCluster.
+// Omitted fields fall back to right-sized defaults with generous burst limits so small clusters keep ample pod-scheduling headroom.
+type AddonResourcesConfig struct {
+	// EnvoyGateway overrides resources for the Envoy Gateway controller and EnvoyProxy data-plane proxies.
+	EnvoyGateway *EnvoyGatewayResourcesConfig
+	// Knative overrides resources for the Knative Serving and net-gateway-api control-plane Deployments.
+	Knative *KnativeResourcesConfig
+}
+
+// EnvoyGatewayResourcesConfig configures CPU and memory requests and limits for Envoy Gateway components.
+type EnvoyGatewayResourcesConfig struct {
+	// Controller overrides resources for the envoy-gateway controller Deployment (default: 25m/128Mi requests, 1/1Gi limits).
+	Controller *ResourceLimits
+	// Proxy overrides resources for EnvoyProxy data-plane containers on PublicGateway and knative-local-gateway (default: 50m/128Mi requests, 1/512Mi limits).
+	Proxy *ResourceLimits
+}
+
+// KnativeResourcesConfig configures CPU and memory requests and limits for Knative Serving control-plane Deployments.
+type KnativeResourcesConfig struct {
+	// Activator overrides resources for knative-serving/activator (default: 50m/60Mi requests, 1/600Mi limits).
+	Activator *ResourceLimits
+	// Autoscaler overrides resources for knative-serving/autoscaler (default: 25m/100Mi requests, 1/1000Mi limits).
+	Autoscaler *ResourceLimits
+	// Controller overrides resources for knative-serving/controller (default: 25m/100Mi requests, 1/1000Mi limits).
+	Controller *ResourceLimits
+	// Webhook overrides resources for knative-serving/webhook (default: 25m/100Mi requests, 500m/500Mi limits).
+	Webhook *ResourceLimits
+	// NetGatewayController overrides resources for knative-serving/net-gateway-api-controller (default: 25m/100Mi requests, 1/1000Mi limits).
+	NetGatewayController *ResourceLimits
+	// NetGatewayWebhook overrides resources for knative-serving/net-gateway-api-webhook (default: 10m/20Mi requests, 200m/200Mi limits).
+	NetGatewayWebhook *ResourceLimits
+}
+
 // ManagedClusterArgs configures an OpenBase managed cluster layer (Helm-managed ingress/TLS/Knative/sandbox add-ons and Gateway policies) on top of a provisioned ClusterTarget.
 type ManagedClusterArgs struct {
 	// Org overrides the organization slug used in canonical naming and labels.
@@ -176,8 +226,10 @@ type ManagedClusterArgs struct {
 	InternalAuth *AuthConfig
 	// Gateway optionally overrides Gateway API GatewayClass, Namespace, InternalGateway, ExtraDomains, or TLS settings.
 	Gateway *GatewayConfig
-	// Resources optionally overrides default container CPU/memory requests and limits.
+	// Resources optionally overrides default container CPU/memory requests and limits for application workloads.
 	Resources *ResourceLimits
+	// AddonResources optionally overrides CPU/memory requests and limits for Envoy Gateway and Knative Serving add-on workloads.
+	AddonResources *AddonResourcesConfig
 	// AllowedProjects optionally restricts which OpenBase projects may deploy onto this cluster (empty allows all projects).
 	AllowedProjects []string
 	// ACMEEmail sets the Let's Encrypt registration email for the ClusterIssuer (defaults to "ops@<baseDomain>").
@@ -869,38 +921,61 @@ func installManagedClusterAddons(
 	gwClassName := goutils.OrDefault(gw.ClassName, DefaultGatewayClassName)
 	parent := pulumi.Parent(res)
 	k8sProv := pulumi.Provider(prov)
+	addonRes := resolveAddonResources(spec.AddonResources)
 
-	// 1. Envoy Gateway via Helm release (with Backend extension API enabled natively via chart values, avoiding SSA ConfigMapPatch conflicts).
+	// 1. Envoy Gateway via Helm release (with Backend extension API enabled and right-sized controller resources via chart values).
 	egRelease, err := helm.NewRelease(ctx, prefix+"-helm-envoy-gateway", &helm.ReleaseArgs{
 		Name:            pulumi.String("envoy-gateway"),
 		Chart:           pulumi.String("oci://docker.io/envoyproxy/gateway-helm"),
 		Version:         pulumi.String(DefaultEnvoyGatewayVersion),
 		Namespace:       pulumi.String("envoy-gateway-system"),
 		CreateNamespace: pulumi.Bool(true),
-		Values: pulumi.Map{
-			"config": pulumi.Map{
-				"envoyGateway": pulumi.Map{
-					"extensionApis": pulumi.Map{"enableBackend": pulumi.Bool(true)},
-					"gateway":       pulumi.Map{"controllerName": pulumi.String("gateway.envoyproxy.io/gatewayclass-controller")},
-					"provider":      pulumi.Map{"type": pulumi.String("Kubernetes")},
-				},
-			},
-		},
+		Values:          buildEnvoyGatewayHelmValues(addonRes.envoyController),
 	}, parent, k8sProv)
 	if err != nil {
 		return nil, err
 	}
 	allDeps := []pulumi.Resource{egRelease}
 
-	// 2. Envoy GatewayClass ("eg").
+	// 2. Default EnvoyProxy parameters + Envoy GatewayClass ("eg") so PublicGateway and future Gateways inherit right-sized proxy resources.
+	defaultProxy, err := apiextensions.NewCustomResource(ctx, prefix+"-eg-default-proxy", &apiextensions.CustomResourceArgs{
+		ApiVersion: pulumi.String("gateway.envoyproxy.io/v1alpha1"),
+		Kind:       pulumi.String("EnvoyProxy"),
+		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String("openbase-default-proxy"), Namespace: pulumi.String("envoy-gateway-system")},
+		OtherFields: kubernetes.UntypedArgs{
+			"spec": map[string]any{
+				"provider": map[string]any{
+					"type": "Kubernetes",
+					"kubernetes": map[string]any{
+						"envoyDeployment": map[string]any{
+							"container": map[string]any{"resources": envoyProxyContainerResources(addonRes.envoyProxy)},
+						},
+					},
+				},
+			},
+		},
+	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{egRelease}))
+	if err != nil {
+		return nil, err
+	}
+	allDeps = append(allDeps, defaultProxy)
+
 	gwClass, err := apiextensions.NewCustomResource(ctx, prefix+"-eg-gatewayclass", &apiextensions.CustomResourceArgs{
 		ApiVersion: pulumi.String("gateway.networking.k8s.io/v1"),
 		Kind:       pulumi.String("GatewayClass"),
 		Metadata:   &metav1.ObjectMetaArgs{Name: pulumi.String(gwClassName)},
 		OtherFields: kubernetes.UntypedArgs{
-			"spec": map[string]any{"controllerName": "gateway.envoyproxy.io/gatewayclass-controller"},
+			"spec": map[string]any{
+				"controllerName": "gateway.envoyproxy.io/gatewayclass-controller",
+				"parametersRef": map[string]any{
+					"group":     "gateway.envoyproxy.io",
+					"kind":      "EnvoyProxy",
+					"name":      "openbase-default-proxy",
+					"namespace": "envoy-gateway-system",
+				},
+			},
 		},
-	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{egRelease}))
+	}, parent, k8sProv, pulumi.DependsOn([]pulumi.Resource{egRelease, defaultProxy}))
 	if err != nil {
 		return nil, err
 	}
@@ -962,8 +1037,8 @@ func installManagedClusterAddons(
 	}
 	allDeps = append(allDeps, knDeps...)
 
-	// 5. Knative local ClusterIP EnvoyProxy + Gateway + BackendTrafficPolicy timeout override + ConfigMap patches.
-	localResources, err := installKnativeLocalGateway(ctx, prefix, gwClassName, parent, k8sProv, gwClass, knDeps)
+	// 5. Knative local ClusterIP EnvoyProxy + Gateway + BackendTrafficPolicy timeout override + ConfigMap & Deployment resource patches.
+	localResources, err := installKnativeLocalGateway(ctx, prefix, gwClassName, addonRes, parent, k8sProv, gwClass, knDeps)
 	if err != nil {
 		return nil, err
 	}
@@ -973,6 +1048,7 @@ func installManagedClusterAddons(
 func installKnativeLocalGateway(
 	ctx *pulumi.Context,
 	prefix, gwClassName string,
+	addonRes resolvedAddonResources,
 	parent, k8sProv pulumi.ResourceOption,
 	gwClass pulumi.Resource,
 	knDeps []pulumi.Resource,
@@ -987,6 +1063,9 @@ func installKnativeLocalGateway(
 					"type": "Kubernetes",
 					"kubernetes": map[string]any{
 						"envoyService": map[string]any{"name": knativeLocalServiceName, "type": "ClusterIP"},
+						"envoyDeployment": map[string]any{
+							"container": map[string]any{"resources": envoyProxyContainerResources(addonRes.envoyProxy)},
+						},
 					},
 				},
 			},
@@ -1054,7 +1133,172 @@ func installKnativeLocalGateway(
 		}
 		out = append(out, cm)
 	}
-	return out, nil
+	knPatches, err := patchKnativeDeploymentResources(ctx, prefix, addonRes, parent, k8sProv, knDeps)
+	if err != nil {
+		return nil, err
+	}
+	return append(out, knPatches...), nil
+}
+
+type resolvedAddonResources struct {
+	envoyController ResourceLimits
+	envoyProxy      ResourceLimits
+	knative         []knativeDeploymentResourceSpec
+}
+
+type knativeDeploymentResourceSpec struct {
+	deployment string
+	container  string
+	limits     ResourceLimits
+}
+
+func resolveAddonResources(cfg *AddonResourcesConfig) resolvedAddonResources {
+	var egCfg EnvoyGatewayResourcesConfig
+	var knCfg KnativeResourcesConfig
+	if cfg != nil {
+		if cfg.EnvoyGateway != nil {
+			egCfg = *cfg.EnvoyGateway
+		}
+		if cfg.Knative != nil {
+			knCfg = *cfg.Knative
+		}
+	}
+	return resolvedAddonResources{
+		envoyController: mergeResourceLimits(ResourceLimits{
+			CPURequest:    DefaultEnvoyControllerCPURequest,
+			MemoryRequest: DefaultEnvoyControllerMemoryRequest,
+			CPULimit:      DefaultEnvoyControllerCPULimit,
+			MemoryLimit:   DefaultEnvoyControllerMemoryLimit,
+		}, egCfg.Controller),
+		envoyProxy: mergeResourceLimits(ResourceLimits{
+			CPURequest:    DefaultEnvoyProxyCPURequest,
+			MemoryRequest: DefaultEnvoyProxyMemoryRequest,
+			CPULimit:      DefaultEnvoyProxyCPULimit,
+			MemoryLimit:   DefaultEnvoyProxyMemoryLimit,
+		}, egCfg.Proxy),
+		knative: []knativeDeploymentResourceSpec{
+			{
+				deployment: "activator", container: "activator",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "50m", MemoryRequest: "60Mi", CPULimit: "1", MemoryLimit: "600Mi"}, knCfg.Activator),
+			},
+			{
+				deployment: "autoscaler", container: "autoscaler",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "25m", MemoryRequest: "100Mi", CPULimit: "1", MemoryLimit: "1000Mi"}, knCfg.Autoscaler),
+			},
+			{
+				deployment: "controller", container: "controller",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "25m", MemoryRequest: "100Mi", CPULimit: "1", MemoryLimit: "1000Mi"}, knCfg.Controller),
+			},
+			{
+				deployment: "webhook", container: "webhook",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "25m", MemoryRequest: "100Mi", CPULimit: "500m", MemoryLimit: "500Mi"}, knCfg.Webhook),
+			},
+			{
+				deployment: "net-gateway-api-controller", container: "controller",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "25m", MemoryRequest: "100Mi", CPULimit: "1", MemoryLimit: "1000Mi"}, knCfg.NetGatewayController),
+			},
+			{
+				deployment: "net-gateway-api-webhook", container: "webhook",
+				limits: mergeResourceLimits(ResourceLimits{CPURequest: "10m", MemoryRequest: "20Mi", CPULimit: "200m", MemoryLimit: "200Mi"}, knCfg.NetGatewayWebhook),
+			},
+		},
+	}
+}
+
+func mergeResourceLimits(base ResourceLimits, override *ResourceLimits) ResourceLimits {
+	if override == nil {
+		return base
+	}
+	base.CPURequest = goutils.OrDefault(strings.TrimSpace(override.CPURequest), base.CPURequest)
+	base.MemoryRequest = goutils.OrDefault(strings.TrimSpace(override.MemoryRequest), base.MemoryRequest)
+	base.CPULimit = goutils.OrDefault(strings.TrimSpace(override.CPULimit), base.CPULimit)
+	base.MemoryLimit = goutils.OrDefault(strings.TrimSpace(override.MemoryLimit), base.MemoryLimit)
+	return base
+}
+
+func buildEnvoyGatewayHelmValues(ctrl ResourceLimits) pulumi.Map {
+	return pulumi.Map{
+		"config": pulumi.Map{
+			"envoyGateway": pulumi.Map{
+				"extensionApis": pulumi.Map{"enableBackend": pulumi.Bool(true)},
+				"gateway":       pulumi.Map{"controllerName": pulumi.String("gateway.envoyproxy.io/gatewayclass-controller")},
+				"provider":      pulumi.Map{"type": pulumi.String("Kubernetes")},
+			},
+		},
+		"deployment": pulumi.Map{
+			"envoyGateway": pulumi.Map{
+				"resources": pulumi.Map{
+					"requests": pulumi.Map{
+						"cpu":    pulumi.String(ctrl.CPURequest),
+						"memory": pulumi.String(ctrl.MemoryRequest),
+					},
+					"limits": pulumi.Map{
+						"cpu":    pulumi.String(ctrl.CPULimit),
+						"memory": pulumi.String(ctrl.MemoryLimit),
+					},
+				},
+			},
+		},
+	}
+}
+
+func envoyProxyContainerResources(proxy ResourceLimits) map[string]any {
+	return map[string]any{
+		"requests": map[string]any{
+			"cpu":    proxy.CPURequest,
+			"memory": proxy.MemoryRequest,
+		},
+		"limits": map[string]any{
+			"cpu":    proxy.CPULimit,
+			"memory": proxy.MemoryLimit,
+		},
+	}
+}
+
+func patchKnativeDeploymentResources(
+	ctx *pulumi.Context,
+	prefix string,
+	addonRes resolvedAddonResources,
+	parent, k8sProv pulumi.ResourceOption,
+	knDeps []pulumi.Resource,
+) ([]pulumi.Resource, error) {
+	deps := pulumi.DependsOn(knDeps)
+	patches := make([]pulumi.Resource, 0, len(addonRes.knative))
+	for _, spec := range addonRes.knative {
+		dp, err := appsv1.NewDeploymentPatch(ctx, prefix+"-knative-res-"+spec.deployment, &appsv1.DeploymentPatchArgs{
+			Metadata: &metav1.ObjectMetaPatchArgs{
+				Name:        pulumi.String(spec.deployment),
+				Namespace:   pulumi.String("knative-serving"),
+				Annotations: pulumi.StringMap{"pulumi.com/patchForce": pulumi.String("true")},
+			},
+			Spec: &appsv1.DeploymentSpecPatchArgs{
+				Template: &corev1.PodTemplateSpecPatchArgs{
+					Spec: &corev1.PodSpecPatchArgs{
+						Containers: corev1.ContainerPatchArray{
+							&corev1.ContainerPatchArgs{
+								Name: pulumi.String(spec.container),
+								Resources: &corev1.ResourceRequirementsPatchArgs{
+									Requests: pulumi.StringMap{
+										"cpu":    pulumi.String(spec.limits.CPURequest),
+										"memory": pulumi.String(spec.limits.MemoryRequest),
+									},
+									Limits: pulumi.StringMap{
+										"cpu":    pulumi.String(spec.limits.CPULimit),
+										"memory": pulumi.String(spec.limits.MemoryLimit),
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		}, parent, k8sProv, deps)
+		if err != nil {
+			return nil, err
+		}
+		patches = append(patches, dp)
+	}
+	return patches, nil
 }
 
 var managedClusterManifests = []struct{ suffix, url string }{
