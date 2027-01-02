@@ -29,11 +29,13 @@ import (
 
 func main() {
 	pulumi.Run(func(ctx *pulumi.Context) error {
-		plat := components.LookupPlatform(ctx)
-		gcpAcc := gcp.LookupAccount(plat, "gcp")
+		shared, err := components.LookupShared(ctx)
+		if err != nil {
+			return err
+		}
 
 		tmpl, err := gcp.NewVMTemplate(ctx, "runner", &gcp.VMTemplateArgs{
-			Account:             gcpAcc,
+			Project:             gcp.LookupProject(shared, "gcp"),
 			EnableDynamicRunner: true,
 			SSH: gcp.VMSSHConfig{
 				CAPublicKey: pulumi.String("ssh-ed25519 AAAA... user-ca"),

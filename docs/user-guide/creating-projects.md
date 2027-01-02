@@ -197,7 +197,7 @@ func main() {
 		}
 
 		uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-			Account:     gcp.LookupAccount(plat, "gcp"),
+			Project:     gcp.LookupProject(shared, "gcp"),
 			Environment: env,
 		})
 		if err != nil {

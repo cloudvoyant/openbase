@@ -25,8 +25,7 @@ Provisions account-level GCP prerequisites in `infra/platform`: required APIs, W
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `Org` | `string` | No | Organization slug used in naming and labels. |
-| `GCPProject` | `pulumi.StringPtrInput` | No | Target GCP project ID (falls back to Pulumi `gcp:project` config). |
-| `GCPProjectNumber` | `string` | No | *Deprecated (`DIFF-453`):* Omit to auto-resolve from `GCPProject` via `organizations.LookupProjectOutput`. |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Target GCP project ID (falls back to Pulumi `gcp:project` config; `GCPProjectNumber` auto-resolves via `organizations.LookupProjectOutput`). |
 | `OrgID` | `string` | No | Numeric GCP organization ID (e.g., `"835144495"`) inherited by managed per-product `gcp.Project` stacks. |
 | `Billing` | `*BillingConfig` | No | Optional GCP Cloud Billing account ID (`AccountID`, auto-enables `cloudbilling.googleapis.com`), declarative billing IAM members (`UserMembers` for `roles/billing.user`, `ViewerMembers` for `roles/billing.viewer`), and protected BigQuery billing export dataset config (`ExportDatasetID`, `ExportLocation` default `"US"`, `ImportExportDatasetID`). |
 | `Budgets` | `[]BudgetSpec` | No | Optional monthly Google Cloud Billing alert budgets (50%/80%/100% spend thresholds) attached to `Billing.AccountID`. |
@@ -82,7 +81,7 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 | --- | --- | --- | --- |
 | `ProjectName` | `string` | No | Overrides `ctx.Project()` in canonical naming. |
 | `Repo` | `string` | No | Source repository slug for tags. |
-| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)` (supplies default `GCPProject`, `OrgID`, `BillingAccount`, `BaseDomain`, and log source host project). |
+| `Account` | `AccountInput` | No | `*Account` or `LookupAccount(plat, name)` (supplies inherited `OrgID`, `BillingAccount`, `BaseDomain`, shared platform Artifact Registry, and default `ClusterLogs` host project). |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override when `ManagedProject` is `nil`. |
 | `Location` | `string` | No | Artifact Registry region override (defaults to `"us-central1"`). |
 | `BaseDomain` | `string` | No | Base domain override inherited by environment services. |
@@ -97,7 +96,7 @@ Provisions a repository's shared Docker Artifact Registry repository in `infra/s
 | Field | Type | Description |
 | --- | --- | --- |
 | `GCPProject` | `pulumi.StringOutput` | Effective product GCP project ID (also exported on `ProjectRef` and `openbaseManifest`). |
-| `GCPProjectNumber` | `pulumi.StringOutput` | Numeric GCP project number from `ManagedProject` or inherited `Account` (also exported on `ProjectRef` and `openbaseManifest`). |
+| `GCPProjectNumber` | `pulumi.StringOutput` | Numeric GCP project number when `ManagedProject` is configured (also exported on `ProjectRef` and `openbaseManifest`). |
 | `RepositoryID` | `pulumi.StringOutput` | Artifact Registry repository ID. |
 | `RepositoryURL` | `pulumi.StringOutput` | Full Docker registry URL (`<location>-docker.pkg.dev/<project>/<repo>`). |
 | `BaseDomain` | `pulumi.StringOutput` | Propagated base domain. |
@@ -120,8 +119,7 @@ Provisions a per-environment Cloud Run v2 service satisfying `core.ServiceResour
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
-| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (fails fast with `ErrProjectGCPProjectRequired` if empty). |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
 | `Image` | `pulumi.StringInput` | Yes | Container image URI to deploy. |
 | `Visibility` | `core.Visibility` | No | `core.VisibilityPublic` (`"public"`), `core.VisibilityInternal` (`"internal"`), or `core.VisibilityPrivate` (`"private"`). |
@@ -162,12 +160,10 @@ Provisions a `core.StatefulResource` Google Cloud Storage bucket with tier-aware
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project while supporting cross-project GKE Workload Identity bindings via `Links` (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
-| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override (highest precedence over `Project` and `Account`). |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project while supporting cross-project GKE Workload Identity bindings via `Links` (fails fast with `ErrProjectGCPProjectRequired` if empty). |
+| `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override (takes precedence over `Project`). |
 | `Environment` | `string` | No | Overrides `ctx.Stack()`. |
 | `Branch` | `*core.BranchConfig` | No | Cross-environment branching and eager seed config (`From`, `StageFrom`, `PreviewFrom`, `Disabled`, `StackRef`, `Source`, `Seed`). |
-| `Seed` | `*core.SeedConfig` | No | Temporary deprecated shim for `difflab-io` (use `Branch` and `Branch.Seed`; tracked in `DIFF-451`). |
 | `Backup` | `*bool` | No | Overrides tier-default deletion protection. |
 | `ForceDestroy` | `*bool` | No | Overrides bucket `ForceDestroy` behavior (true on `preview-*`, false on `prod`/`stage`). |
 | `Location` | `string` | No | GCS bucket location (e.g., `"US"` or `"us-central1"`). |
@@ -223,8 +219,7 @@ func RenderVMStartupScript(sshUser string, idleMinutes int, extraScript string) 
 | `ProjectName` | `string` | No | Logical application/project name for resource naming and labels. |
 | `Repo` | `string` | No | Source repository identifier for labels. |
 | `Environment` | `string` | No | Overrides `ctx.Stack()` (`dev`, `stage`, `prod`, `preview-<slug>`). |
-| `Account` | `AccountInput` | No | *Deprecated (`DIFF-453`):* Pass `Project: gcp.LookupProject(shared, "gcp")` instead. Used only when `Project` is `nil`. |
-| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (never falls back to `Account` when set; fails fast with `ErrProjectGCPProjectRequired` if empty). |
+| `Project` | `ProjectInput` | No | `*Project` or `LookupProject(shared, name)` targeting the product's dedicated GCP project (fails fast with `ErrProjectGCPProjectRequired` if empty). |
 | `GCPProject` | `pulumi.StringPtrInput` | No | Explicit GCP project ID override. |
 | `Zone` | `string` | No | GCE zone (defaults to `"us-central1-a"`). |
 | `Network` / `Subnetwork` | `string` / `pulumi.StringPtrInput` | No | VPC network (defaults to `"default"`) and optional subnetwork. |

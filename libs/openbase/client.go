@@ -107,7 +107,7 @@ func (p *Platform) Outputs(ctx context.Context) (*StackOutputs, error) {
 	if out, err := p.client.ReadStackOutputs(ctx, FormatStackRef(org, "openbase", "platform")); err == nil {
 		return out, nil
 	}
-	// Deprecated: Legacy fallback for unmigrated <org>/platform/platform stacks (tracked for removal in DIFF-453).
+	// Legacy fallback retained while live platform stacks (e.g. cloudvoyant/platform) still use Pulumi project name "platform" (<org>/platform/platform).
 	legacyOrg := p.client.ResolveOrg(ctx, "platform", "platform")
 	return p.client.ReadStackOutputs(ctx, FormatStackRef(legacyOrg, "platform", "platform"))
 }

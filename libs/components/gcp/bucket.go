@@ -50,23 +50,15 @@ type BucketArgs struct {
 	Branch *core.BranchConfig
 	Backup *bool
 	Links  []core.Resource
-	// Account optionally supplies a legacy fallback GCP project only when Project is nil.
-	//
-	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so product buckets target the product's own GCP project (tracked for removal in DIFF-453).
-	Account AccountInput
-	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so the bucket is provisioned in the product's dedicated Google Cloud project (never falling back to Account when set).
+	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so the bucket is provisioned in the product's dedicated Google Cloud project.
 	Project         ProjectInput
 	GCPProject      pulumi.StringPtrInput
 	BucketNamespace string
 	Location        string
 	StorageClass    string
-	// Seed optionally configures eager bucket object seeding (temporary shim for difflab-io; tracked in DIFF-451/DIFF-452/DIFF-453).
-	//
-	// Deprecated: Use Branch (*core.BranchConfig) with Branch.Seed (*core.SeedLimits) instead.
-	Seed         *core.SeedConfig //nolint:staticcheck // Temporary compatibility shim for difflab-io (DIFF-451).
-	CORS         []BucketCORSRule
-	ExtraLabels  map[string]string
-	ForceDestroy *bool
+	CORS            []BucketCORSRule
+	ExtraLabels     map[string]string
+	ForceDestroy    *bool
 }
 
 // Bucket is the provisioned GCS bucket handle with tier-aware backups, protection, and infra-level BranchFrom seeding.
@@ -141,7 +133,7 @@ func NewBucket(ctx *pulumi.Context, name string, args *BucketArgs, opts ...pulum
 	}
 	spec := *args
 	branchCfg := resolveBucketBranchConfig(ctx, spec)
-	spec.GCPProject, _ = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+	spec.GCPProject, _ = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project)
 	res := &Bucket{}
 	meta, err := core.InitStateful(ctx, "openbase:gcp:Bucket", "gcp-bucket", res, &res.StatefulMeta, core.StatefulSpec{
 		Name:        name,
@@ -187,21 +179,10 @@ func resolveBucketBranchConfig(ctx *pulumi.Context, spec BucketArgs) core.Resolv
 	if err != nil {
 		return core.ResolvedBranch{}
 	}
-	resolved := core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.BranchDefaults{
+	return core.ResolveBranchConfig(ctx, env, core.ResolveProject(ctx, spec.ProjectName), spec.Branch, core.BranchDefaults{
 		StageFromProd:  false,
 		PreviewFromDev: true,
 	})
-	if spec.Seed != nil && !resolved.Disabled {
-		if spec.Branch == nil || spec.Branch.Seed == nil {
-			resolved.SeedDisabled = spec.Seed.Disabled
-			resolved.MaxObjects = spec.Seed.MaxObjects
-			resolved.MaxBytes = spec.Seed.MaxBytes
-		}
-		if resolved.Source == nil && spec.Seed.Source != nil {
-			resolved.Source = spec.Seed.Source
-		}
-	}
-	return resolved
 }
 
 func registerBucketSeedHook(

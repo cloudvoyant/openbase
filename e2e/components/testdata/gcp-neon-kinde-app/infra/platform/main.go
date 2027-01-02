@@ -14,13 +14,12 @@ import (
 func main() {
 	pulumi.Run(func(ctx *pulumi.Context) error {
 		if _, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-			Org:              "cloudvoyant",
-			GCPProject:       pulumi.String(os.Getenv("OPENBASE_TEST_GCP_PROJECT")),
-			GCPProjectNumber: os.Getenv("OPENBASE_TEST_GCP_PROJECT_NUMBER"),
-			PoolSuffix:       os.Getenv("OPENBASE_TEST_RUN_ID"),
-			BaseDomain:       os.Getenv("OPENBASE_BASE_DOMAIN"),
-			Links:            []core.OIDCProviderSource{core.GitHubActionsOIDC("cloudvoyant")},
-			SkipKeyRing:      true,
+			Org:         "cloudvoyant",
+			GCPProject:  pulumi.String(os.Getenv("OPENBASE_TEST_GCP_PROJECT")),
+			PoolSuffix:  os.Getenv("OPENBASE_TEST_RUN_ID"),
+			BaseDomain:  os.Getenv("OPENBASE_BASE_DOMAIN"),
+			Links:       []core.OIDCProviderSource{core.GitHubActionsOIDC("cloudvoyant")},
+			SkipKeyRing: true,
 		}); err != nil {
 			return err
 		}

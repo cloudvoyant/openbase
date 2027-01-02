@@ -88,10 +88,6 @@ type VMTemplateArgs struct {
 	Repo string
 	// Environment is the deployment environment (dev, stage, prod, preview-*).
 	Environment string
-	// Account optionally supplies legacy GCP project defaults only when Project is nil.
-	//
-	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so VMs target the product's own GCP project (tracked for removal in DIFF-453).
-	Account AccountInput
 	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) so VMs are provisioned in the product's dedicated Google Cloud project.
 	Project ProjectInput
 	// GCPProject overrides the target Google Cloud project ID.
@@ -248,7 +244,7 @@ func resolveVMConfig(ctx *pulumi.Context, meta core.ResourceMeta, args VMTemplat
 	if args.AssignExternalIP != nil {
 		assignExternalIP = *args.AssignExternalIP
 	}
-	gcpProject, _ := resolveProductGCPProjectWithDefaultShared(ctx, args.Environment, args.GCPProject, args.Project, args.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+	gcpProject, _ := resolveProductGCPProjectWithDefaultShared(ctx, args.Environment, args.GCPProject, args.Project)
 	return resolvedVMConfig{
 		gcpProject:       gcpProject,
 		zone:             defaultStr(args.Zone, DefaultVMZone),

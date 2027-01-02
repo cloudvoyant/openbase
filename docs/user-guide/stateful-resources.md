@@ -30,18 +30,18 @@ db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{
 	APIKey:  neonAPIKey,
 })
 artifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-	Account: gcpAcc,
+	Project: gcp.LookupProject(shared, "gcp"),
 })
 
 // 2. Disable preview branching (always start empty):
 emptyArtifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-	Account: gcpAcc,
+	Project: gcp.LookupProject(shared, "gcp"),
 	Branch:  &core.BranchConfig{Disabled: true},
 })
 
 // 3. Bound preview eager seeding (no-op on dev/stage/prod):
 boundedArtifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-	Account: gcpAcc,
+	Project: gcp.LookupProject(shared, "gcp"),
 	Branch: &core.BranchConfig{
 		Seed: &core.SeedLimits{MaxObjects: 500, MaxBytes: 250 << 20},
 	},
@@ -49,7 +49,7 @@ boundedArtifacts, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
 
 // 4. Opt into seeding stage from prod declaratively:
 stageSeeded, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-	Account: gcpAcc,
+	Project: gcp.LookupProject(shared, "gcp"),
 	Branch: &core.BranchConfig{
 		StageFrom:   "prod",
 		PreviewFrom: "dev",
@@ -61,8 +61,6 @@ stageSeeded, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
 ### Multi-resource parent resolution
 
 When branching is active, OpenBase opens a Pulumi `StackReference` to `<org>/<project>/<parent>` (overridable via `Branch.StackRef`) and resolves the parent identifier (`branchId`, `bucketName`, or `blobReadWriteToken`) from the matching component name in `openbaseManifest`, falling back to flat stack outputs on older stacks. Multi-database and multi-bucket stacks branch each resource from its matching parent automatically.
-
-> **Temporary compatibility shim:** `gcp.BucketArgs.Seed` (`*core.SeedConfig`) remains temporarily supported for `difflab-io` compatibility and is tracked for removal in `DIFF-451`.
 
 ## Wrapping a custom stateful resource
 

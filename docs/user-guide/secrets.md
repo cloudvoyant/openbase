@@ -13,7 +13,6 @@ Compute components (`gcp.NewCloudRunService` and `vercel.NewWebApp`) accept `Lin
 
 ```go
 api, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
-	Account: gcpAcc,
 	Project: gcp.LookupProject(shared, "gcp"),
 	Image:   imageRef,
 	Links:   []core.Resource{db, uploads},

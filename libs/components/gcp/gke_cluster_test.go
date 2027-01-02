@@ -263,7 +263,7 @@ func TestGKEClusterContracts(t *testing.T) {
 					return err
 				}
 				bkt, err := gcp.NewBucket(ctx, "artifacts", &gcp.BucketArgs{
-					Account:     acc,
+					GCPProject:  acc.GCPProject,
 					Environment: "dev",
 				})
 				if err != nil {

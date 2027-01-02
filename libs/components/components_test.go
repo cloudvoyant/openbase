@@ -257,11 +257,10 @@ func deployOrgAccounts(ctx *pulumi.Context) error {
 		return err
 	}
 	if _, err := gcp.NewAccount(ctx, "gcp", &gcp.AccountArgs{
-		Org:              "cloudvoyant",
-		GCPProject:       pulumi.String("cloudvoyant-openbase"),
-		GCPProjectNumber: "785485436615", //nolint:staticcheck // Deprecated override shim verified until DIFF-453.
-		Links:            []core.OIDCProviderSource{vercelAcc},
-		SkipKeyRing:      true,
+		Org:         "cloudvoyant",
+		GCPProject:  pulumi.String("cloudvoyant-openbase"),
+		Links:       []core.OIDCProviderSource{vercelAcc},
+		SkipKeyRing: true,
 	}); err != nil {
 		return err
 	}
@@ -394,7 +393,10 @@ func deploySharedCloudRunProject(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{Account: gcp.LookupAccount(plat, "gcp")}); err != nil {
+	if _, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
+		Account:    gcp.LookupAccount(plat, "gcp"),
+		GCPProject: pulumi.String("cloudvoyant-openbase"),
+	}); err != nil {
 		return err
 	}
 	if _, err := neon.NewProject(ctx, "neon", &neon.ProjectArgs{Account: neon.LookupAccount(plat, "neon")}); err != nil {
@@ -413,21 +415,17 @@ func deploySharedCloudRunProject(ctx *pulumi.Context) error {
 }
 
 func deployStageCloudRunEnv(ctx *pulumi.Context, dbBranchFrom *string, issuerCh chan string) error {
-	plat, err := openbase.LookupPlatform(ctx)
-	if err != nil {
-		return err
-	}
 	shared, err := openbase.LookupShared(ctx)
 	if err != nil {
 		return err
 	}
-	gcpAcc := gcp.LookupAccount(plat, "gcp")
+	gcpProj := gcp.LookupProject(shared, "gcp")
 	db, err := neon.NewDatabase(ctx, "db", &neon.DatabaseArgs{Project: neon.LookupProject(shared, "neon")})
 	if err != nil {
 		return err
 	}
 	bkt, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-		Account:         gcpAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
+		Project:         gcpProj,
 		BucketNamespace: "cloudvoyant-openbase",
 	})
 	if err != nil {
@@ -445,8 +443,7 @@ func deployStageCloudRunEnv(ctx *pulumi.Context, dbBranchFrom *string, issuerCh 
 		return err
 	}
 	_, err = gcp.NewCloudRunService(ctx, "web", &gcp.CloudRunServiceArgs{
-		Account:          gcpAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
-		Project:          gcp.LookupProject(shared, "gcp"),
+		Project:          gcpProj,
 		GCPProjectNumber: pulumi.String("785485436615"),
 		Image:            pulumi.String("us-docker.pkg.dev/cloudrun/container/hello"),
 		Links:            []core.Resource{bkt},
@@ -571,6 +568,11 @@ func (m *scopeMocks) NewResource(a pulumi.MockResourceArgs) (string, resource.Pr
 }
 
 func (*scopeMocks) Call(a pulumi.MockCallArgs) (resource.PropertyMap, error) {
+	if a.Token == "gcp:organizations/getProject:getProject" {
+		outs := a.Args.Copy()
+		outs["number"] = resource.NewStringProperty("785485436615")
+		return outs, nil
+	}
 	if a.Token == "vercel:index/getProjectDirectory:getProjectDirectory" {
 		return resource.PropertyMap{
 			"files": resource.NewObjectProperty(resource.PropertyMap{
@@ -807,12 +809,14 @@ func deployMultiProjectGCPShared(ctx *pulumi.Context, analyticsRepoURL chan<- st
 		return err
 	}
 	if _, err := gcp.NewProject(ctx, "gcp-core", &gcp.ProjectArgs{
-		Account: gcp.LookupAccount(plat, "gcp"),
+		Account:    gcp.LookupAccount(plat, "gcp"),
+		GCPProject: pulumi.String("cloudvoyant-openbase"),
 	}); err != nil {
 		return err
 	}
 	analyticsAR, err := gcp.NewProject(ctx, "gcp-analytics", &gcp.ProjectArgs{
-		Account: gcp.LookupAccount(plat, "gcp-analytics"),
+		Account:    gcp.LookupAccount(plat, "gcp-analytics"),
+		GCPProject: pulumi.String("cloudvoyant-analytics"),
 	})
 	if err != nil {
 		return err
@@ -826,21 +830,25 @@ func deployEnvWithRawPulumi(ctx *pulumi.Context) error {
 	if err != nil {
 		return err
 	}
-	coreAcc := gcp.LookupAccount(plat, "gcp")
+	shared, err := openbase.LookupShared(ctx)
+	if err != nil {
+		return err
+	}
+	coreProj := gcp.LookupProject(shared, "gcp")
 	analyticsAcc := gcp.LookupAccount(plat, "gcp-analytics")
 	uploads, err := gcp.NewBucket(ctx, "uploads", &gcp.BucketArgs{
-		Account: coreAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
+		Project: coreProj,
 	})
 	if err != nil {
 		return err
 	}
 	if _, err := gcp.NewBucket(ctx, "analytics-events", &gcp.BucketArgs{
-		Account: analyticsAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
+		GCPProject: analyticsAcc.GCPProject,
 	}); err != nil {
 		return err
 	}
 	rawSecret, err := secretmanager.NewSecret(ctx, "raw-partner-key", &secretmanager.SecretArgs{
-		Project:     coreAcc.GCPProject,
+		Project:     coreProj.GCPProject,
 		SecretId:    pulumi.String("orders-dev-raw-partner-key"),
 		Replication: &secretmanager.SecretReplicationArgs{Auto: &secretmanager.SecretReplicationAutoArgs{}},
 	})
@@ -848,7 +856,7 @@ func deployEnvWithRawPulumi(ctx *pulumi.Context) error {
 		return err
 	}
 	svc, err := gcp.NewCloudRunService(ctx, "api", &gcp.CloudRunServiceArgs{
-		Account: coreAcc, //nolint:staticcheck // Deprecated Account shim verified until DIFF-453.
+		Project: coreProj,
 		Image:   pulumi.String("us-central1-docker.pkg.dev/cloudvoyant-openbase/orders/api:v1"),
 		Links:   []core.Resource{uploads},
 		Env:     map[string]pulumi.StringInput{"RAW_SECRET_ID": rawSecret.SecretId},
@@ -857,7 +865,7 @@ func deployEnvWithRawPulumi(ctx *pulumi.Context) error {
 		return err
 	}
 	_, err = secretmanager.NewSecretIamMember(ctx, "raw-partner-key-accessor", &secretmanager.SecretIamMemberArgs{
-		Project:  coreAcc.GCPProject,
+		Project:  coreProj.GCPProject,
 		SecretId: rawSecret.SecretId,
 		Role:     pulumi.String("roles/secretmanager.secretAccessor"),
 		Member:   pulumi.Sprintf("serviceAccount:%s", svc.ServiceAccountEmail),

@@ -28,6 +28,7 @@ func main() {
 		if _, err := gcp.NewProject(ctx, "gcp", &gcp.ProjectArgs{
 			ProjectName: appProject,
 			Account:     gcp.LookupAccount(plat, "gcp"),
+			GCPProject:  pulumi.String(os.Getenv("OPENBASE_TEST_GCP_PROJECT")),
 			BaseDomain:  baseDomain,
 		}); err != nil {
 			return err

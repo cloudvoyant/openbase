@@ -57,10 +57,6 @@ type CloudRunServiceArgs struct {
 	Links       []core.Resource
 	Env         map[string]pulumi.StringInput
 	Secrets     map[string]pulumi.StringInput
-	// Account optionally supplies a legacy fallback GCP project only when Project is nil.
-	//
-	// Deprecated: Pass Project (gcp.LookupProject(shared, "gcp")) so Cloud Run services target the product's own GCP project (tracked for removal in DIFF-453).
-	Account AccountInput
 	// Project links the product's shared gcp.Project (or gcp.LookupProject(shared, "gcp")) supplying its GCP project ID and Artifact Registry repository.
 	Project                  ProjectInput
 	GCPProject               pulumi.StringPtrInput
@@ -172,7 +168,7 @@ func NewCloudRunService(
 	}
 	spec := *args
 	spec.Visibility = vis
-	spec.GCPProject, spec.Project = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project, spec.Account) //nolint:staticcheck // Temporary Account compatibility shim (DIFF-453).
+	spec.GCPProject, spec.Project = resolveProductGCPProjectWithDefaultShared(ctx, spec.Environment, spec.GCPProject, spec.Project)
 	res := &CloudRunService{visibility: vis}
 	meta, err := core.InitStateless(ctx, "openbase:gcp:CloudRunService", "gcp-cloud-run", res, &res.StatelessMeta, core.StatelessSpec{
 		Name:        name,
