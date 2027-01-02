@@ -27,7 +27,8 @@ Bootstraps OpenBase cluster add-ons and Gateway policies onto a provisioned `cor
 | `BaseDomain` | `string` | No | Wildcard base domain served by `PublicGateway` (for example `"based.cloudvoyant.io"`). |
 | `InternalAuth` | `*AuthConfig` | No | Cluster-default Envoy Gateway auth (`OIDC`, `JWT`, `Bypass`, `PublicPaths`). When `OIDC.RedirectURL` is configured, `NewManagedCluster` also provisions the shared callback `HTTPRoute`, `SecurityPolicy`, and `Secret` in `GatewayNamespace` with aligned `oidc.cookieNames.suffix` (default `"openbase"`). |
 | `Gateway` | `*GatewayConfig` | No | Optional Gateway API class, namespace, `InternalGateway`, `ExtraDomains`, or TLS overrides. |
-| `Resources` | `*ResourceLimits` | No | Default container CPU/memory requests and limits. |
+| `Resources` | `*ResourceLimits` | No | Default container CPU/memory requests and limits for application workloads. |
+| `AddonResources` | `*AddonResourcesConfig` | No | Optional CPU/memory request and limit overrides for Envoy Gateway (`Controller`, `Proxy`) and Knative Serving (`Activator`, `Autoscaler`, `Controller`, `Webhook`, `NetGatewayController`, `NetGatewayWebhook`) add-ons (defaults to right-sized requests with generous burst limits). |
 | `AllowedProjects` | `[]string` | No | Restricts which OpenBase projects may deploy onto this cluster (empty allows all projects). |
 | `ACMEEmail` | `string` | No | Let's Encrypt registration email for `ClusterIssuer` (defaults to `ops@<baseDomain>`). |
 | `SkipAddons` | `bool` | No | Disables installing cluster controllers (useful for pre-bootstrapped BYO clusters). |

@@ -187,6 +187,11 @@ func TestManagedClusterUnit(t *testing.T) {
 				require.Equal(t, openbase.DefaultEnvoyGatewayVersion, eg.inputs["version"].StringValue())
 				egVals := eg.inputs["values"].ObjectValue()["config"].ObjectValue()["envoyGateway"].ObjectValue()
 				require.True(t, egVals["extensionApis"].ObjectValue()["enableBackend"].BoolValue())
+				egRes := eg.inputs["values"].ObjectValue()["deployment"].ObjectValue()["envoyGateway"].ObjectValue()["resources"].ObjectValue()
+				require.Equal(t, openbase.DefaultEnvoyControllerCPURequest, egRes["requests"].ObjectValue()["cpu"].StringValue())
+				require.Equal(t, openbase.DefaultEnvoyControllerMemoryRequest, egRes["requests"].ObjectValue()["memory"].StringValue())
+				require.Equal(t, openbase.DefaultEnvoyControllerCPULimit, egRes["limits"].ObjectValue()["cpu"].StringValue())
+				require.Equal(t, openbase.DefaultEnvoyControllerMemoryLimit, egRes["limits"].ObjectValue()["memory"].StringValue())
 
 				cm, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "gcp-shared-helm-cert-manager")
 				require.True(t, ok)
@@ -228,7 +233,94 @@ func TestManagedClusterUnit(t *testing.T) {
 				require.Equal(t, "0s", httpTimeouts["requestTimeout"].StringValue())
 				require.Equal(t, "0s", httpTimeouts["maxStreamDuration"].StringValue())
 				require.Equal(t, "3600s", httpTimeouts["streamIdleTimeout"].StringValue())
+
+				// Assert default EnvoyProxy and Knative DeploymentPatch right-sized resources (CLO-327).
+				require.Equal(t, 2, mocks.count("kubernetes:gateway.envoyproxy.io/v1alpha1:EnvoyProxy"))
+				for _, proxyName := range []string{"gcp-shared-eg-default-proxy", "gcp-shared-knative-local-proxy"} {
+					ep, found := mocks.findByName("kubernetes:gateway.envoyproxy.io/v1alpha1:EnvoyProxy", proxyName)
+					require.True(t, found, "expected EnvoyProxy %s", proxyName)
+					res := ep.inputs["spec"].ObjectValue()["provider"].ObjectValue()["kubernetes"].ObjectValue()["envoyDeployment"].ObjectValue()["container"].ObjectValue()["resources"].ObjectValue()
+					require.Equal(t, openbase.DefaultEnvoyProxyCPURequest, res["requests"].ObjectValue()["cpu"].StringValue())
+					require.Equal(t, openbase.DefaultEnvoyProxyMemoryRequest, res["requests"].ObjectValue()["memory"].StringValue())
+					require.Equal(t, openbase.DefaultEnvoyProxyCPULimit, res["limits"].ObjectValue()["cpu"].StringValue())
+					require.Equal(t, openbase.DefaultEnvoyProxyMemoryLimit, res["limits"].ObjectValue()["memory"].StringValue())
+				}
+				gc, ok := mocks.findByName("kubernetes:gateway.networking.k8s.io/v1:GatewayClass", "gcp-shared-eg-gatewayclass")
+				require.True(t, ok)
+				gcParams := gc.inputs["spec"].ObjectValue()["parametersRef"].ObjectValue()
+				require.Equal(t, "openbase-default-proxy", gcParams["name"].StringValue())
+				require.Equal(t, "envoy-gateway-system", gcParams["namespace"].StringValue())
+
+				require.Equal(t, 6, mocks.count("kubernetes:apps/v1:DeploymentPatch"))
+				expectedKnativeCPU := map[string]string{
+					"gcp-shared-knative-res-activator":                  "50m",
+					"gcp-shared-knative-res-autoscaler":                 "25m",
+					"gcp-shared-knative-res-controller":                 "25m",
+					"gcp-shared-knative-res-webhook":                    "25m",
+					"gcp-shared-knative-res-net-gateway-api-controller": "25m",
+					"gcp-shared-knative-res-net-gateway-api-webhook":    "10m",
+				}
+				for patchName, wantCPU := range expectedKnativeCPU {
+					dp, found := mocks.findByName("kubernetes:apps/v1:DeploymentPatch", patchName)
+					require.True(t, found, "expected Knative DeploymentPatch %s", patchName)
+					anns := dp.inputs["metadata"].ObjectValue()["annotations"].ObjectValue()
+					require.Equal(t, "true", anns["pulumi.com/patchForce"].StringValue())
+					ctr := dp.inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()
+					require.Equal(t, wantCPU, ctr["resources"].ObjectValue()["requests"].ObjectValue()["cpu"].StringValue())
+				}
 			})
+		})
+
+		t.Run("when AddonResources overrides are supplied on ManagedClusterArgs, then Envoy Gateway and Knative resources reflect those overrides while keeping unspecified defaults", func(t *testing.T) {
+			// Arrange.
+			mocks := newOpenBaseMocks()
+
+			// Act.
+			err := pulumi.RunErr(func(ctx *pulumi.Context) error {
+				_, err := openbase.NewManagedCluster(ctx, "prod-k8s", &openbase.ManagedClusterArgs{
+					Org:        "cloudvoyant",
+					Target:     openbase.Kubeconfig(pulumi.String("kc")),
+					BaseDomain: "prod.based.cloudvoyant.io",
+					AddonResources: &openbase.AddonResourcesConfig{
+						EnvoyGateway: &openbase.EnvoyGatewayResourcesConfig{
+							Controller: &openbase.ResourceLimits{CPURequest: "200m"},
+							Proxy:      &openbase.ResourceLimits{CPURequest: "250m", MemoryRequest: "512Mi", CPULimit: "2"},
+						},
+						Knative: &openbase.KnativeResourcesConfig{
+							Activator: &openbase.ResourceLimits{CPURequest: "300m", CPULimit: "2"},
+						},
+					},
+				})
+				return err
+			}, pulumi.WithMocks("openbase", "platform", mocks))
+			require.NoError(t, err)
+
+			// Assert.
+			eg, ok := mocks.findByName("kubernetes:helm.sh/v3:Release", "prod-k8s-helm-envoy-gateway")
+			require.True(t, ok)
+			egRes := eg.inputs["values"].ObjectValue()["deployment"].ObjectValue()["envoyGateway"].ObjectValue()["resources"].ObjectValue()
+			require.Equal(t, "200m", egRes["requests"].ObjectValue()["cpu"].StringValue())
+			require.Equal(t, openbase.DefaultEnvoyControllerMemoryRequest, egRes["requests"].ObjectValue()["memory"].StringValue())
+
+			ep, ok := mocks.findByName("kubernetes:gateway.envoyproxy.io/v1alpha1:EnvoyProxy", "prod-k8s-eg-default-proxy")
+			require.True(t, ok)
+			proxyRes := ep.inputs["spec"].ObjectValue()["provider"].ObjectValue()["kubernetes"].ObjectValue()["envoyDeployment"].ObjectValue()["container"].ObjectValue()["resources"].ObjectValue()
+			require.Equal(t, "250m", proxyRes["requests"].ObjectValue()["cpu"].StringValue())
+			require.Equal(t, "512Mi", proxyRes["requests"].ObjectValue()["memory"].StringValue())
+			require.Equal(t, "2", proxyRes["limits"].ObjectValue()["cpu"].StringValue())
+			require.Equal(t, openbase.DefaultEnvoyProxyMemoryLimit, proxyRes["limits"].ObjectValue()["memory"].StringValue())
+
+			act, ok := mocks.findByName("kubernetes:apps/v1:DeploymentPatch", "prod-k8s-knative-res-activator")
+			require.True(t, ok)
+			actRes := act.inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()["resources"].ObjectValue()
+			require.Equal(t, "300m", actRes["requests"].ObjectValue()["cpu"].StringValue())
+			require.Equal(t, "60Mi", actRes["requests"].ObjectValue()["memory"].StringValue())
+			require.Equal(t, "2", actRes["limits"].ObjectValue()["cpu"].StringValue())
+
+			auto, ok := mocks.findByName("kubernetes:apps/v1:DeploymentPatch", "prod-k8s-knative-res-autoscaler")
+			require.True(t, ok)
+			autoRes := auto.inputs["spec"].ObjectValue()["template"].ObjectValue()["spec"].ObjectValue()["containers"].ArrayValue()[0].ObjectValue()["resources"].ObjectValue()
+			require.Equal(t, "25m", autoRes["requests"].ObjectValue()["cpu"].StringValue())
 		})
 
 		t.Run("when duplicate cluster names, multiple Default: true clusters, or missing Target are configured, then NewManagedCluster fails fast", func(t *testing.T) {
